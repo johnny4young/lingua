@@ -1,0 +1,152 @@
+{
+  "unit": "src/shared/httpWorkspaceHeaders.ts",
+  "files": 2,
+  "fingerprint": "15c90f9983ba86bd",
+  "file_sha256": {
+    "src/shared/httpSensitiveHeaders.ts": "bdd3460db7cd5d842d6a2172e0567b000d600389c9a58e2de84dc14d581f1fa7",
+    "src/shared/httpWorkspaceHeaders.ts": "0a8082562669064c0c9ec6bc01c250b91f10371f6191c69d5d0c153934be0e2e"
+  },
+  "closure": 2,
+  "producer": {
+    "version": "6.4.1",
+    "sha256": "2af4480127e9a03addfcf72aac183c8f0a18b9dfa2ba92c65674e00be84943f5",
+    "target": "aarch64-macos"
+  },
+  "loosened": {
+    "float_tolerance": null,
+    "ignore_key_order": false,
+    "messages": false,
+    "no_messages": false
+  },
+  "time_zone": {
+    "TZ": null,
+    "localtime": "America/Bogota"
+  },
+  "locale": {
+    "LC_ALL": null,
+    "LC_CTYPE": null,
+    "LC_MESSAGES": null,
+    "LANG": "en_US.UTF-8"
+  },
+  "cases": 1468,
+  "cases_hash": "32aed85cb5621d3d",
+  "coverage": {
+    "lines": 138,
+    "reached": 123,
+    "files": [
+      {
+        "file": "src/shared/httpSensitiveHeaders.ts",
+        "lines": 28,
+        "reached": 28,
+        "missed": ""
+      },
+      {
+        "file": "src/shared/httpWorkspaceHeaders.ts",
+        "lines": 110,
+        "reached": 95,
+        "missed": "106-110, 112-121"
+      }
+    ]
+  },
+  "generated": 1468,
+  "dropped": 0,
+  "inapplicable": 0,
+  "explored": [],
+  "sources": true,
+  "ran": [
+    "src/shared/httpSensitiveHeaders.ts",
+    "src/shared/httpWorkspaceHeaders.ts"
+  ],
+  "reach": {
+    "outcomes": 76,
+    "reached": 61,
+    "unreached": [
+      {
+        "file": "src/shared/httpSensitiveHeaders.ts",
+        "line": 28,
+        "column": 7,
+        "condition": "typeof name !== 'string'",
+        "never": "true"
+      },
+      {
+        "file": "src/shared/httpSensitiveHeaders.ts",
+        "line": 30,
+        "column": 10,
+        "condition": "normalized.length > 0",
+        "never": "false"
+      },
+      {
+        "file": "src/shared/httpWorkspaceHeaders.ts",
+        "line": 26,
+        "column": 9,
+        "condition": "typeof allow !== 'string'",
+        "never": "true"
+      }
+    ],
+    "never_evaluated": [
+      {
+        "file": "src/shared/httpWorkspaceHeaders.ts",
+        "line": 109,
+        "column": 24,
+        "condition": "injected?.name.toLowerCase()",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/httpWorkspaceHeaders.ts",
+        "line": 113,
+        "column": 10,
+        "condition": "header.enabled",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/httpWorkspaceHeaders.ts",
+        "line": 115,
+        "column": 9,
+        "condition": "name.length === 0",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/httpWorkspaceHeaders.ts",
+        "line": 116,
+        "column": 9,
+        "condition": "injectedName !== null",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/httpWorkspaceHeaders.ts",
+        "line": 116,
+        "column": 34,
+        "condition": "name.toLowerCase() === injectedName",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/httpWorkspaceHeaders.ts",
+        "line": 119,
+        "column": 7,
+        "condition": "injected",
+        "never": "evaluated"
+      }
+    ],
+    "tried": 2160,
+    "kept": 2
+  },
+  "runtime": {
+    "program": "node",
+    "version": "v26.15.1",
+    "v8": "14.6.202.34-node.59",
+    "icu": "78.3",
+    "unicode": "17.0",
+    "tz": "2026e",
+    "cldr": "48.0",
+    "intl_locale": "en-US"
+  },
+  "invocation": {
+    "args": [
+      "record",
+      "rust/httpworkspaceheaders-rs",
+      "--inputs",
+      "rust/httpworkspaceheaders-rs/inputs.jsonl"
+    ],
+    "cwd": "../.."
+  }
+}

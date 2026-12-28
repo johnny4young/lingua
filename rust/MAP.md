@@ -10,7 +10,7 @@
 | Surface | Path | State | Evidence |
 | --- | --- | --- | --- |
 | CLI black-box fixtures | `rust/app-cases/` (`rust/cli-inputs.jsonl`) | done | 416/416 passed (`--sandbox --stderr exact`) |
-| CLI Rust front-door | `rust/app/` | active | 416/416 passed (**76.9% fallback**, 96/416 cases answered natively in Rust) |
+| CLI Rust front-door | `rust/app/` | active | 416/416 passed (**61.5% fallback**, 160/416 cases answered natively in Rust) |
 
 ## Wave 0 — Pure `src/shared/` Leaves
 
@@ -29,24 +29,24 @@
 
 | Unit | Crate | State | Evidence |
 | --- | --- | --- | --- |
-| `src/shared/runCapsule.ts` | `rust/runcapsule-rs` | done | `diff` 758/758 exact; `gate` passed (234 held-out; `buildRunCapsule`/`parseRunCapsule`/`applyCapsuleMigrations` kept in TS) |
-| `src/shared/httpWorkspaceQuery.ts` | `rust/httpworkspacequery-rs` | done | `diff` 804/804 exact; `gate` passed (353 held-out, 100% coverage) |
-| `src/shared/httpWorkspaceHeaders.ts` | planned | open | Next Wave 1 HTTP workspace unit |
+| `src/shared/runCapsule.ts` | `rust/runcapsule-rs` | done | `diff` 758/758 exact; `gate` passed (233 held-out; 5 helpers/re-exports kept in TS) |
+| `src/shared/httpWorkspaceQuery.ts` | `rust/httpworkspacequery-rs` | done | `diff` 804/804 exact; `gate` passed (364 held-out, 100% coverage) |
+| `src/shared/httpWorkspaceHeaders.ts` | `rust/httpworkspaceheaders-rs` | done | `diff` 1468/1468 exact; `gate` passed (464 held-out; `composeRequestHeaders` kept in TS) |
+| `src/shared/capsuleVerification.ts` | `rust/capsuleverification-rs` | done | `diff` 411/411 exact; `gate` passed (176 held-out) |
 | `src/shared/httpWorkspaceCaptures.ts` | planned | open | Next Wave 1 HTTP workspace unit |
 
 ## CLI Units & Wired Commands
 
-| Unit | Crate | Command | State | Evidence |
+| Unit | Crate | Command(s) | State | Evidence |
 | --- | --- | --- | --- | --- |
-| `src/cli/helpCatalog.ts` | `rust/helpcatalog-rs` | `lingua` (root) | done | `diff` 1/1 exact; `gate` passed; wired into `rust/app` (`RUST_ANYTHING_UNIT_HELPCATALOG=original`) |
-| `src/shared/runCapsule.ts` | `rust/runcapsule-rs` | `capsule` (`validate` + arg validation) | done | Wired into `rust/app` (`RUST_ANYTHING_UNIT_RUNCAPSULE=original`); fallback rate **76.9%** (`320/416`) |
-| `src/cli/completion.ts` | planned | `completion` | open | Next standalone command to wire |
-| `src/cli/commands/utility.ts` (`list utilities`) | planned | `list` | open | Next standalone command to wire |
+| `src/cli/helpCatalog.ts` | `rust/helpcatalog-rs` | `lingua`, `list`, `completion` | done | `diff` 1/1 exact; `gate` passed; wired into `rust/app` (`RUST_ANYTHING_UNIT_HELPCATALOG=original`) |
+| `src/shared/runCapsule.ts` | `rust/runcapsule-rs` | `capsule` (`validate` + arg validation) | done | Wired into `rust/app` (`RUST_ANYTHING_UNIT_RUNCAPSULE=original`) |
+| `src/shared/httpWorkspaceHeaders.ts` | `rust/httpworkspaceheaders-rs` | `http` (arg validation + `--env` preflight) | done | Wired into `rust/app` (`RUST_ANYTHING_UNIT_HTTPWORKSPACEHEADERS=original`); fallback rate **61.5%** (`256/416`) |
 
 ## Subsequent Waves (Planned)
 
-- **Wave 2+**: `src/shared/capsuleVerification.ts`, `src/shared/capsuleRegressionSuite.ts`, `src/shared/reproPolicy.ts`, `src/shared/reproEnvelope.ts`, `src/shared/utilities/*`
-- **CLI Commands & Wiring**: Wire `completion`, `list`, `utility`, `project`, `run`, `http`, `repro` into `rust/app` via `rust-anything app wire`, driving fallback rate from 76.9% -> 0%, then `rust-anything app lift`.
+- **Wave 2+**: `src/shared/utilities/*` (pure transforms for `utility`, the largest remaining CLI fallback bucket at 128 cases), `src/shared/httpWorkspaceCaptures.ts`, `src/shared/httpWorkspaceAssertions.ts`, `src/shared/capsuleRegressionSuite.ts`, `src/shared/reproPolicy.ts`, `src/shared/reproEnvelope.ts`.
+- **CLI Commands & Wiring**: Wire `utility`, `project`, `run`, `repro` (and live `capsule replay|verify`, `http run`, `completion install`) into `rust/app`, driving fallback rate from 61.5% -> 0%, then `rust-anything app lift`.
 
 ## Out of Scope for Track 1A
 

@@ -117,7 +117,8 @@ fn node_has_colors(is_stdout: bool) -> bool {
         return false;
     }
     if let Ok(force) = std::env::var("FORCE_COLOR") {
-        return matches!(force.as_str(), "" | "1" | "2" | "3");
+        return matches!(force.as_str(), "" | "1" | "2" | "3")
+            || force.eq_ignore_ascii_case("true");
     }
     if std::env::var_os("NODE_DISABLE_COLORS").is_some_and(|v| !v.is_empty()) {
         return false;

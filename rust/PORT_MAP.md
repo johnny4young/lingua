@@ -1,25 +1,27 @@
 # Port map: lingua
 
-11 of 209 units have a Rust port; no original changed since it was recorded.
+13 of 209 units have a Rust port; no original changed since it was recorded.
 
 | Stage | Done | Progress |
 | --- | ---: | --- |
-| Ported | 11 of 209 units | `█░░░░░░░░░░░░░░░░░░░` 5% |
-| Recorded | 11 of 11 ports | `████████████████████` 100% |
-| Matching the original | 11 of 11 ports | `████████████████████` 100% |
-| Gate passed | 11 of 11 ports | `████████████████████` 100% |
-| Switched on | 0 of 11 ports | `░░░░░░░░░░░░░░░░░░░░` 0% |
+| Ported | 13 of 209 units | `█░░░░░░░░░░░░░░░░░░░` 6% |
+| Recorded | 13 of 13 ports | `████████████████████` 100% |
+| Matching the original | 13 of 13 ports | `████████████████████` 100% |
+| Gate passed | 13 of 13 ports | `████████████████████` 100% |
+| Switched on | 0 of 13 ports | `░░░░░░░░░░░░░░░░░░░░` 0% |
 
-**Next:** `src/cli/helpCatalog.ts` (gate passed): switch it on with `rust-anything enable rust/helpcatalog-rs`. 10 more ports have a next step in the table below.
+**Next:** `src/cli/helpCatalog.ts` (gate passed): switch it on with `rust-anything enable rust/helpcatalog-rs`. 12 more ports have a next step in the table below.
 
 ## Ports
 
 | Unit | Crate | Status | Cases | Last diff | Last gate | Next step |
 | --- | --- | --- | ---: | ---: | --- | --- |
 | [`src/cli/helpCatalog.ts`](../src/cli/helpCatalog.ts) | [`rust/helpcatalog-rs`](../rust/helpcatalog-rs) | gate passed | 1 | 1/1 | passed | switch it on with `rust-anything enable rust/helpcatalog-rs` |
+| [`src/shared/capsuleVerification.ts`](../src/shared/capsuleVerification.ts) | [`rust/capsuleverification-rs`](../rust/capsuleverification-rs) | gate passed | 411 | 411/411 | passed | switch it on with `rust-anything enable rust/capsuleverification-rs` |
 | [`src/shared/contentHash.ts`](../src/shared/contentHash.ts) | [`rust/contenthash-rs`](../rust/contenthash-rs) | gate passed | 230 | 230/230 | passed | switch it on with `rust-anything enable rust/contenthash-rs` |
 | [`src/shared/envVarScopes.ts`](../src/shared/envVarScopes.ts) | [`rust/envvarscopes-rs`](../rust/envvarscopes-rs) | gate passed | 929 | 929/929 | passed | switch it on with `rust-anything enable rust/envvarscopes-rs` |
 | [`src/shared/httpSensitiveHeaders.ts`](../src/shared/httpSensitiveHeaders.ts) | [`rust/httpsensitiveheaders-rs`](../rust/httpsensitiveheaders-rs) | gate passed | 50 | 50/50 | passed | switch it on with `rust-anything enable rust/httpsensitiveheaders-rs` |
+| [`src/shared/httpWorkspaceHeaders.ts`](../src/shared/httpWorkspaceHeaders.ts) | [`rust/httpworkspaceheaders-rs`](../rust/httpworkspaceheaders-rs) | gate passed | 1468 | 1468/1468 | passed | switch it on with `rust-anything enable rust/httpworkspaceheaders-rs` |
 | [`src/shared/httpWorkspaceQuery.ts`](../src/shared/httpWorkspaceQuery.ts) | [`rust/httpworkspacequery-rs`](../rust/httpworkspacequery-rs) | gate passed | 804 | 804/804 | passed | switch it on with `rust-anything enable rust/httpworkspacequery-rs` |
 | [`src/shared/networkPolicy.ts`](../src/shared/networkPolicy.ts) | [`rust/networkpolicy-rs`](../rust/networkpolicy-rs) | gate passed | 288 | 288/288 | passed | switch it on with `rust-anything enable rust/networkpolicy-rs` |
 | [`src/shared/redaction.ts`](../src/shared/redaction.ts) | [`rust/redaction-rs`](../rust/redaction-rs) | gate passed | 678 | 678/678 | passed | switch it on with `rust-anything enable rust/redaction-rs` |
@@ -33,6 +35,7 @@
 | Glue | Runs |
 | --- | --- |
 | `rust/app/src/units/helpcatalog.rs` | Rust, handing some cases to the original |
+| `rust/app/src/units/httpworkspaceheaders.rs` | Rust, handing some cases to the original |
 | `rust/app/src/units/runcapsule.rs` | Rust, handing some cases to the original |
 
 ## Not ported yet
@@ -50,7 +53,6 @@ In the order `analyze` suggests.
 | [`src/shared/httpPersistedSecrets.ts`](../src/shared/httpPersistedSecrets.ts) | ready | 78 | 4 | 100 |
 | [`src/shared/python/`](../src/shared/python/) | caution | 59 | 4 | 100 |
 | [`src/shared/httpChain.ts`](../src/shared/httpChain.ts) | ready | 128 | 10 | 90 |
-| [`src/shared/httpWorkspaceHeaders.ts`](../src/shared/httpWorkspaceHeaders.ts) | ready | 87 | 5 | 94 |
 | [`src/shared/cloudSync.ts`](../src/shared/cloudSync.ts) | caution | 100 | 3 | 92 |
 | [`src/shared/httpPipeline.ts`](../src/shared/httpPipeline.ts) | ready | 116 | 2 | 100 |
 | [`src/shared/httpWorkspaceAssertions.ts`](../src/shared/httpWorkspaceAssertions.ts) | ready | 78 | 3 | 100 |
@@ -75,7 +77,6 @@ In the order `analyze` suggests.
 | [`src/shared/telemetry.ts`](../src/shared/telemetry.ts) | ready | 67 | 0 | 100 |
 | [`src/shared/utilityPipelineJs.ts`](../src/shared/utilityPipelineJs.ts) | caution | 130 | 1 | 97 |
 | [`src/shared/capsuleHtmlExport.ts`](../src/shared/capsuleHtmlExport.ts) | ready | 318 | 2 | 93 |
-| [`src/shared/capsuleVerification.ts`](../src/shared/capsuleVerification.ts) | ready | 59 | 2 | 99 |
 | [`src/shared/entitlements.ts`](../src/shared/entitlements.ts) | caution | 53 | 9 | 100 |
 | [`src/shared/lspNavigation.ts`](../src/shared/lspNavigation.ts) | ready | 53 | 2 | 100 |
 | [`src/shared/notebookDocument.ts`](../src/shared/notebookDocument.ts) | ready | 90 | 2 | 89 |
@@ -240,7 +241,7 @@ In the order `analyze` suggests.
 | [`src/shared/curlParser.ts`](../src/shared/curlParser.ts) | caution | 710 | 1 | 27 |
 | [`website/scripts/`](../website/scripts/) | caution | 1462 | 0 | 0 |
 
-18 of these units have no port on purpose (3 blocked, 15 kept in the original), so 180 units are left to port:
+18 of these units have no port on purpose (3 blocked, 15 kept in the original), so 178 units are left to port:
 
 - `website/src/pages/`: keep, UI code: keep in the original language
 - `website/src/components/`: keep, UI code: keep in the original language
@@ -277,7 +278,23 @@ In the order `analyze` suggests.
 - **In Rust:** `renderCliHelpText`
 - **Kept in the original:** -
 - **Switched on:** no
-- **Last change:** 2026-12-28: wired to lingua, gate SKIPPED, replay 416/416
+- **Last change:** 2026-12-28: wired to lingua, list, completion, gate SKIPPED
+
+### `src/shared/capsuleVerification.ts` in `rust/capsuleverification-rs`
+
+- **Status:** gate passed
+- **Next step:** switch it on with `rust-anything enable rust/capsuleverification-rs`
+- **Source:** [`src/shared/capsuleVerification.ts`](../src/shared/capsuleVerification.ts)
+- **Crate:** [`rust/capsuleverification-rs`](../rust/capsuleverification-rs), TypeScript/JavaScript (`napi`): [`src/port.rs`](../rust/capsuleverification-rs/src/port.rs), [`cases.jsonl`](../rust/capsuleverification-rs/cases.jsonl), [`rust-anything.json`](../rust/capsuleverification-rs/rust-anything.json)
+- **Recording:** 411 cases, 302.8 KB
+- **Original:** unchanged
+- **Last diff:** 411/411 cases match, 2026-12-28
+- **Last gate:** passed, 411/411 cases match, 2026-12-28
+- **Speed:** not measured (`rust-anything report` measures it)
+- **In Rust:** `compareCapsuleStreams`, `capsuleStrictVerificationRefusal`
+- **Kept in the original:** -
+- **Switched on:** no
+- **Last change:** none
 
 ### `src/shared/contentHash.ts` in `rust/contenthash-rs`
 
@@ -326,6 +343,22 @@ In the order `analyze` suggests.
 - **Kept in the original:** -
 - **Switched on:** no
 - **Last change:** none
+
+### `src/shared/httpWorkspaceHeaders.ts` in `rust/httpworkspaceheaders-rs`
+
+- **Status:** gate passed
+- **Next step:** switch it on with `rust-anything enable rust/httpworkspaceheaders-rs`
+- **Source:** [`src/shared/httpWorkspaceHeaders.ts`](../src/shared/httpWorkspaceHeaders.ts)
+- **Crate:** [`rust/httpworkspaceheaders-rs`](../rust/httpworkspaceheaders-rs), TypeScript/JavaScript (`napi`): [`src/port.rs`](../rust/httpworkspaceheaders-rs/src/port.rs), [`cases.jsonl`](../rust/httpworkspaceheaders-rs/cases.jsonl), [`rust-anything.json`](../rust/httpworkspaceheaders-rs/rust-anything.json)
+- **Recording:** 1468 cases, 242.4 KB
+- **Original:** unchanged
+- **Last diff:** 1468/1468 cases match, 2026-12-28
+- **Last gate:** passed, 1468/1468 cases match, 2026-12-28
+- **Speed:** not measured (`rust-anything report` measures it)
+- **In Rust:** `isHeaderSensitive`, `redactResponseHeaders`, `buildAuthHeader`, `authInjectedHeaderName`
+- **Kept in the original:** `composeRequestHeaders`
+- **Switched on:** no
+- **Last change:** 2026-12-28: wired to http, gate SKIPPED, replay 415/416
 
 ### `src/shared/httpWorkspaceQuery.ts` in `rust/httpworkspacequery-rs`
 

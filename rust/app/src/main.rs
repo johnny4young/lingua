@@ -1,7 +1,9 @@
 mod cli;
 mod cli_io;
+mod completion_render;
 mod original;
 mod units;
+mod utility_catalog;
 
 use std::ffi::OsString;
 use std::process::ExitCode;

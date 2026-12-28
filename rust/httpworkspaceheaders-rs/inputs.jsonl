@@ -1,0 +1,9 @@
+{"fn":"redactResponseHeaders","args":[[{"name":"Authorization","value":"Bearer tok","redacted":false},{"name":"Content-Type","value":"application/json","redacted":false},{"name":"X-Custom-Secret","value":"v","redacted":false},{"name":"Set-Cookie","value":"a=1","redacted":true}],["X-Custom-Secret"]]}
+{"fn":"redactResponseHeaders","args":[[{"name":"x-api-key","value":"k","redacted":false}],[]]}
+{"fn":"isHeaderSensitive","args":["  \u00a0 ",[]]}
+{"fn":"isHeaderSensitive","args":["X-Token",["x-token"]]}
+{"fn":"buildAuthHeader","args":[{"kind":"basic","username":"alice","password":"café 🚀"}]}
+{"fn":"buildAuthHeader","args":[{"kind":"bearer","token":"tok123"}]}
+{"fn":"buildAuthHeader","args":[{"kind":"api-key","apiKeyHeader":"  ","apiKeyValue":"val"}]}
+{"fn":"authInjectedHeaderName","args":[{"kind":"api-key","apiKeyHeader":"X-My-Key"}]}
+{"fn":"authInjectedHeaderName","args":[{"kind":"none"}]}

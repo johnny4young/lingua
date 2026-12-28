@@ -4,8 +4,10 @@
   "commands": [
     "capsule",
     "completion",
+    "http",
     "list",
     "project",
+    "repro",
     "run",
     "utility"
   ],
@@ -15,7 +17,9 @@
       "crate": "helpcatalog-rs",
       "path": "../helpcatalog-rs",
       "commands": [
-        "lingua"
+        "lingua",
+        "list",
+        "completion"
       ],
       "switch": "RUST_ANYTHING_UNIT_HELPCATALOG"
     },
@@ -27,6 +31,15 @@
         "capsule"
       ],
       "switch": "RUST_ANYTHING_UNIT_RUNCAPSULE"
+    },
+    {
+      "name": "httpworkspaceheaders",
+      "crate": "httpworkspaceheaders-rs",
+      "path": "../httpworkspaceheaders-rs",
+      "commands": [
+        "http"
+      ],
+      "switch": "RUST_ANYTHING_UNIT_HTTPWORKSPACEHEADERS"
     }
   ]
 }

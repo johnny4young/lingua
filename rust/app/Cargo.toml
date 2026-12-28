@@ -15,5 +15,6 @@ clap = "4"
 serde_json = { version = "1", features = ["preserve_order", "float_roundtrip", "unbounded_depth"] }
 helpcatalog-rs = { path = "../helpcatalog-rs", default-features = false }
 runcapsule-rs = { path = "../runcapsule-rs", default-features = false }
+httpworkspaceheaders-rs = { path = "../httpworkspaceheaders-rs", default-features = false }
 
 [workspace]
