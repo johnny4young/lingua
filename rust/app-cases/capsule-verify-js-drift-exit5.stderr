@@ -1,0 +1,1 @@
+lingua capsule verify: fail (output-drift) (status=true, stdout=false, stderr=true, recorded=javascript, actual=node-worker)

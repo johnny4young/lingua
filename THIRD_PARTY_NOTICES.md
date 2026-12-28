@@ -54,6 +54,31 @@ pnpm run compliance:release
 | `terser` | BSD-2-Clause |
 | `zustand` | MIT |
 
+## Rust CLI Crates
+
+Direct dependencies of the Rust CLI in `rust/app`, which no release ships yet.
+`pnpm run check:rust-licenses` fails when one is missing here.
+
+| Crate | License |
+| --- | --- |
+| `brotli-decompressor` | BSD-3-Clause/MIT |
+| `clap` | MIT OR Apache-2.0 |
+| `flate2` | MIT OR Apache-2.0 |
+| `getrandom` | MIT OR Apache-2.0 |
+| `icu_collator` | Unicode-3.0 |
+| `libc` | MIT OR Apache-2.0 |
+| `num-bigint` | MIT OR Apache-2.0 |
+| `regex` | MIT OR Apache-2.0 |
+| `regress` | MIT OR Apache-2.0 |
+| `serde_json` | MIT OR Apache-2.0 |
+| `sha1` | MIT OR Apache-2.0 |
+| `sha2` | MIT OR Apache-2.0 |
+| `unicode-normalization` | (MIT OR Apache-2.0) AND Unicode-3.0 |
+| `unicode-segmentation` | MIT OR Apache-2.0 |
+| `ureq` | MIT OR Apache-2.0 |
+| `url` | MIT OR Apache-2.0 |
+| `windows-sys` | MIT OR Apache-2.0 |
+
 ## Vendored Runtime Files
 
 | File | Source | License |

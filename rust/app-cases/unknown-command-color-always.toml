@@ -1,0 +1,4 @@
+bin.name = "lingua"
+args = ["not-a-command", "--color=always"]
+status.code = 1
+fs.sandbox = true

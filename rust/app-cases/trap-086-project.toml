@@ -1,0 +1,5 @@
+bin.name = "lingua"
+args = ["project", "héllo wörld", ".", "--color=never"]
+status.code = 1
+fs.sandbox = true
+fs.base = "trap-086-project.in"

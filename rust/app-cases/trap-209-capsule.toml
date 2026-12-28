@@ -1,0 +1,4 @@
+bin.name = "lingua"
+args = ["capsule", "replay", "./build-output/run.capsule.json", "--env", "héllo wörld"]
+status.code = 1
+fs.sandbox = true

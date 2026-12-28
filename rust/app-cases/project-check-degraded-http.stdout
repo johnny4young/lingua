@@ -1,0 +1,23 @@
+{
+  "ok": false,
+  "root": "[CWD]",
+  "summary": {
+    "total": 1,
+    "ok": 0,
+    "degraded": 1,
+    "invalid": 0,
+    "warnings": 0
+  },
+  "files": [
+    {
+      "path": ".lingua/http/degraded.json",
+      "kind": "http",
+      "status": "degraded",
+      "dropped": [
+        "assertions"
+      ],
+      "error": "Invalid optional fields would be dropped on import: assertions",
+      "warnings": []
+    }
+  ]
+}

@@ -1,0 +1,82 @@
+{
+  "schema": "rust-anything/front-door@1",
+  "name": "lingua",
+  "commands": [
+    "capsule",
+    "completion",
+    "http",
+    "list",
+    "project",
+    "repro",
+    "run",
+    "utility"
+  ],
+  "units": [
+    {
+      "name": "helpcatalog",
+      "crate": "helpcatalog-rs",
+      "path": "../helpcatalog-rs",
+      "commands": [
+        "lingua",
+        "list",
+        "completion"
+      ],
+      "switch": "RUST_ANYTHING_UNIT_HELPCATALOG"
+    },
+    {
+      "name": "runcapsule",
+      "crate": "runcapsule-rs",
+      "path": "../runcapsule-rs",
+      "commands": [
+        "capsule"
+      ],
+      "switch": "RUST_ANYTHING_UNIT_RUNCAPSULE"
+    },
+    {
+      "name": "httpworkspaceheaders",
+      "crate": "httpworkspaceheaders-rs",
+      "path": "../httpworkspaceheaders-rs",
+      "commands": [
+        "http"
+      ],
+      "switch": "RUST_ANYTHING_UNIT_HTTPWORKSPACEHEADERS"
+    },
+    {
+      "name": "urlcomponent",
+      "crate": "urlcomponent-rs",
+      "path": "../urlcomponent-rs",
+      "commands": [
+        "utility"
+      ],
+      "switch": "RUST_ANYTHING_UNIT_URLCOMPONENT"
+    },
+    {
+      "name": "repropolicy",
+      "crate": "repropolicy-rs",
+      "path": "../repropolicy-rs",
+      "commands": [
+        "repro"
+      ],
+      "switch": "RUST_ANYTHING_UNIT_REPROPOLICY"
+    },
+    {
+      "name": "sensitivequeryparam",
+      "crate": "sensitivequeryparam-rs",
+      "path": "../sensitivequeryparam-rs",
+      "commands": [
+        "project"
+      ],
+      "switch": "RUST_ANYTHING_UNIT_SENSITIVEQUERYPARAM"
+    },
+    {
+      "name": "envvarscopes",
+      "crate": "envvarscopes-rs",
+      "path": "../envvarscopes-rs",
+      "commands": [
+        "run"
+      ],
+      "switch": "RUST_ANYTHING_UNIT_ENVVARSCOPES"
+    }
+  ],
+  "lifted": true
+}

@@ -1,0 +1,24 @@
+json-format	text → json	options: indent
+base64-encode	text → text
+base64-decode	text → text
+url-parse	text → json
+regex-replace	text → text	options: pattern, flags, replacement
+diff-text	text → text	options: baseline, mode
+hash	text → text	options: algorithm
+jwt-decode	text → json
+url-encode	text → text
+url-decode	text → text
+timestamp	text → text
+color-convert	text → text
+string-case	text → text	options: target
+html-entity-encode	text → text
+html-entity-decode	text → text
+number-base	text → text	options: from, to, prefixOutput
+line-sort	text → text	options: direction, caseInsensitive, unique, numeric
+slugify	text → text	options: separator, lowercase
+json-minify	text → json
+text-stats	text → text
+uuid	text → text	options: format, count, hyphens
+lorem-ipsum	text → text	options: unit, count, startWithClassic
+string-inspect	text → text
+cron-phrase	text → text	options: annotate

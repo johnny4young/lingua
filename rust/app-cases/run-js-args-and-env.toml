@@ -1,0 +1,5 @@
+bin.name = "lingua"
+args = ["run", "hello.js", "--env", "GREETING=Hola", "--", "Lingua", "🚀"]
+status.code = 0
+fs.sandbox = true
+fs.base = "run-js-args-and-env.in"

@@ -1,0 +1,1 @@
+{"ok":false,"reason":"missing-env-var","detail":"Environment variable \"LINGUA_UNSET_TEST_VAR\" requested by --var-from-env is not set."}

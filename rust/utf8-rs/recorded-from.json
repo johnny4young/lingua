@@ -1,0 +1,77 @@
+{
+  "unit": "src/shared/utf8.ts",
+  "files": 1,
+  "fingerprint": "d0b3c42d8f28e7f0",
+  "file_sha256": {
+    "src/shared/utf8.ts": "7207ed857aaf906a171b2d48a8e74a1495fe330dd8bf0d265e199a691f0db098"
+  },
+  "closure": 2,
+  "producer": {
+    "version": "6.4.1",
+    "sha256": "2af4480127e9a03addfcf72aac183c8f0a18b9dfa2ba92c65674e00be84943f5",
+    "target": "aarch64-macos"
+  },
+  "loosened": {
+    "float_tolerance": null,
+    "ignore_key_order": false,
+    "messages": false,
+    "no_messages": false
+  },
+  "time_zone": {
+    "TZ": null,
+    "localtime": "America/Bogota"
+  },
+  "locale": {
+    "LC_ALL": null,
+    "LC_CTYPE": null,
+    "LC_MESSAGES": null,
+    "LANG": "en_US.UTF-8"
+  },
+  "cases": 931,
+  "cases_hash": "eb5096d3f50a541f",
+  "coverage": {
+    "lines": 56,
+    "reached": 56,
+    "files": [
+      {
+        "file": "src/shared/utf8.ts",
+        "lines": 56,
+        "reached": 56,
+        "missed": ""
+      }
+    ]
+  },
+  "generated": 931,
+  "dropped": 0,
+  "inapplicable": 0,
+  "explored": [],
+  "sources": true,
+  "ran": [
+    "src/shared/utf8.ts"
+  ],
+  "reach": {
+    "outcomes": 10,
+    "reached": 10,
+    "unreached": [],
+    "never_evaluated": [],
+    "tried": 0,
+    "kept": 0
+  },
+  "runtime": {
+    "program": "node",
+    "version": "v26.15.1",
+    "v8": "14.6.202.34-node.59",
+    "icu": "78.3",
+    "unicode": "17.0",
+    "tz": "2026e",
+    "cldr": "48.0",
+    "intl_locale": "en-US"
+  },
+  "invocation": {
+    "args": [
+      "record",
+      "rust/utf8-rs"
+    ],
+    "cwd": "../.."
+  }
+}

@@ -1,0 +1,288 @@
+{"fn":"isNetworkHost","args":[{}],"ok":false,"post":true}
+{"fn":"isNetworkHost","args":[["a",1]],"ok":false,"post":true}
+{"fn":"isNetworkHost","args":[{"a":{"b":"c"}}],"ok":false,"post":true}
+{"fn":"isNetworkHost","args":[null],"ok":false,"post":true}
+{"fn":"isNetworkHost","args":[{"a":"b"}],"ok":false,"post":true}
+{"fn":"isNetworkHost","args":["x"],"ok":true,"post":true}
+{"fn":"isNetworkHost","args":[0],"ok":false,"post":true}
+{"fn":"isNetworkHost","args":[true],"ok":false,"post":true}
+{"fn":"isNetworkHost","args":[[]],"ok":false,"post":true}
+{"fn":"isNetworkHost","args":[{"2":4,"10":3,"zebra":1,"apple":2,"é":5,"Apple":6}],"ok":false,"post":true}
+{"fn":"isNetworkHost","args":[{"n":9007199254740992,"f":1e+21,"t":0.1,"neg":-7}],"ok":false,"post":true}
+{"fn":"isNetworkHost","args":[{"extra":{"keep":"v1"}}],"ok":false,"post":true}
+{"fn":"isNetworkHost","args":[{"extra":{"keep":"v1"},"value":null}],"ok":false,"post":true}
+{"fn":"isNetworkHost","args":[{"extra":{"keep":"v1"},"value":false}],"ok":false,"post":true}
+{"fn":"isNetworkHost","args":[{"extra":{"keep":"v1"},"value":0}],"ok":false,"post":true}
+{"fn":"isNetworkHost","args":[[3,1,2]],"ok":false,"post":true}
+{"fn":"networkBlockedMessage","args":["Hello World"],"ok":"Lingua blocked a network request to Hello World (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["abc"],"ok":"Lingua blocked a network request to abc (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["HELLO"],"ok":"Lingua blocked a network request to HELLO (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["ΣΊΣΥΦΟΣ"],"ok":"Lingua blocked a network request to ΣΊΣΥΦΟΣ (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["é"],"ok":"Lingua blocked a network request to é (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["a"],"ok":"Lingua blocked a network request to a (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["abc😀"],"ok":"Lingua blocked a network request to abc😀 (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["abc:"],"ok":"Lingua blocked a network request to abc: (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["日本語のテキスト"],"ok":"Lingua blocked a network request to 日本語のテキスト (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["İstanbul"],"ok":"Lingua blocked a network request to İstanbul (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["src/a/b.ts"],"ok":"Lingua blocked a network request to src/a/b.ts (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["hello world"],"ok":"Lingua blocked a network request to hello world (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["ns:key.path"],"ok":"Lingua blocked a network request to ns:key.path (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["a:b:c"],"ok":"Lingua blocked a network request to a:b:c (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["ΣΊΣΥΦΟΣab"],"ok":"Lingua blocked a network request to ΣΊΣΥΦΟΣab (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["a😀b😀c"],"ok":"Lingua blocked a network request to a😀b😀c (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["emoji 👍🏽 mix"],"ok":"Lingua blocked a network request to emoji 👍🏽 mix (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["HELLOa.b.c"],"ok":"Lingua blocked a network request to HELLOa.b.c (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["ünïcödé"],"ok":"Lingua blocked a network request to ünïcödé (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["😀HELLO"],"ok":"Lingua blocked a network request to 😀HELLO (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["trailing."],"ok":"Lingua blocked a network request to trailing. (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":[":"],"ok":"Lingua blocked a network request to : (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["aa😀b😀c"],"ok":"Lingua blocked a network request to aa😀b😀c (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["abcemoji 👍🏽 mix"],"ok":"Lingua blocked a network request to abcemoji 👍🏽 mix (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["😀"],"ok":"Lingua blocked a network request to 😀 (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["key_name-1"],"ok":"Lingua blocked a network request to key_name-1 (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["a:b:cemoji 👍🏽 mix"],"ok":"Lingua blocked a network request to a:b:cemoji 👍🏽 mix (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["{name} has {count} items"],"ok":"Lingua blocked a network request to {name} has {count} items (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["tab\tseparated"],"ok":"Lingua blocked a network request to tab\tseparated (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["{name} has {count} itemsa.b.c"],"ok":"Lingua blocked a network request to {name} has {count} itemsa.b.c (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":[":﻿bom"],"ok":"Lingua blocked a network request to :﻿bom (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["trailing.HELLO"],"ok":"Lingua blocked a network request to trailing.HELLO (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":[".leading"],"ok":"Lingua blocked a network request to .leading (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["hello"],"ok":"Lingua blocked a network request to hello (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["ab"],"ok":"Lingua blocked a network request to ab (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["😀hello world"],"ok":"Lingua blocked a network request to 😀hello world (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["é  padded  "],"ok":"Lingua blocked a network request to é  padded   (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["﻿bom"],"ok":"Lingua blocked a network request to ﻿bom (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["a..b"],"ok":"Lingua blocked a network request to a..b (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["./x/**/*.json"],"ok":"Lingua blocked a network request to ./x/**/*.json (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["a:b:c:"],"ok":"Lingua blocked a network request to a:b:c: (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["a:b:cabc"],"ok":"Lingua blocked a network request to a:b:cabc (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":[".leadingtab\tseparated"],"ok":"Lingua blocked a network request to .leadingtab\tseparated (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["a.b.c"],"ok":"Lingua blocked a network request to a.b.c (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["src/a/b.tsa"],"ok":"Lingua blocked a network request to src/a/b.tsa (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["a.b.cünïcödé"],"ok":"Lingua blocked a network request to a.b.cünïcödé (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["line1\nline2"],"ok":"Lingua blocked a network request to line1\nline2 (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["straße"],"ok":"Lingua blocked a network request to straße (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":[""],"ok":"Lingua blocked a network request to  (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["İstanbulemoji 👍🏽 mix"],"ok":"Lingua blocked a network request to İstanbulemoji 👍🏽 mix (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["  padded  "],"ok":"Lingua blocked a network request to   padded   (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["ünïcödéHello World"],"ok":"Lingua blocked a network request to ünïcödéHello World (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["trailing.😀"],"ok":"Lingua blocked a network request to trailing.😀 (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["trailing.İstanbul"],"ok":"Lingua blocked a network request to trailing.İstanbul (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["./x/**/*.jsonHELLO"],"ok":"Lingua blocked a network request to ./x/**/*.jsonHELLO (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["src/a/b.ts﻿bom"],"ok":"Lingua blocked a network request to src/a/b.ts﻿bom (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["a.b.c﻿bom"],"ok":"Lingua blocked a network request to a.b.c﻿bom (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["{name} has {count} items./x/**/*.json"],"ok":"Lingua blocked a network request to {name} has {count} items./x/**/*.json (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":[".leadingHello World"],"ok":"Lingua blocked a network request to .leadingHello World (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["é.leading"],"ok":"Lingua blocked a network request to é.leading (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":[".leadinga"],"ok":"Lingua blocked a network request to .leadinga (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["a..ba.b.c"],"ok":"Lingua blocked a network request to a..ba.b.c (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["  padded  a.b.c"],"ok":"Lingua blocked a network request to   padded  a.b.c (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["a..bstraße"],"ok":"Lingua blocked a network request to a..bstraße (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["hello  padded  "],"ok":"Lingua blocked a network request to hello  padded   (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["emoji 👍🏽 mixİstanbul"],"ok":"Lingua blocked a network request to emoji 👍🏽 mixİstanbul (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["﻿bomemoji 👍🏽 mix"],"ok":"Lingua blocked a network request to ﻿bomemoji 👍🏽 mix (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["a:b:ca..b"],"ok":"Lingua blocked a network request to a:b:ca..b (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":[":ab"],"ok":"Lingua blocked a network request to :ab (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["atab\tseparated"],"ok":"Lingua blocked a network request to atab\tseparated (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["  padded  .leading"],"ok":"Lingua blocked a network request to   padded  .leading (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["aa..b"],"ok":"Lingua blocked a network request to aa..b (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["Hello Worlda..b"],"ok":"Lingua blocked a network request to Hello Worlda..b (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["ab😀"],"ok":"Lingua blocked a network request to ab😀 (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["a😀b😀c😀"],"ok":"Lingua blocked a network request to a😀b😀c😀 (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["./x/**/*.json日本語のテキスト"],"ok":"Lingua blocked a network request to ./x/**/*.json日本語のテキスト (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["a😀b😀c﻿bom"],"ok":"Lingua blocked a network request to a😀b😀c﻿bom (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["akey_name-1"],"ok":"Lingua blocked a network request to akey_name-1 (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["trailing.﻿bom"],"ok":"Lingua blocked a network request to trailing.﻿bom (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["a..ba"],"ok":"Lingua blocked a network request to a..ba (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["hello日本語のテキスト"],"ok":"Lingua blocked a network request to hello日本語のテキスト (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["İstanbula😀b😀c"],"ok":"Lingua blocked a network request to İstanbula😀b😀c (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["line1\nline2{name} has {count} items"],"ok":"Lingua blocked a network request to line1\nline2{name} has {count} items (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":[":ns:key.path"],"ok":"Lingua blocked a network request to :ns:key.path (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["﻿bomline1\nline2"],"ok":"Lingua blocked a network request to ﻿bomline1\nline2 (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["a..bé"],"ok":"Lingua blocked a network request to a..bé (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["﻿bomab"],"ok":"Lingua blocked a network request to ﻿bomab (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["😀日本語のテキスト"],"ok":"Lingua blocked a network request to 😀日本語のテキスト (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":[".leading😀"],"ok":"Lingua blocked a network request to .leading😀 (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["tab\tseparated:"],"ok":"Lingua blocked a network request to tab\tseparated: (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":[":😀"],"ok":"Lingua blocked a network request to :😀 (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":[".leadinga:b:c"],"ok":"Lingua blocked a network request to .leadinga:b:c (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["a..bhello world"],"ok":"Lingua blocked a network request to a..bhello world (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":[":trailing."],"ok":"Lingua blocked a network request to :trailing. (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["emoji 👍🏽 mixa:b:c"],"ok":"Lingua blocked a network request to emoji 👍🏽 mixa:b:c (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["hello😀"],"ok":"Lingua blocked a network request to hello😀 (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["ünïcödéhello world"],"ok":"Lingua blocked a network request to ünïcödéhello world (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["helloa.b.c"],"ok":"Lingua blocked a network request to helloa.b.c (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["  padded  line1\nline2"],"ok":"Lingua blocked a network request to   padded  line1\nline2 (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["ΣΊΣΥΦΟΣΣΊΣΥΦΟΣ"],"ok":"Lingua blocked a network request to ΣΊΣΥΦΟΣΣΊΣΥΦΟΣ (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["aba"],"ok":"Lingua blocked a network request to aba (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["é😀"],"ok":"Lingua blocked a network request to é😀 (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["./x/**/*.jsonünïcödé"],"ok":"Lingua blocked a network request to ./x/**/*.jsonünïcödé (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["日本語のテキストHELLO"],"ok":"Lingua blocked a network request to 日本語のテキストHELLO (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["日本語のテキストabc"],"ok":"Lingua blocked a network request to 日本語のテキストabc (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["日本語のテキストhello world"],"ok":"Lingua blocked a network request to 日本語のテキストhello world (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["İstanbulabc"],"ok":"Lingua blocked a network request to İstanbulabc (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["日本語のテキスト{name} has {count} items"],"ok":"Lingua blocked a network request to 日本語のテキスト{name} has {count} items (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["😀emoji 👍🏽 mix"],"ok":"Lingua blocked a network request to 😀emoji 👍🏽 mix (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["abhello"],"ok":"Lingua blocked a network request to abhello (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["a.b.c.leading"],"ok":"Lingua blocked a network request to a.b.c.leading (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":[":İstanbul"],"ok":"Lingua blocked a network request to :İstanbul (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["tab\tseparated﻿bom"],"ok":"Lingua blocked a network request to tab\tseparated﻿bom (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["HELLOé"],"ok":"Lingua blocked a network request to HELLOé (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["emoji 👍🏽 mixa..b"],"ok":"Lingua blocked a network request to emoji 👍🏽 mixa..b (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["straßea.b.c"],"ok":"Lingua blocked a network request to straßea.b.c (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["src/a/b.tssrc/a/b.ts"],"ok":"Lingua blocked a network request to src/a/b.tssrc/a/b.ts (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["tab\tseparatedabc"],"ok":"Lingua blocked a network request to tab\tseparatedabc (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["ans:key.path"],"ok":"Lingua blocked a network request to ans:key.path (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["emoji 👍🏽 mixHello World"],"ok":"Lingua blocked a network request to emoji 👍🏽 mixHello World (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["emoji 👍🏽 mixsrc/a/b.ts"],"ok":"Lingua blocked a network request to emoji 👍🏽 mixsrc/a/b.ts (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["HELLOns:key.path"],"ok":"Lingua blocked a network request to HELLOns:key.path (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["ünïcödéΣΊΣΥΦΟΣ"],"ok":"Lingua blocked a network request to ünïcödéΣΊΣΥΦΟΣ (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["./x/**/*.jsonab"],"ok":"Lingua blocked a network request to ./x/**/*.jsonab (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["straße日本語のテキスト"],"ok":"Lingua blocked a network request to straße日本語のテキスト (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["abline1\nline2"],"ok":"Lingua blocked a network request to abline1\nline2 (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["Hello World:"],"ok":"Lingua blocked a network request to Hello World: (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["abc./x/**/*.json"],"ok":"Lingua blocked a network request to abc./x/**/*.json (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["ünïcödé﻿bom"],"ok":"Lingua blocked a network request to ünïcödé﻿bom (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["aé"],"ok":"Lingua blocked a network request to aé (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["aba:b:c"],"ok":"Lingua blocked a network request to aba:b:c (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["hello world{name} has {count} items"],"ok":"Lingua blocked a network request to hello world{name} has {count} items (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["line1\nline2ΣΊΣΥΦΟΣ"],"ok":"Lingua blocked a network request to line1\nline2ΣΊΣΥΦΟΣ (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["trailing..leading"],"ok":"Lingua blocked a network request to trailing..leading (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":[".leading.leading"],"ok":"Lingua blocked a network request to .leading.leading (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["  padded  ünïcödé"],"ok":"Lingua blocked a network request to   padded  ünïcödé (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":[":a😀b😀c"],"ok":"Lingua blocked a network request to :a😀b😀c (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["{name} has {count} itemsHELLO"],"ok":"Lingua blocked a network request to {name} has {count} itemsHELLO (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["İstanbula..b"],"ok":"Lingua blocked a network request to İstanbula..b (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["hello world😀"],"ok":"Lingua blocked a network request to hello world😀 (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["trailing.:"],"ok":"Lingua blocked a network request to trailing.: (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["﻿bomİstanbul"],"ok":"Lingua blocked a network request to ﻿bomİstanbul (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["😀straße"],"ok":"Lingua blocked a network request to 😀straße (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["hello worldabc"],"ok":"Lingua blocked a network request to hello worldabc (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["a😀b😀chello"],"ok":"Lingua blocked a network request to a😀b😀chello (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["a..ba:b:c"],"ok":"Lingua blocked a network request to a..ba:b:c (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["abcİstanbul"],"ok":"Lingua blocked a network request to abcİstanbul (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["ns:key.pathİstanbul"],"ok":"Lingua blocked a network request to ns:key.pathİstanbul (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["  padded  a..b"],"ok":"Lingua blocked a network request to   padded  a..b (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["a:b:chello world"],"ok":"Lingua blocked a network request to a:b:chello world (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["abtrailing."],"ok":"Lingua blocked a network request to abtrailing. (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":[":{name} has {count} items"],"ok":"Lingua blocked a network request to :{name} has {count} items (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":[":tab\tseparated"],"ok":"Lingua blocked a network request to :tab\tseparated (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["Hello Worlda.b.c"],"ok":"Lingua blocked a network request to Hello Worlda.b.c (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["straßeab"],"ok":"Lingua blocked a network request to straßeab (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["ns:key.path:"],"ok":"Lingua blocked a network request to ns:key.path: (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["./x/**/*.jsona..b"],"ok":"Lingua blocked a network request to ./x/**/*.jsona..b (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["./x/**/*.jsona.b.c"],"ok":"Lingua blocked a network request to ./x/**/*.jsona.b.c (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["ab./x/**/*.json"],"ok":"Lingua blocked a network request to ab./x/**/*.json (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["ns:key.path.leading"],"ok":"Lingua blocked a network request to ns:key.path.leading (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["./x/**/*.jsona😀b😀c"],"ok":"Lingua blocked a network request to ./x/**/*.jsona😀b😀c (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["ahello world"],"ok":"Lingua blocked a network request to ahello world (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["a:b:ca"],"ok":"Lingua blocked a network request to a:b:ca (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["tab\tseparatedstraße"],"ok":"Lingua blocked a network request to tab\tseparatedstraße (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["key_name-1a..b"],"ok":"Lingua blocked a network request to key_name-1a..b (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["😀trailing."],"ok":"Lingua blocked a network request to 😀trailing. (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["éa:b:c"],"ok":"Lingua blocked a network request to éa:b:c (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["HELLO😀"],"ok":"Lingua blocked a network request to HELLO😀 (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["ünïcödéa..b"],"ok":"Lingua blocked a network request to ünïcödéa..b (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["HELLOHELLO"],"ok":"Lingua blocked a network request to HELLOHELLO (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":[".leading:"],"ok":"Lingua blocked a network request to .leading: (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["a😀b😀c  padded  "],"ok":"Lingua blocked a network request to a😀b😀c  padded   (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["trailing../x/**/*.json"],"ok":"Lingua blocked a network request to trailing../x/**/*.json (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["a😀b😀cé"],"ok":"Lingua blocked a network request to a😀b😀cé (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["hello worldhello"],"ok":"Lingua blocked a network request to hello worldhello (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["aa:b:c"],"ok":"Lingua blocked a network request to aa:b:c (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["line1\nline2trailing."],"ok":"Lingua blocked a network request to line1\nline2trailing. (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["😀İstanbul"],"ok":"Lingua blocked a network request to 😀İstanbul (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":[":.leading"],"ok":"Lingua blocked a network request to :.leading (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["{name} has {count} itemstab\tseparated"],"ok":"Lingua blocked a network request to {name} has {count} itemstab\tseparated (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["  padded  {name} has {count} items"],"ok":"Lingua blocked a network request to   padded  {name} has {count} items (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":[".leadingİstanbul"],"ok":"Lingua blocked a network request to .leadingİstanbul (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["hello worldab"],"ok":"Lingua blocked a network request to hello worldab (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":[":ünïcödé"],"ok":"Lingua blocked a network request to :ünïcödé (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["abns:key.path"],"ok":"Lingua blocked a network request to abns:key.path (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["﻿bomé"],"ok":"Lingua blocked a network request to ﻿bomé (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["line1\nline2a:b:c"],"ok":"Lingua blocked a network request to line1\nline2a:b:c (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["a..b﻿bom"],"ok":"Lingua blocked a network request to a..b﻿bom (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["ünïcödéa:b:c"],"ok":"Lingua blocked a network request to ünïcödéa:b:c (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["日本語のテキストline1\nline2"],"ok":"Lingua blocked a network request to 日本語のテキストline1\nline2 (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["hello{name} has {count} items"],"ok":"Lingua blocked a network request to hello{name} has {count} items (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":[".leadingsrc/a/b.ts"],"ok":"Lingua blocked a network request to .leadingsrc/a/b.ts (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["src/a/b.tsİstanbul"],"ok":"Lingua blocked a network request to src/a/b.tsİstanbul (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["a:b:chello"],"ok":"Lingua blocked a network request to a:b:chello (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["{name} has {count} itemsns:key.path"],"ok":"Lingua blocked a network request to {name} has {count} itemsns:key.path (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":[":src/a/b.ts"],"ok":"Lingua blocked a network request to :src/a/b.ts (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["  padded  İstanbul"],"ok":"Lingua blocked a network request to   padded  İstanbul (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["😀ΣΊΣΥΦΟΣ"],"ok":"Lingua blocked a network request to 😀ΣΊΣΥΦΟΣ (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["abcab"],"ok":"Lingua blocked a network request to abcab (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["a..b😀"],"ok":"Lingua blocked a network request to a..b😀 (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["héllo wörld"],"ok":"Lingua blocked a network request to héllo wörld (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["👍🏽 thumbs"],"ok":"Lingua blocked a network request to 👍🏽 thumbs (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["日本語"],"ok":"Lingua blocked a network request to 日本語 (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["ılık ırmak"],"ok":"Lingua blocked a network request to ılık ırmak (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["👨‍👩‍👧 family"],"ok":"Lingua blocked a network request to 👨‍👩‍👧 family (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["a b"],"ok":"Lingua blocked a network request to a b (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["a😀b"],"ok":"Lingua blocked a network request to a😀b (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["a²b x½ y①"],"ok":"Lingua blocked a network request to a²b x½ y① (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["aⅠb Ⅻ"],"ok":"Lingua blocked a network request to aⅠb Ⅻ (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["a𐐀b 𝐀bc"],"ok":"Lingua blocked a network request to a𐐀b 𝐀bc (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["कि ٣٤"],"ok":"Lingua blocked a network request to कि ٣٤ (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["Iı İi"],"ok":"Lingua blocked a network request to Iı İi (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["K K k"],"ok":"Lingua blocked a network request to K K k (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["ſ s S"],"ok":"Lingua blocked a network request to ſ s S (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["x‍y 👨‍👩‍👧"],"ok":"Lingua blocked a network request to x‍y 👨‍👩‍👧 (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["a b c　d"],"ok":"Lingua blocked a network request to a b c　d (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["١٢٣ ٤٥"],"ok":"Lingua blocked a network request to ١٢٣ ٤٥ (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["𝟘𝟙 ²³"],"ok":"Lingua blocked a network request to 𝟘𝟙 ²³ (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["snake_case foo-bar o'neil"],"ok":"Lingua blocked a network request to snake_case foo-bar o'neil (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["ǅungla Ǆ"],"ok":"Lingua blocked a network request to ǅungla Ǆ (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["one\r\ntwo threefour"],"ok":"Lingua blocked a network request to one\r\ntwo threefour (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["café café"],"ok":"Lingua blocked a network request to café café (Settings › Privacy › Network from running code).","post":true}
+{"fn":"networkBlockedMessage","args":["ΣΑΣ σας ς"],"ok":"Lingua blocked a network request to ΣΑΣ σας ς (Settings › Privacy › Network from running code).","post":true}
+{"fn":"isNetworkHost","args":["string"],"ok":true,"post":true,"from":{"source":"boundary"}}
+{"fn":"isNetworkHost","args":["strinx"],"ok":true,"post":true,"from":{"source":"boundary"}}
+{"fn":"isNetworkHost","args":["stringa"],"ok":true,"post":true,"from":{"source":"boundary"}}
+{"fn":"isNetworkHost","args":["ask"],"ok":true,"post":true,"from":{"source":"boundary"}}
+{"fn":"isNetworkHost","args":["asx"],"ok":true,"post":true,"from":{"source":"boundary"}}
+{"fn":"isNetworkHost","args":["aska"],"ok":true,"post":true,"from":{"source":"boundary"}}
+{"fn":"isNetworkHost","args":["allow"],"ok":true,"post":true,"from":{"source":"boundary"}}
+{"fn":"isNetworkHost","args":["allox"],"ok":true,"post":true,"from":{"source":"boundary"}}
+{"fn":"isNetworkHost","args":["allowa"],"ok":true,"post":true,"from":{"source":"boundary"}}
+{"fn":"isNetworkHost","args":["block"],"ok":true,"post":true,"from":{"source":"boundary"}}
+{"fn":"isNetworkHost","args":["blocx"],"ok":true,"post":true,"from":{"source":"boundary"}}
+{"fn":"isNetworkHost","args":["blocka"],"ok":true,"post":true,"from":{"source":"boundary"}}
+{"fn":"isNetworkHost","args":[1],"ok":false,"post":true,"from":{"source":"boundary"}}
+{"fn":"isNetworkHost","args":[-1],"ok":false,"post":true,"from":{"source":"boundary"}}
+{"fn":"isNetworkHost","args":[""],"ok":false,"post":true,"from":{"source":"boundary"}}
+{"fn":"isNetworkHost","args":["a"],"ok":true,"post":true,"from":{"source":"boundary"}}
+{"fn":"isNetworkHost","args":[2],"ok":false,"post":true,"from":{"source":"boundary"}}
+{"fn":"isNetworkHost","args":["aa"],"ok":true,"post":true,"from":{"source":"boundary"}}
+{"fn":"isNetworkHost","args":["astring"],"ok":true,"post":true,"from":{"source":"boundary"}}
+{"fn":"isNetworkHost","args":["aask"],"ok":true,"post":true,"from":{"source":"boundary"}}
+{"fn":"isNetworkHost","args":["aallow"],"ok":true,"post":true,"from":{"source":"boundary"}}
+{"fn":"isNetworkHost","args":["ablock"],"ok":true,"post":true,"from":{"source":"boundary"}}
+{"fn":"isNetworkHost","args":[5e-324],"ok":false,"post":true,"from":{"source":"boundary"}}
+{"fn":"isNetworkHost","args":[-5e-324],"ok":false,"post":true,"from":{"source":"boundary"}}
+{"fn":"isNetworkHost","args":[1.0000000000000002],"ok":false,"post":true,"from":{"source":"boundary"}}
+{"fn":"isNetworkHost","args":[0.9999999999999999],"ok":false,"post":true,"from":{"source":"boundary"}}
+{"fn":"isNetworkHost","args":["é"],"ok":false,"post":true,"from":{"source":"boundary"}}
+{"fn":"isNetworkHost","args":[["a"]],"ok":false,"post":true,"from":{"source":"boundary"}}
+{"fn":"networkBlockedMessage","args":["ask"],"ok":"Lingua blocked a network request to ask (Settings › Privacy › Network from running code).","post":true,"from":{"source":"boundary"}}
+{"fn":"networkBlockedMessage","args":["asx"],"ok":"Lingua blocked a network request to asx (Settings › Privacy › Network from running code).","post":true,"from":{"source":"boundary"}}
+{"fn":"networkBlockedMessage","args":["aska"],"ok":"Lingua blocked a network request to aska (Settings › Privacy › Network from running code).","post":true,"from":{"source":"boundary"}}
+{"fn":"networkBlockedMessage","args":["string"],"ok":"Lingua blocked a network request to string (Settings › Privacy › Network from running code).","post":true,"from":{"source":"boundary"}}
+{"fn":"networkBlockedMessage","args":["strinx"],"ok":"Lingua blocked a network request to strinx (Settings › Privacy › Network from running code).","post":true,"from":{"source":"boundary"}}
+{"fn":"networkBlockedMessage","args":["stringa"],"ok":"Lingua blocked a network request to stringa (Settings › Privacy › Network from running code).","post":true,"from":{"source":"boundary"}}
+{"fn":"networkBlockedMessage","args":["allow"],"ok":"Lingua blocked a network request to allow (Settings › Privacy › Network from running code).","post":true,"from":{"source":"boundary"}}
+{"fn":"networkBlockedMessage","args":["allox"],"ok":"Lingua blocked a network request to allox (Settings › Privacy › Network from running code).","post":true,"from":{"source":"boundary"}}
+{"fn":"networkBlockedMessage","args":["allowa"],"ok":"Lingua blocked a network request to allowa (Settings › Privacy › Network from running code).","post":true,"from":{"source":"boundary"}}
+{"fn":"networkBlockedMessage","args":["block"],"ok":"Lingua blocked a network request to block (Settings › Privacy › Network from running code).","post":true,"from":{"source":"boundary"}}
+{"fn":"networkBlockedMessage","args":["blocx"],"ok":"Lingua blocked a network request to blocx (Settings › Privacy › Network from running code).","post":true,"from":{"source":"boundary"}}
+{"fn":"networkBlockedMessage","args":["blocka"],"ok":"Lingua blocked a network request to blocka (Settings › Privacy › Network from running code).","post":true,"from":{"source":"boundary"}}
+{"fn":"networkBlockedMessage","args":["H"],"ok":"Lingua blocked a network request to H (Settings › Privacy › Network from running code).","post":true,"from":{"source":"boundary"}}
+{"fn":"networkBlockedMessage","args":["He"],"ok":"Lingua blocked a network request to He (Settings › Privacy › Network from running code).","post":true,"from":{"source":"boundary"}}
+{"fn":"networkBlockedMessage","args":["aask"],"ok":"Lingua blocked a network request to aask (Settings › Privacy › Network from running code).","post":true,"from":{"source":"boundary"}}
+{"fn":"networkBlockedMessage","args":["astring"],"ok":"Lingua blocked a network request to astring (Settings › Privacy › Network from running code).","post":true,"from":{"source":"boundary"}}
+{"fn":"networkBlockedMessage","args":["aallow"],"ok":"Lingua blocked a network request to aallow (Settings › Privacy › Network from running code).","post":true,"from":{"source":"boundary"}}
+{"fn":"networkBlockedMessage","args":["ablock"],"ok":"Lingua blocked a network request to ablock (Settings › Privacy › Network from running code).","post":true,"from":{"source":"boundary"}}
+{"fn":"networkBlockedMessage","args":["é"],"ok":"Lingua blocked a network request to é (Settings › Privacy › Network from running code).","post":true,"from":{"source":"boundary"}}
+{"fn":"networkBlockedMessage","args":["HE"],"ok":"Lingua blocked a network request to HE (Settings › Privacy › Network from running code).","post":true,"from":{"source":"boundary"}}
+{"fn":"isNetworkHost","args":["éask"],"ok":false,"post":true,"from":{"source":"search"}}

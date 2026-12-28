@@ -1,0 +1,38 @@
+{
+  "schema": "rust-anything/bridge@1",
+  "root": "../..",
+  "unit": "src/shared/contentHash.ts",
+  "language": "ts",
+  "kind": "napi",
+  "crate_name": "contenthash-rs",
+  "exports": [
+    {
+      "name": "computeContentHash",
+      "file": "src/shared/contentHash.ts",
+      "line": 21,
+      "params": [
+        {
+          "name": "content",
+          "ts_type": "string",
+          "optional": false,
+          "rest": false
+        }
+      ],
+      "returns": "Promise<string>",
+      "is_async": true,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false
+    }
+  ],
+  "classes": [],
+  "js_only": [
+    {
+      "name": "computeBytesHash",
+      "file": "src/shared/contentHash.ts",
+      "line": 2,
+      "reason": "checks `instanceof`: class identity does not survive the bridge"
+    }
+  ],
+  "end_state": "scaffold"
+}

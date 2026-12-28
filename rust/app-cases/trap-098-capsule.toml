@@ -1,0 +1,4 @@
+bin.name = "lingua"
+args = ["capsule", "verify", "héllo wörld", "--target", "src/hello.js", "--json"]
+status.code = 1
+fs.sandbox = true

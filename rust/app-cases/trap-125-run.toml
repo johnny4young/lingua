@@ -1,0 +1,4 @@
+bin.name = "lingua"
+args = ["run", "./script.ts", "--", "--name", "héllo wörld"]
+status.code = 1
+fs.sandbox = true

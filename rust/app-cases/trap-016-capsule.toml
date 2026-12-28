@@ -1,0 +1,5 @@
+bin.name = "lingua"
+args = ["capsule", "replay", "missing-input.txt", "--json"]
+status.code = 1
+fs.sandbox = true
+fs.base = "trap-016-capsule.in"

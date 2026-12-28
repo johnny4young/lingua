@@ -1,0 +1,5 @@
+bin.name = "lingua"
+args = ["run", "hello.js", "--timeout", "5000"]
+status.code = 0
+fs.sandbox = true
+fs.base = "run-js-timeout-flag.in"

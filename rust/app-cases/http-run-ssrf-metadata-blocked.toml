@@ -1,0 +1,5 @@
+bin.name = "lingua"
+args = ["http", "run", "ssrf.json", "--color=never"]
+status.code = 3
+fs.sandbox = true
+fs.base = "http-run-ssrf-metadata-blocked.in"

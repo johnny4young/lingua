@@ -1,0 +1,99 @@
+{
+  "schema": "rust-anything/bridge@1",
+  "root": "../..",
+  "unit": "src/shared/runCapsule.ts",
+  "language": "ts",
+  "kind": "napi",
+  "crate_name": "runcapsule-rs",
+  "exports": [
+    {
+      "name": "bucketCapsuleSize",
+      "file": "src/shared/runCapsule.ts",
+      "line": 162,
+      "params": [
+        {
+          "name": "bytes",
+          "ts_type": "number",
+          "optional": false,
+          "rest": false
+        }
+      ],
+      "returns": "('<10kb' | '<100kb' | '<1mb' | '<4mb' | '>=4mb')",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false
+    },
+    {
+      "name": "sanitizeRunCapsule",
+      "file": "src/shared/runCapsule.ts",
+      "line": 251,
+      "params": [
+        {
+          "name": "capsule",
+          "ts_type": "RunCapsuleV1",
+          "optional": false,
+          "rest": false
+        }
+      ],
+      "returns": "RunCapsuleV1",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false
+    },
+    {
+      "name": "summarizeRunCapsule",
+      "file": "src/shared/runCapsule.ts",
+      "line": 684,
+      "params": [
+        {
+          "name": "capsule",
+          "ts_type": "RunCapsuleV1",
+          "optional": false,
+          "rest": false
+        }
+      ],
+      "returns": "string",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false
+    }
+  ],
+  "classes": [],
+  "js_only": [
+    {
+      "name": "buildRunCapsule",
+      "file": "src/shared/runCapsule.ts",
+      "line": 201,
+      "reason": "calls crypto.randomUUID() when capsuleId is omitted"
+    },
+    {
+      "name": "applyCapsuleMigrations",
+      "file": "src/shared/runCapsule.ts",
+      "line": 363,
+      "reason": "takes or returns a function"
+    },
+    {
+      "name": "parseRunCapsule",
+      "file": "src/shared/runCapsule.ts",
+      "line": 431,
+      "reason": "checks `instanceof`: class identity does not survive the bridge"
+    },
+    {
+      "name": "utf8ByteLength",
+      "file": "src/shared/runCapsule.ts",
+      "line": 155,
+      "reason": "`utf8ByteLength` of `./utf8`, exported again: bridge that file"
+    },
+    {
+      "name": "computeContentHash",
+      "file": "src/shared/runCapsule.ts",
+      "line": 717,
+      "reason": "`computeContentHash` of `./contentHash`, exported again: bridge that file"
+    }
+  ],
+  "messages": true,
+  "end_state": "scaffold"
+}

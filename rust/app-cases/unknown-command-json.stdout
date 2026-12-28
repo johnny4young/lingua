@@ -1,0 +1,1 @@
+{"ok":false,"reason":"invalid-arguments","detail":"Unknown command \"not-a-command\". Run \"lingua --help\" for usage."}

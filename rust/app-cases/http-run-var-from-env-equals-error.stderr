@@ -1,0 +1,1 @@
+lingua: error[invalid-arguments]: --var-from-env takes an environment variable NAME, not NAME=value (keep secrets out of argv).

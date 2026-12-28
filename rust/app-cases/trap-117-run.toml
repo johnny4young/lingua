@@ -1,0 +1,4 @@
+bin.name = "lingua"
+args = ["run", "👍🏽 thumbs", "--", "--verbose"]
+status.code = 1
+fs.sandbox = true

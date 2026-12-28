@@ -1,0 +1,4 @@
+bin.name = "lingua"
+args = ["capsule", "é", "./build-output/run.capsule.json", "--json"]
+status.code = 1
+fs.sandbox = true

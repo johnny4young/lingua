@@ -1,0 +1,4 @@
+bin.name = "lingua"
+args = ["capsule", "replay", "é", "--json"]
+status.code = 1
+fs.sandbox = true

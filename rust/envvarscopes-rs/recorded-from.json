@@ -1,0 +1,88 @@
+{
+  "unit": "src/shared/envVarScopes.ts",
+  "files": 1,
+  "fingerprint": "f808a388bcb72d0f",
+  "file_sha256": {
+    "src/shared/envVarScopes.ts": "ed2d3a620021c2b17ebd2f640ba9c8d040552f16e91aa128142fcb5cbbec7a5a"
+  },
+  "closure": 2,
+  "producer": {
+    "version": "6.4.1",
+    "sha256": "2af4480127e9a03addfcf72aac183c8f0a18b9dfa2ba92c65674e00be84943f5",
+    "target": "aarch64-macos"
+  },
+  "loosened": {
+    "float_tolerance": null,
+    "ignore_key_order": false,
+    "messages": true,
+    "no_messages": false
+  },
+  "time_zone": {
+    "TZ": null,
+    "localtime": "America/Bogota"
+  },
+  "locale": {
+    "LC_ALL": null,
+    "LC_CTYPE": null,
+    "LC_MESSAGES": null,
+    "LANG": "en_US.UTF-8"
+  },
+  "cases": 929,
+  "cases_hash": "415691a83286e310",
+  "coverage": {
+    "lines": 132,
+    "reached": 132,
+    "files": [
+      {
+        "file": "src/shared/envVarScopes.ts",
+        "lines": 132,
+        "reached": 132,
+        "missed": ""
+      }
+    ]
+  },
+  "generated": 929,
+  "dropped": 0,
+  "inapplicable": 0,
+  "explored": [],
+  "sources": true,
+  "ran": [
+    "src/shared/envVarScopes.ts"
+  ],
+  "reach": {
+    "outcomes": 22,
+    "reached": 21,
+    "unreached": [
+      {
+        "file": "src/shared/envVarScopes.ts",
+        "line": 73,
+        "column": 7,
+        "condition": "typeof rawKey !== 'string'",
+        "never": "true"
+      }
+    ],
+    "never_evaluated": [],
+    "tried": 1320,
+    "kept": 4
+  },
+  "runtime": {
+    "program": "node",
+    "version": "v26.15.1",
+    "v8": "14.6.202.34-node.59",
+    "icu": "78.3",
+    "unicode": "17.0",
+    "tz": "2026e",
+    "cldr": "48.0",
+    "intl_locale": "en-US"
+  },
+  "invocation": {
+    "args": [
+      "record",
+      "rust/envvarscopes-rs",
+      "--inputs",
+      "rust/envvarscopes-rs/inputs.jsonl",
+      "--messages"
+    ],
+    "cwd": "../.."
+  }
+}

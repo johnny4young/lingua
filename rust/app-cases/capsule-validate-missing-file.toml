@@ -1,0 +1,4 @@
+bin.name = "lingua"
+args = ["capsule", "validate", "does-not-exist.json", "--color=never"]
+status.code = 1
+fs.sandbox = true

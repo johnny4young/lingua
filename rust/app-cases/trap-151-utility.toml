@@ -1,0 +1,4 @@
+bin.name = "lingua"
+args = ["utility", "hash", "--option", "héllo wörld"]
+status.code = 1
+fs.sandbox = true

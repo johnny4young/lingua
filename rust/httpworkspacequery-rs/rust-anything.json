@@ -1,0 +1,79 @@
+{
+  "schema": "rust-anything/bridge@1",
+  "root": "../..",
+  "unit": "src/shared/httpWorkspaceQuery.ts",
+  "language": "ts",
+  "kind": "napi",
+  "crate_name": "httpworkspacequery-rs",
+  "exports": [
+    {
+      "name": "urlToParams",
+      "file": "src/shared/httpWorkspaceQuery.ts",
+      "line": 27,
+      "params": [
+        {
+          "name": "url",
+          "ts_type": "string",
+          "optional": false,
+          "rest": false
+        }
+      ],
+      "returns": "HttpQueryParam[]",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false
+    },
+    {
+      "name": "reconcileParamsWithUrl",
+      "file": "src/shared/httpWorkspaceQuery.ts",
+      "line": 41,
+      "params": [
+        {
+          "name": "nextUrl",
+          "ts_type": "string",
+          "optional": false,
+          "rest": false
+        },
+        {
+          "name": "prevParams",
+          "ts_type": "ReadonlyArray<HttpQueryParam>",
+          "optional": false,
+          "rest": false
+        }
+      ],
+      "returns": "HttpQueryParam[]",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false
+    },
+    {
+      "name": "paramsToUrl",
+      "file": "src/shared/httpWorkspaceQuery.ts",
+      "line": 51,
+      "params": [
+        {
+          "name": "url",
+          "ts_type": "string",
+          "optional": false,
+          "rest": false
+        },
+        {
+          "name": "params",
+          "ts_type": "ReadonlyArray<HttpQueryParam>",
+          "optional": false,
+          "rest": false
+        }
+      ],
+      "returns": "string",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false
+    }
+  ],
+  "classes": [],
+  "js_only": [],
+  "end_state": "scaffold"
+}

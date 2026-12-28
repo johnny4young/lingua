@@ -1,0 +1,5 @@
+bin.name = "lingua"
+args = ["utility", "json-minify", "--input", "missing-input.txt"]
+status.code = 1
+fs.sandbox = true
+fs.base = "trap-159-utility.in"

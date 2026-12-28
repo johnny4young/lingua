@@ -1,0 +1,5 @@
+bin.name = "lingua"
+args = ["capsule", "héllo wörld", "valid.json", "--json"]
+status.code = 1
+fs.sandbox = true
+fs.base = "trap-072-capsule.in"

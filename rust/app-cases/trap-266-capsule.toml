@@ -1,0 +1,5 @@
+bin.name = "lingua"
+args = ["capsule", "👍🏽 thumbs", "drift.json", "--color=never"]
+status.code = 1
+fs.sandbox = true
+fs.base = "trap-266-capsule.in"

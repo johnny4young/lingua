@@ -1,0 +1,5 @@
+bin.name = "lingua"
+args = ["utility", "日本語", "--input", "README.md"]
+status.code = 1
+fs.sandbox = true
+fs.base = "trap-288-utility.in"

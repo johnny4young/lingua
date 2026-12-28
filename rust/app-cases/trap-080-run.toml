@@ -1,0 +1,5 @@
+bin.name = "lingua"
+args = ["run", "missing-input.txt", "--env", "GREETING=Hola", "--", "Lingua", "🚀"]
+status.code = 1
+fs.sandbox = true
+fs.base = "trap-080-run.in"

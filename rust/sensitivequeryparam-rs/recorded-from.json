@@ -1,0 +1,79 @@
+{
+  "unit": "src/shared/sensitiveQueryParam.ts",
+  "files": 1,
+  "fingerprint": "18a6f352eb2716a5",
+  "file_sha256": {
+    "src/shared/sensitiveQueryParam.ts": "4328513b6f9b1f421d7dfed50939f6e427b511a733cf9c8d585269efb66edab8"
+  },
+  "closure": 2,
+  "producer": {
+    "version": "6.4.1",
+    "sha256": "2af4480127e9a03addfcf72aac183c8f0a18b9dfa2ba92c65674e00be84943f5",
+    "target": "aarch64-macos"
+  },
+  "loosened": {
+    "float_tolerance": null,
+    "ignore_key_order": false,
+    "messages": false,
+    "no_messages": false
+  },
+  "time_zone": {
+    "TZ": null,
+    "localtime": "America/Bogota"
+  },
+  "locale": {
+    "LC_ALL": null,
+    "LC_CTYPE": null,
+    "LC_MESSAGES": null,
+    "LANG": "en_US.UTF-8"
+  },
+  "cases": 257,
+  "cases_hash": "42da4b20020ebd42",
+  "coverage": {
+    "lines": 10,
+    "reached": 10,
+    "files": [
+      {
+        "file": "src/shared/sensitiveQueryParam.ts",
+        "lines": 10,
+        "reached": 10,
+        "missed": ""
+      }
+    ]
+  },
+  "generated": 257,
+  "dropped": 0,
+  "inapplicable": 0,
+  "explored": [],
+  "sources": true,
+  "ran": [
+    "src/shared/sensitiveQueryParam.ts"
+  ],
+  "reach": {
+    "outcomes": 4,
+    "reached": 4,
+    "unreached": [],
+    "never_evaluated": [],
+    "tried": 0,
+    "kept": 0
+  },
+  "runtime": {
+    "program": "node",
+    "version": "v26.15.1",
+    "v8": "14.6.202.34-node.59",
+    "icu": "78.3",
+    "unicode": "17.0",
+    "tz": "2026e",
+    "cldr": "48.0",
+    "intl_locale": "en-US"
+  },
+  "invocation": {
+    "args": [
+      "record",
+      "rust/sensitivequeryparam-rs",
+      "--inputs",
+      "rust/sensitivequeryparam-rs/inputs.jsonl"
+    ],
+    "cwd": "../.."
+  }
+}

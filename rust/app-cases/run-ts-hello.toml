@@ -1,0 +1,5 @@
+bin.name = "lingua"
+args = ["run", "hello.ts"]
+status.code = 0
+fs.sandbox = true
+fs.base = "run-ts-hello.in"

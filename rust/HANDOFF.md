@@ -1,0 +1,21 @@
+# Track 1A Handoff
+
+- **Skill**: `rust-anything` (`whole-app.md`, `SKILL.md`).
+- **Branch**: `feat/rust-cli-track-1a` (branched from `origin/main`).
+- **Where the port stands**: **Track 1A complete (lifted to standalone pure-Rust CLI binary)**.
+  - Standalone release binary: `rust/app/target/release/lingua` (8.9 MB LTO, `version = "2.8.0"`, `FSL-1.1-MIT`, zero Node fallback: `original.rs` and kill switches removed).
+  - Black-box CLI fixtures: [`rust/app-cases/`](./app-cases/) (**444/444** passing against the pure-Rust LTO release binary with `dist/cli` hidden, and wired into `cargo test` via [`rust/app/tests/app_cases.rs`](./app/tests/app_cases.rs)).
+  - Cold-start speed (median of 10 runs): **3.9 ms** vs 57.0 ms Node on `--version` (**14.5×**), **3.9 ms** vs 56.6 ms on `list utilities` (**14.5×**), **4.0 ms** vs 67.4 ms on `utility json-format` (**17.0×**).
+  - Obligations registry: `rust-anything obligations . --check` reports **0 blockers** (19 bound in [`obligations-bindings.toml`](./obligations-bindings.toml), 502 waived and 6 families attested in [`obligations-decisions.toml`](./obligations-decisions.toml) / [`DECISIONS.md`](./DECISIONS.md) ADR-006..ADR-014).
+  - Lift note (ADR-015): `rust-anything app lift .` passed every crate check, `rust/app` `fmt`/`clippy`/`cargo test`/`unsafe`, and 444/444 hidden-`dist` replay, blocking writeback solely on its static literal-only `Command::new` rule (`no original`) for Lingua's three multi-language toolchain runner calls; the verified lift output was applied directly with user approval.
+  - 11 wired crates converted to pure Rust libraries (`capsuleverification-rs`, `cronphrase-rs`, `envvarscopes-rs`, `helpcatalog-rs`, `httpworkspaceheaders-rs`, `repropolicy-rs`, `runcapsule-rs`, `rustedition-rs`, `sensitivequeryparam-rs`, `urlcomponent-rs`, `windowscmdshim-rs`); 8 additional gated Wave-0/1 crates remain intact under `rust/`.
+  - License compliance: 20/20 manifests declare `license-file = "../../LICENSE"` (`FSL-1.1-MIT`); 202 unique third-party Cargo crates audited with 0 disallowed/unknown licenses.
+- **Key references**:
+  - Plan & unit states: [`MAP.md`](./MAP.md)
+  - Generated crate state: [`PORT_MAP.md`](./PORT_MAP.md)
+  - Architecture decisions: [`DECISIONS.md`](./DECISIONS.md)
+  - Domain glossary: [`GLOSSARY.md`](./GLOSSARY.md)
+  - Last CLI replay report: [`app-cases/replay-report.md`](./app-cases/replay-report.md)
+- **Next steps (user decision)**:
+  - Keep `src/cli/` as reference while deciding cutover/packaging (Homebrew formula, npm optional binaries, GitHub release targets in CI, and running `rust-anything app replay . --build <bin>` in CI alongside `cargo test`).
+  - Optional post-lift cleanup/reshape pass (e.g., removing unused `mimalloc`/`serde` deps from the 11 pure library manifests, or wiring cross-target CI builds).

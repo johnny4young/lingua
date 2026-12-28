@@ -1,0 +1,4 @@
+bin.name = "lingua"
+args = ["--version", "extra"]
+status.code = 1
+fs.sandbox = true

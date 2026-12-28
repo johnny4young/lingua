@@ -1,0 +1,104 @@
+{
+  "schema": "rust-anything/bridge@1",
+  "root": "../..",
+  "unit": "src/shared/httpWorkspaceHeaders.ts",
+  "language": "ts",
+  "kind": "napi",
+  "crate_name": "httpworkspaceheaders-rs",
+  "exports": [
+    {
+      "name": "isHeaderSensitive",
+      "file": "src/shared/httpWorkspaceHeaders.ts",
+      "line": 16,
+      "params": [
+        {
+          "name": "headerName",
+          "ts_type": "string",
+          "optional": false,
+          "rest": false
+        },
+        {
+          "name": "userAllowlist",
+          "ts_type": "readonly string[]",
+          "optional": false,
+          "rest": false
+        }
+      ],
+      "returns": "boolean",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false
+    },
+    {
+      "name": "redactResponseHeaders",
+      "file": "src/shared/httpWorkspaceHeaders.ts",
+      "line": 33,
+      "params": [
+        {
+          "name": "headers",
+          "ts_type": "HttpResponseV1['headers']",
+          "optional": false,
+          "rest": false
+        },
+        {
+          "name": "userAllowlist",
+          "ts_type": "readonly string[]",
+          "optional": false,
+          "rest": false
+        }
+      ],
+      "returns": "Pick<HttpResponseV1, 'headers' | 'redactedHeaders'>",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false
+    },
+    {
+      "name": "buildAuthHeader",
+      "file": "src/shared/httpWorkspaceHeaders.ts",
+      "line": 64,
+      "params": [
+        {
+          "name": "auth",
+          "ts_type": "HttpRequestAuth | undefined",
+          "optional": false,
+          "rest": false
+        }
+      ],
+      "returns": "{ name: string; value: string } | null",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false
+    },
+    {
+      "name": "authInjectedHeaderName",
+      "file": "src/shared/httpWorkspaceHeaders.ts",
+      "line": 93,
+      "params": [
+        {
+          "name": "auth",
+          "ts_type": "HttpRequestAuth | undefined",
+          "optional": false,
+          "rest": false
+        }
+      ],
+      "returns": "string | null",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false
+    }
+  ],
+  "classes": [],
+  "js_only": [
+    {
+      "name": "composeRequestHeaders",
+      "file": "src/shared/httpWorkspaceHeaders.ts",
+      "line": 105,
+      "reason": "uses `HttpRequestV1`, which mentions `HTTP_METHODS`, a class or library type"
+    }
+  ],
+  "end_state": "scaffold"
+}

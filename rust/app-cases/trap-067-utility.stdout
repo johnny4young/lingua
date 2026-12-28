@@ -1,0 +1,1 @@
+{"ok":false,"reason":"unknown-utility-id","detail":"Unknown utility id \"héllo wörld\". Available: base64-decode, base64-encode, color-convert, cron-phrase, diff-text, .... Run \"lingua list utilities\" for the full set."}

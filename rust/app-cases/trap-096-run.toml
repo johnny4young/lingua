@@ -1,0 +1,4 @@
+bin.name = "lingua"
+args = ["run", "./scripts/check.ts", "--timeout", "-7", "--", "--verbose"]
+status.code = 1
+fs.sandbox = true

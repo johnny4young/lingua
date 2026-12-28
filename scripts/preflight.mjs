@@ -42,6 +42,14 @@ export const GATES = [
     ],
     env: { NODE_OPTIONS: '--max-old-space-size=8192' },
   },
+  {
+    name: 'rust-cli',
+    full: true,
+    steps: [
+      ['pnpm', 'run', 'check:rust-licenses'],
+      ['pnpm', 'run', 'check:rust-cli'],
+    ],
+  },
 ];
 
 export function selectGates(gates, { full = false, only = [] } = {}) {

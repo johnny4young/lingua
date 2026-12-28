@@ -1,0 +1,5 @@
+bin.name = "lingua"
+args = ["capsule", "İstanbul", "valid.json", "--color=never"]
+status.code = 1
+fs.sandbox = true
+fs.base = "trap-265-capsule.in"

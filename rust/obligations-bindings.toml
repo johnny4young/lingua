@@ -1,0 +1,98 @@
+# Approved CLI flag bindings for lingua (user sign-off 2026-12-28).
+# Each entry maps a CLI flag from src/cli/lingua.ts to a passing exit-0 case in
+# rust/app-cases/ that genuinely exercises that flag.
+
+[[bind]]
+obligation = "flag:src/cli/lingua.ts#--color"
+cases = ["cli:capsule-validate-valid-text"]
+reason = "Recorded exit-0 CLI case passes --color=never through extract_color_flag and text rendering"
+
+[[bind]]
+obligation = "flag:src/cli/lingua.ts#--dry-run"
+cases = ["cli:example-009-completion"]
+reason = "Recorded exit-0 CLI case runs lingua completion --dry-run"
+
+[[bind]]
+obligation = "flag:src/cli/lingua.ts#--entry"
+cases = ["cli:repro-pack-valid-js"]
+reason = "Recorded exit-0 CLI case runs lingua repro pack with --entry main.mjs"
+
+[[bind]]
+obligation = "flag:src/cli/lingua.ts#--env"
+cases = ["cli:run-js-args-and-env"]
+reason = "Recorded exit-0 CLI case runs lingua run with --env key=value forwarding"
+
+[[bind]]
+obligation = "flag:src/cli/lingua.ts#--file"
+cases = ["cli:repro-pack-valid-js"]
+reason = "Recorded exit-0 CLI case runs lingua repro pack with --file lib/sum.mjs"
+
+[[bind]]
+obligation = "flag:src/cli/lingua.ts#--help"
+cases = ["cli:example-001-help"]
+reason = "Recorded exit-0 CLI case runs lingua --help"
+
+[[bind]]
+obligation = "flag:src/cli/lingua.ts#-h"
+cases = ["cli:help-short"]
+reason = "Recorded exit-0 CLI case runs lingua -h"
+
+[[bind]]
+obligation = "flag:src/cli/lingua.ts#--input"
+cases = ["cli:utility-input-file-flag"]
+reason = "Recorded exit-0 CLI case runs lingua utility with --input file"
+
+[[bind]]
+obligation = "flag:src/cli/lingua.ts#--json"
+cases = ["cli:capsule-validate-valid-json"]
+reason = "Recorded exit-0 CLI case runs lingua capsule validate with --json output"
+
+[[bind]]
+obligation = "flag:src/cli/lingua.ts#--node"
+cases = ["cli:repro-pack-valid-js"]
+reason = "Recorded exit-0 CLI case runs lingua repro pack with --node 20"
+
+[[bind]]
+obligation = "flag:src/cli/lingua.ts#--option"
+cases = ["cli:utility-json-format-indent-option"]
+reason = "Recorded exit-0 CLI case runs lingua utility with --option indent=4"
+
+[[bind]]
+obligation = "flag:src/cli/lingua.ts#--quiet"
+cases = ["cli:list-utilities-ci-env"]
+reason = "Recorded exit-0 CLI case runs lingua list utilities --quiet"
+
+[[bind]]
+obligation = "flag:src/cli/lingua.ts#--root"
+cases = ["cli:capsule-verify-suite-root-flag"]
+reason = "Recorded exit-0 CLI case runs lingua capsule verify-suite with --root ."
+
+[[bind]]
+obligation = "flag:src/cli/lingua.ts#--stdin"
+cases = ["cli:run-js-stdin-file"]
+reason = "Recorded exit-0 CLI case runs lingua run with --stdin file"
+
+[[bind]]
+obligation = "flag:src/cli/lingua.ts#--target"
+cases = ["cli:capsule-verify-target-js-pass"]
+reason = "Recorded exit-0 CLI case runs lingua capsule verify with --target target.js"
+
+[[bind]]
+obligation = "flag:src/cli/lingua.ts#--timeout"
+cases = ["cli:run-js-timeout-flag"]
+reason = "Recorded exit-0 CLI case runs lingua run with --timeout 5000"
+
+[[bind]]
+obligation = "flag:src/cli/lingua.ts#--version"
+cases = ["cli:example-005-version"]
+reason = "Recorded exit-0 CLI case runs lingua --version"
+
+[[bind]]
+obligation = "flag:src/cli/lingua.ts#-v"
+cases = ["cli:version-short"]
+reason = "Recorded exit-0 CLI case runs lingua -v"
+
+[[bind]]
+obligation = "flag:src/cli/lingua.ts#--yes"
+cases = ["cli:example-010-completion"]
+reason = "Recorded exit-0 CLI case runs lingua completion install --yes"

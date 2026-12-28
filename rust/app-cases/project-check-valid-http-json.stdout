@@ -1,0 +1,19 @@
+{
+  "ok": true,
+  "root": "[CWD]",
+  "summary": {
+    "total": 1,
+    "ok": 1,
+    "degraded": 0,
+    "invalid": 0,
+    "warnings": 0
+  },
+  "files": [
+    {
+      "path": ".lingua/http/health.json",
+      "kind": "http",
+      "status": "ok",
+      "warnings": []
+    }
+  ]
+}

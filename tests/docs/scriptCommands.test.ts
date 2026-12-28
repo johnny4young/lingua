@@ -114,6 +114,8 @@ describe('Script naming docs guard', () => {
       // public-release SBOM + third-party license compliance
       'sbom:release',
       'check:licenses',
+      'check:rust-licenses',
+      'check:rust-cli',
       'license:report',
       'compliance:release',
       // Release hardening — probe the public R2 web-runtime assets

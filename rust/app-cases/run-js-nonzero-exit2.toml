@@ -1,0 +1,5 @@
+bin.name = "lingua"
+args = ["run", "fail.js", "--color=never"]
+status.code = 2
+fs.sandbox = true
+fs.base = "run-js-nonzero-exit2.in"

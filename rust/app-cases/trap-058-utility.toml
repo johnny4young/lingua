@@ -1,0 +1,4 @@
+bin.name = "lingua"
+args = ["utility", "héllo wörld", "--option", "target=snake"]
+status.code = 1
+fs.sandbox = true

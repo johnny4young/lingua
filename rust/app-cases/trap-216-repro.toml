@@ -1,0 +1,4 @@
+bin.name = "lingua"
+args = ["repro", "👍🏽 thumbs", "./repro.json"]
+status.code = 1
+fs.sandbox = true

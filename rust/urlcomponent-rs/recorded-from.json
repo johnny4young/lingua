@@ -1,0 +1,137 @@
+{
+  "unit": "src/shared/utilities/urlComponent.ts",
+  "files": 1,
+  "fingerprint": "27745d06401fbb30",
+  "file_sha256": {
+    "src/shared/utilities/urlComponent.ts": "c24d5d565409ab113ee689aab06145d391776f5d4011489baef1f013ca660eaf"
+  },
+  "closure": 2,
+  "producer": {
+    "version": "6.4.1",
+    "sha256": "2af4480127e9a03addfcf72aac183c8f0a18b9dfa2ba92c65674e00be84943f5",
+    "target": "aarch64-macos"
+  },
+  "loosened": {
+    "float_tolerance": null,
+    "ignore_key_order": false,
+    "messages": false,
+    "no_messages": false
+  },
+  "time_zone": {
+    "TZ": null,
+    "localtime": "America/Bogota"
+  },
+  "locale": {
+    "LC_ALL": null,
+    "LC_CTYPE": null,
+    "LC_MESSAGES": null,
+    "LANG": "en_US.UTF-8"
+  },
+  "cases": 530,
+  "cases_hash": "34ba4c8120982492",
+  "coverage": {
+    "lines": 83,
+    "reached": 58,
+    "files": [
+      {
+        "file": "src/shared/utilities/urlComponent.ts",
+        "lines": 83,
+        "reached": 58,
+        "missed": "18-22, 56-65, 79-88"
+      }
+    ]
+  },
+  "generated": 530,
+  "dropped": 0,
+  "inapplicable": 0,
+  "explored": [],
+  "sources": true,
+  "ran": [
+    "src/shared/utilities/urlComponent.ts"
+  ],
+  "reach": {
+    "outcomes": 16,
+    "reached": 1,
+    "unreached": [
+      {
+        "file": "src/shared/utilities/urlComponent.ts",
+        "line": 59,
+        "column": 7,
+        "condition": "catch",
+        "never": "run"
+      }
+    ],
+    "never_evaluated": [
+      {
+        "file": "src/shared/utilities/urlComponent.ts",
+        "line": 19,
+        "column": 7,
+        "condition": "raw === undefined",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/utilities/urlComponent.ts",
+        "line": 19,
+        "column": 28,
+        "condition": "raw === null",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/utilities/urlComponent.ts",
+        "line": 20,
+        "column": 34,
+        "condition": "Array.isArray(raw)",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/utilities/urlComponent.ts",
+        "line": 20,
+        "column": 7,
+        "condition": "typeof raw !== 'object'",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/utilities/urlComponent.ts",
+        "line": 63,
+        "column": 17,
+        "condition": "err instanceof Error",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/utilities/urlComponent.ts",
+        "line": 79,
+        "column": 9,
+        "condition": "input.length === 0",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/utilities/urlComponent.ts",
+        "line": 81,
+        "column": 9,
+        "condition": "decoded === null",
+        "never": "evaluated"
+      }
+    ],
+    "tried": 344,
+    "kept": 0
+  },
+  "runtime": {
+    "program": "node",
+    "version": "v26.15.1",
+    "v8": "14.6.202.34-node.59",
+    "icu": "78.3",
+    "unicode": "17.0",
+    "tz": "2026e",
+    "cldr": "48.0",
+    "intl_locale": "en-US"
+  },
+  "invocation": {
+    "args": [
+      "record",
+      "rust/urlcomponent-rs",
+      "--inputs",
+      "rust/urlcomponent-rs/inputs.jsonl"
+    ],
+    "cwd": "../.."
+  }
+}

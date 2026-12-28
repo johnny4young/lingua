@@ -1,0 +1,5 @@
+bin.name = "lingua"
+args = ["utility", "base64-encode", "--input", "missing-input.txt"]
+status.code = 1
+fs.sandbox = true
+fs.base = "trap-103-utility.in"

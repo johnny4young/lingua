@@ -1,0 +1,5 @@
+bin.name = "lingua"
+args = ["list", "utilities", "--quiet"]
+env.add.CI = "1"
+status.code = 0
+fs.sandbox = true

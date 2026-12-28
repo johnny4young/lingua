@@ -1,0 +1,55 @@
+{
+  "schema": "rust-anything/bridge@1",
+  "root": "../..",
+  "unit": "src/shared/capsuleVerification.ts",
+  "language": "ts",
+  "kind": "napi",
+  "crate_name": "capsuleverification-rs",
+  "exports": [
+    {
+      "name": "compareCapsuleStreams",
+      "file": "src/shared/capsuleVerification.ts",
+      "line": 52,
+      "params": [
+        {
+          "name": "capsule",
+          "ts_type": "RunCapsuleV1",
+          "optional": false,
+          "rest": false
+        },
+        {
+          "name": "actual",
+          "ts_type": "{ status: string; stdout: string; stderr: string }",
+          "optional": false,
+          "rest": false
+        }
+      ],
+      "returns": "CapsuleComparison",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false
+    },
+    {
+      "name": "capsuleStrictVerificationRefusal",
+      "file": "src/shared/capsuleVerification.ts",
+      "line": 66,
+      "params": [
+        {
+          "name": "capsule",
+          "ts_type": "RunCapsuleV1",
+          "optional": false,
+          "rest": false
+        }
+      ],
+      "returns": "string | null",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false
+    }
+  ],
+  "classes": [],
+  "js_only": [],
+  "end_state": "scaffold"
+}

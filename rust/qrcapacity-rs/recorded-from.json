@@ -1,0 +1,79 @@
+{
+  "unit": "src/shared/utilities/qrCapacity.ts",
+  "files": 1,
+  "fingerprint": "2ab2af55d08ae52a",
+  "file_sha256": {
+    "src/shared/utilities/qrCapacity.ts": "83ca8426192201936e85219632f20444084d8ccedbe35a2c1119ee3c022270cd"
+  },
+  "closure": 2,
+  "producer": {
+    "version": "6.4.1",
+    "sha256": "2af4480127e9a03addfcf72aac183c8f0a18b9dfa2ba92c65674e00be84943f5",
+    "target": "aarch64-macos"
+  },
+  "loosened": {
+    "float_tolerance": null,
+    "ignore_key_order": false,
+    "messages": false,
+    "no_messages": false
+  },
+  "time_zone": {
+    "TZ": null,
+    "localtime": "America/Bogota"
+  },
+  "locale": {
+    "LC_ALL": null,
+    "LC_CTYPE": null,
+    "LC_MESSAGES": null,
+    "LANG": "en_US.UTF-8"
+  },
+  "cases": 434,
+  "cases_hash": "5f79d6fb16e2bc1b",
+  "coverage": {
+    "lines": 35,
+    "reached": 35,
+    "files": [
+      {
+        "file": "src/shared/utilities/qrCapacity.ts",
+        "lines": 35,
+        "reached": 35,
+        "missed": ""
+      }
+    ]
+  },
+  "generated": 434,
+  "dropped": 0,
+  "inapplicable": 0,
+  "explored": [],
+  "sources": true,
+  "ran": [
+    "src/shared/utilities/qrCapacity.ts"
+  ],
+  "reach": {
+    "outcomes": 10,
+    "reached": 10,
+    "unreached": [],
+    "never_evaluated": [],
+    "tried": 215,
+    "kept": 0
+  },
+  "runtime": {
+    "program": "node",
+    "version": "v26.15.1",
+    "v8": "14.6.202.34-node.59",
+    "icu": "78.3",
+    "unicode": "17.0",
+    "tz": "2026e",
+    "cldr": "48.0",
+    "intl_locale": "en-US"
+  },
+  "invocation": {
+    "args": [
+      "record",
+      "rust/qrcapacity-rs",
+      "--inputs",
+      "rust/qrcapacity-rs/inputs.jsonl"
+    ],
+    "cwd": "../.."
+  }
+}

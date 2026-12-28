@@ -1,0 +1,31 @@
+{
+  "schema": "rust-anything/bridge@1",
+  "root": "../..",
+  "unit": "src/shared/utilities/cronPhrase.ts",
+  "language": "ts",
+  "kind": "napi",
+  "crate_name": "cronphrase-rs",
+  "exports": [
+    {
+      "name": "phraseToCron",
+      "file": "src/shared/utilities/cronPhrase.ts",
+      "line": 593,
+      "params": [
+        {
+          "name": "phrase",
+          "ts_type": "string",
+          "optional": false,
+          "rest": false
+        }
+      ],
+      "returns": "(| {\n      readonly ok: true;\n      /** Five-field cron expression reflecting the phrase. */\n      readonly expression: string;\n      /** Defaults the engine filled in; render as informational chips. */\n      readonly assumptions: readonly CronPhraseNote[];\n      /** Correctness warnings about the produced schedule; render prominently. */\n      readonly caveats: readonly CronPhraseNote[];\n    }\n  | {\n      readonly ok: false;\n      readonly reason: 'empty' | 'unrecognized' | 'unsupported';\n      /** For `unsupported`: which impossibility, as an i18n key. */\n      readonly detail?: CronPhraseNote;\n      /** For `unrecognized`: the tokens the engine could not consume. */\n      readonly leftover?: readonly string[];\n    })",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false
+    }
+  ],
+  "classes": [],
+  "js_only": [],
+  "end_state": "scaffold"
+}

@@ -1,0 +1,165 @@
+{
+  "unit": "src/shared/utilities/stringInspect.ts",
+  "files": 1,
+  "fingerprint": "ea0b6a0fd9f88b81",
+  "file_sha256": {
+    "src/shared/utilities/stringInspect.ts": "9de3c83fc23ba5cc5d5340c81b5a4de79634017450e1bee44b4d109ca3499dac"
+  },
+  "closure": 2,
+  "producer": {
+    "version": "6.4.1",
+    "sha256": "2af4480127e9a03addfcf72aac183c8f0a18b9dfa2ba92c65674e00be84943f5",
+    "target": "aarch64-macos"
+  },
+  "loosened": {
+    "float_tolerance": null,
+    "ignore_key_order": false,
+    "messages": false,
+    "no_messages": false
+  },
+  "time_zone": {
+    "TZ": null,
+    "localtime": "America/Bogota"
+  },
+  "locale": {
+    "LC_ALL": null,
+    "LC_CTYPE": null,
+    "LC_MESSAGES": null,
+    "LANG": "en_US.UTF-8"
+  },
+  "cases": 438,
+  "cases_hash": "f15bb78964514e3a",
+  "coverage": {
+    "lines": 289,
+    "reached": 248,
+    "files": [
+      {
+        "file": "src/shared/utilities/stringInspect.ts",
+        "lines": 289,
+        "reached": 248,
+        "missed": "262-268, 277-286, 291-295, 307-325"
+      }
+    ]
+  },
+  "generated": 438,
+  "dropped": 0,
+  "inapplicable": 0,
+  "explored": [],
+  "sources": true,
+  "ran": [
+    "src/shared/utilities/stringInspect.ts"
+  ],
+  "reach": {
+    "outcomes": 108,
+    "reached": 88,
+    "unreached": [
+      {
+        "file": "src/shared/utilities/stringInspect.ts",
+        "line": 148,
+        "column": 16,
+        "condition": "ch.codePointAt(0)",
+        "never": "false"
+      },
+      {
+        "file": "src/shared/utilities/stringInspect.ts",
+        "line": 168,
+        "column": 18,
+        "condition": "ch.codePointAt(0)",
+        "never": "false"
+      },
+      {
+        "file": "src/shared/utilities/stringInspect.ts",
+        "line": 186,
+        "column": 18,
+        "condition": "ch.codePointAt(0)",
+        "never": "false"
+      },
+      {
+        "file": "src/shared/utilities/stringInspect.ts",
+        "line": 216,
+        "column": 16,
+        "condition": "ch.codePointAt(0)",
+        "never": "false"
+      }
+    ],
+    "never_evaluated": [
+      {
+        "file": "src/shared/utilities/stringInspect.ts",
+        "line": 263,
+        "column": 7,
+        "condition": "input === ''",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/utilities/stringInspect.ts",
+        "line": 281,
+        "column": 16,
+        "condition": "ch.codePointAt(0)",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/utilities/stringInspect.ts",
+        "line": 282,
+        "column": 9,
+        "condition": "inRange(cp, BIDI_RANGES)",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/utilities/stringInspect.ts",
+        "line": 283,
+        "column": 14,
+        "condition": "inRange(cp, ZERO_WIDTH_RANGES)",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/utilities/stringInspect.ts",
+        "line": 292,
+        "column": 7,
+        "condition": "raw === undefined",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/utilities/stringInspect.ts",
+        "line": 292,
+        "column": 28,
+        "condition": "raw === null",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/utilities/stringInspect.ts",
+        "line": 293,
+        "column": 34,
+        "condition": "Array.isArray(raw)",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/utilities/stringInspect.ts",
+        "line": 293,
+        "column": 7,
+        "condition": "typeof raw !== 'object'",
+        "never": "evaluated"
+      }
+    ],
+    "tried": 2559,
+    "kept": 7
+  },
+  "runtime": {
+    "program": "node",
+    "version": "v26.15.1",
+    "v8": "14.6.202.34-node.59",
+    "icu": "78.3",
+    "unicode": "17.0",
+    "tz": "2026e",
+    "cldr": "48.0",
+    "intl_locale": "en-US"
+  },
+  "invocation": {
+    "args": [
+      "record",
+      "rust/stringinspect-rs",
+      "--inputs",
+      "rust/stringinspect-rs/inputs.jsonl"
+    ],
+    "cwd": "../.."
+  }
+}

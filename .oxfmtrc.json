@@ -13,6 +13,7 @@
     "/pnpm-lock.yaml",
     "/website/package-lock.json",
     "/license-server/pnpm-lock.yaml",
-    "/update-server/pnpm-lock.yaml"
+    "/update-server/pnpm-lock.yaml",
+    "rust/"
   ]
 }

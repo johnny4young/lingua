@@ -1,0 +1,5 @@
+bin.name = "lingua"
+args = ["capsule", "verify", "drift.json", "--color=never"]
+status.code = 5
+fs.sandbox = true
+fs.base = "capsule-verify-js-drift-exit5.in"

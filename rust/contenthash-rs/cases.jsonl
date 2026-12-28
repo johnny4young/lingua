@@ -1,0 +1,230 @@
+{"fn":"computeContentHash","args":["key_name-1"],"ok":"4184db5447df2761afdd05c964791a1e85947449b0c6011b4c013245b7f065b3","post":true}
+{"fn":"computeContentHash","args":["hello world"],"ok":"b94d27b9934d3e08a52e52d7da7dabfac484efe37a5380ee9088f7ace2efcde9","post":true}
+{"fn":"computeContentHash","args":["a.b.c"],"ok":"845e30448809e2bc8958eb025bfc795235d13b077a53d0c3abbd2385170dc9b8","post":true}
+{"fn":"computeContentHash","args":["ns:key.path"],"ok":"090ed4bc851381c01fc77d9df176dfe517adb082c4601d1e6241d0492bf78d83","post":true}
+{"fn":"computeContentHash","args":["abc"],"ok":"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad","post":true}
+{"fn":"computeContentHash","args":["é"],"ok":"bf12767b0f2a56b2190075bae8169f656e3ce8d6357d4aff184bc6c7ea48f9f6","post":true}
+{"fn":"computeContentHash","args":["a😀b😀c"],"ok":"3b0fa9d763b5cb38e6cdd6c5d95ca5fea8cf1d5f54570b87b06f3c8c22fe47d1","post":true}
+{"fn":"computeContentHash","args":[":"],"ok":"e7ac0786668e0ff0f02b62bd04f45ff636fd82db63b1104601c975dc005f3a67","post":true}
+{"fn":"computeContentHash","args":[""],"ok":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855","post":true}
+{"fn":"computeContentHash","args":["Hello Worlda"],"ok":"eb2a665a903fe0749b2f8323a28d7ad00ea89e6d858f2dff07d1976035605136","post":true}
+{"fn":"computeContentHash","args":["😀./x/**/*.json"],"ok":"3ef6e62046b0590bf57d25c04684645c5dae649fad781c77c8d43c532f90d656","post":true}
+{"fn":"computeContentHash","args":["a:b:c"],"ok":"b0ee04f880c4ff4261479e2e7822b7410aee4c7159f4185ad5b0d88a312b495e","post":true}
+{"fn":"computeContentHash","args":["a"],"ok":"ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb","post":true}
+{"fn":"computeContentHash","args":["Hello World"],"ok":"a591a6d40bf420404a011733cfb7b190d62c65bf0bcda32b57b277d9ad9f146e","post":true}
+{"fn":"computeContentHash","args":["emoji 👍🏽 mix"],"ok":"7839fd7a65ab6e7d304ce23023e26614284e9c745c139718a7d4ac50e9db5330","post":true}
+{"fn":"computeContentHash","args":["﻿bomHELLO"],"ok":"e6517b857159f93afc40fa092ae3afcff2f8453bf49718c021674960eee4a289","post":true}
+{"fn":"computeContentHash","args":["İstanbul"],"ok":"24ec8f72b5eac4594cf4401235af1639159192194e025495d4a1055ab0f6dc9b","post":true}
+{"fn":"computeContentHash","args":["src/a/b.ts"],"ok":"eb7041468cb32feadbbbcf82b6cf05326b26c717d315fc2a4cef3eaa16b0aaed","post":true}
+{"fn":"computeContentHash","args":["straße"],"ok":"787f4770613d3824cbc89b6d5da90a123e41b07b90b45ea3738c216b14616140","post":true}
+{"fn":"computeContentHash","args":["ΣΊΣΥΦΟΣ"],"ok":"5b04c6021d490c76e976b01f599560293d202f4aecb24178b2d793f3b08a8745","post":true}
+{"fn":"computeContentHash","args":["ΣΊΣΥΦΟΣ  padded  "],"ok":"62a1441f9a2bf2fdf4e74af7520af9edefeed6d5dcb2994fbb94bb0c02978821","post":true}
+{"fn":"computeContentHash","args":[".leading"],"ok":"9c74491a21e8fc7a9b48d53d4432be058b3ae9771f0d6ce92881805dc8947feb","post":true}
+{"fn":"computeContentHash","args":["hello"],"ok":"2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824","post":true}
+{"fn":"computeContentHash","args":["ab"],"ok":"fb8e20fc2e4c3f248c60c39bd652f3c1347298bb977b8b4d5903b85055620603","post":true}
+{"fn":"computeContentHash","args":["﻿bom😀"],"ok":"8cbba273cba6782dc0168bb31765581328e774b005887d9413dbc48abe90f9cd","post":true}
+{"fn":"computeContentHash","args":["trailing."],"ok":"44c12a4e432eba3f7fa634fd116eef3900ad9166688cb40c3f488ef3a5320316","post":true}
+{"fn":"computeContentHash","args":["HELLO"],"ok":"3733cd977ff8eb18b987357e22ced99f46097f31ecb239e878ae63760e83e4d5","post":true}
+{"fn":"computeContentHash","args":["a😀b😀csrc/a/b.ts"],"ok":"8bf872c35b56ea0eb4c04122758e3563553626b855c7dbeeb53e728b0a411061","post":true}
+{"fn":"computeContentHash","args":["é./x/**/*.json"],"ok":"3f326b2f05f6f4f0207782c690612fda1152cdaf80639abf17d20bfee1f26f46","post":true}
+{"fn":"computeContentHash","args":["hello world日本語のテキスト"],"ok":"3ed05c5d43c3be9795abc810576952398d3ec398d188821483c3df30c2f0d8aa","post":true}
+{"fn":"computeContentHash","args":["tab\tseparated"],"ok":"737304a727e038b1b7006995771a6087621516d1337a62877c80a7406b1d4b1c","post":true}
+{"fn":"computeContentHash","args":["./x/**/*.json./x/**/*.json"],"ok":"1b84180d1a1352274e3ab0b22c546d4f5daba4a5ccbc664b94ffc07087afbd5c","post":true}
+{"fn":"computeContentHash","args":["日本語のテキスト"],"ok":"d4192d3b01dfa9f5b08388f13e5c7492e3cfdc5611bf8c77784dc97523f03efb","post":true}
+{"fn":"computeContentHash","args":["ünïcödé"],"ok":"b09ad3e278dfb341468394a32f732467e2245b4b2876c3e15e0aaf1aa5ac242a","post":true}
+{"fn":"computeContentHash","args":["{name} has {count} itemshello"],"ok":"06fa5768bec347216878650e4a3b148800dc6e094a6618bff232d6d2b21c778d","post":true}
+{"fn":"computeContentHash","args":["  padded  "],"ok":"3d4a55719d2ebc89e0e90d5c6ca663ba4871cb0aa98603cf716bf343db149465","post":true}
+{"fn":"computeContentHash","args":["日本語のテキスト./x/**/*.json"],"ok":"e3ed6001e5262c86057d9934854fe617a74a07772e420ae9d13f2beac41a02f4","post":true}
+{"fn":"computeContentHash","args":["hellons:key.path"],"ok":"a4e1257adaf21d3b0eaf5dab7a5975cbfa12b33e5c11b200b75967eabd0259e7","post":true}
+{"fn":"computeContentHash","args":["﻿bom"],"ok":"2623148f0d047ef6feae63422c0d60741888ae7f45fd979ba232e1c975c14702","post":true}
+{"fn":"computeContentHash","args":["a:b:ca.b.c"],"ok":"80a776a5b2a8ce03041dbf30667bedb59f9498b16259ada0458a456d4ba76101","post":true}
+{"fn":"computeContentHash","args":["trailing.ΣΊΣΥΦΟΣ"],"ok":"2bd451a3c8d5d11311230218a0b4c89ddc01d7bf14fd80e5e327574a66d496e9","post":true}
+{"fn":"computeContentHash","args":["a..b"],"ok":"f62b42414c514fa689d3e087ba397c602a4ba2c897f0ac2cb32cf770c3442bf2","post":true}
+{"fn":"computeContentHash","args":["İstanbulünïcödé"],"ok":"e183ad71cc183c2ab3c26afe435fbb7fcef1aacecb14e0c0459f624d40cea6db","post":true}
+{"fn":"computeContentHash","args":["﻿bomsrc/a/b.ts"],"ok":"664f2e7ba92a51efaeade06f738bb62a715307d2dff9886f4db0ce04c12a7d95","post":true}
+{"fn":"computeContentHash","args":["😀"],"ok":"f0443a342c5ef54783a111b51ba56c938e474c32324d90c3a60c9c8e3a37e2d9","post":true}
+{"fn":"computeContentHash","args":["line1\nline2"],"ok":"683376e290829b482c2655745caffa7a1dccfa10afaa62dac2b42dd6c68d0f83","post":true}
+{"fn":"computeContentHash","args":["a.b.cünïcödé"],"ok":"a3e7df80956dc6a17bbf8ce6551e14bf35f9d1a30e284597362d9c39099d1ac0","post":true}
+{"fn":"computeContentHash","args":["src/a/b.tskey_name-1"],"ok":"f2aa7b91624aac15e19ae62876e030e2762733abf981a8f9815a88be5ed0a49a","post":true}
+{"fn":"computeContentHash","args":["abca.b.c"],"ok":"eba6dbe4fcb7bafdc526fc9b436a732c08cdcab7a45b3959702b3136053bda91","post":true}
+{"fn":"computeContentHash","args":["Hello Worldhello world"],"ok":"411e8b283045feeb2f3dcc4492fee2e2f29c8c7a620eb7c8069ffcfcde3115b3","post":true}
+{"fn":"computeContentHash","args":["  padded  ns:key.path"],"ok":"0ddc4856f3209b434afe8a1469866c59973baf6ce5b21d2b207450429c562333","post":true}
+{"fn":"computeContentHash","args":["İstanbul日本語のテキスト"],"ok":"2be69304801b5892ccde2ba1c07c354c08a3594b9707f3f915936ad981b2b9a4","post":true}
+{"fn":"computeContentHash","args":["a:b:c{name} has {count} items"],"ok":"3058f640517eea9443a3184ca51b21edc3aa01cbfc41947a4605981adf81f4c5","post":true}
+{"fn":"computeContentHash","args":["étab\tseparated"],"ok":"04026c4c1aae8ffbf31862b29274d7cdc2bb60d1db93d1d302205396c46f1d6a","post":true}
+{"fn":"computeContentHash","args":["a😀b😀c./x/**/*.json"],"ok":"6d2f1585b11e78159f885a222a44ab3bcf08e69e4700cece21a38177a50c04f2","post":true}
+{"fn":"computeContentHash","args":["./x/**/*.json"],"ok":"018071a777fc8b5655cf853a244fa7e3e4016e259f348d4cd4a25f30831dc6f0","post":true}
+{"fn":"computeContentHash","args":["İstanbulkey_name-1"],"ok":"c652568373784ebcfb51869516f4099e3aeb9a241fbe8064de04cdf1fa683e5d","post":true}
+{"fn":"computeContentHash","args":["ΣΊΣΥΦΟΣ.leading"],"ok":"f461cff7ecc70adcd1ac2d76594ad4dec0bd67deacb79bb4c8e8adddb18e8554","post":true}
+{"fn":"computeContentHash","args":["trailing.😀"],"ok":"8cdf927529ebfe2e78e2d7d4b0021bb1a2609342f9865acc7e00cc03c66a1fc0","post":true}
+{"fn":"computeContentHash","args":["./x/**/*.jsonhello"],"ok":"c18e882ea0bc2decf1ff6145ecb9a58e5a325e4225c150e407fc69d35f68ec22","post":true}
+{"fn":"computeContentHash","args":["a..b:"],"ok":"5b0bbb0ffe21ae879499456aecc4003f74921c2cc598f5abf3783fd6ceba906f","post":true}
+{"fn":"computeContentHash","args":["trailing.trailing."],"ok":"eb9d5a52beede703e81d3142e8792f99f489151e984c1320db23cba277addb76","post":true}
+{"fn":"computeContentHash","args":[":straße"],"ok":"dd84fd014de7f6d171364db28d5cf6f25b4aa8a0c1d466e72d659dbfe13d44cf","post":true}
+{"fn":"computeContentHash","args":["日本語のテキストkey_name-1"],"ok":"93a8b67984de5abd1928e49227246483cf3e03aa1d07af4c40d2c637bf1c6131","post":true}
+{"fn":"computeContentHash","args":["ünïcödé日本語のテキスト"],"ok":"f790fd2ef794231268519dfa11e01cd51a257bb1012166454d1fe58ede56fd3b","post":true}
+{"fn":"computeContentHash","args":["{name} has {count} items"],"ok":"42ff2ad309da81ff6c5bab2538b35b5e9561d56f9ee93b7e9a5af1d03b28c40a","post":true}
+{"fn":"computeContentHash","args":["a..ba😀b😀c"],"ok":"181a9374a8a12fb50f5573526bd603f473a8dc9c97b2ede5e9bb9486f071161b","post":true}
+{"fn":"computeContentHash","args":["a😀b😀c日本語のテキスト"],"ok":"3756f92941d7e14f11a44211e09371c5e9d9ef2006d3a6850e811f5ec3b1290c","post":true}
+{"fn":"computeContentHash","args":["hello worlda"],"ok":"add9dadebffcdde94611ea10ccda0331bf4c3712bd2ce842e81d6de1a50366ac","post":true}
+{"fn":"computeContentHash","args":["😀src/a/b.ts"],"ok":"23f8b55ad3fe80fbd73b18e5d223b81dfd51e9fae632b403f97a5783280a2e1e","post":true}
+{"fn":"computeContentHash","args":["{name} has {count} itemskey_name-1"],"ok":"027c2debc7ff43121f00a70144a245cdf76acd136441af3256efde7e1ec35d0f","post":true}
+{"fn":"computeContentHash","args":["./x/**/*.jsona..b"],"ok":"a8805af4485ccd0f455b776340da500388437d2dcfe9bf147568963b35516d72","post":true}
+{"fn":"computeContentHash","args":["ünïcödétrailing."],"ok":"67c302418b985f94dfeff04a688e593d261775a9cd8fac41549221abb7d4d5e0","post":true}
+{"fn":"computeContentHash","args":["étrailing."],"ok":"692a1bd4c824308ad2cab542a4607dba6af147a145afcc6c7a4185c9c4228930","post":true}
+{"fn":"computeContentHash","args":["Hello Worldab"],"ok":"b9ab1a839324fb885a743a3022d3c835b843b2760b95223edf5e326ebdb432db","post":true}
+{"fn":"computeContentHash","args":["Hello Worldtab\tseparated"],"ok":"60cf65e68333c7f861ac20647a9774c59377194e40b8de80c6a659bf64cbf510","post":true}
+{"fn":"computeContentHash","args":["ab日本語のテキスト"],"ok":"6c1375c1c0de3f3d1136449187e9523d5c207f97eab4c3624d5c214c1e0f3fec","post":true}
+{"fn":"computeContentHash","args":["ns:key.pathtrailing."],"ok":"f84574d403295f46f6060636473ab399d52731a8d5b8dfe3fff5e6f89deccb7c","post":true}
+{"fn":"computeContentHash","args":["a:b:ca..b"],"ok":"b851aaa96e24ab6020e92448684111b8657b131493f0c8f0058053de59b20c88","post":true}
+{"fn":"computeContentHash","args":["HELLO  padded  "],"ok":"ff203e6f68fe51ff8c1e42001893755678d740836588aa2e0bc1711c1e2a5880","post":true}
+{"fn":"computeContentHash","args":["ns:key.patha:b:c"],"ok":"46a59bba5989c49962f2b5e843eb9e22e23c4e9f34528d9af42d35d54ef22992","post":true}
+{"fn":"computeContentHash","args":["ns:key.path{name} has {count} items"],"ok":"347d0b5c535bdfee139a207ae20e5d01e6b327d10af64546673afdf79e61bcb1","post":true}
+{"fn":"computeContentHash","args":["ΣΊΣΥΦΟΣünïcödé"],"ok":"e98bc69abec604e9aa6e6382ab4b77e17dc92dbe8306207c12e92ca9d9c63ec2","post":true}
+{"fn":"computeContentHash","args":["ΣΊΣΥΦΟΣabc"],"ok":"123655b9b579f637ee78227a791eb74b22194a7cb919619d9b953554b91f0d4f","post":true}
+{"fn":"computeContentHash","args":["emoji 👍🏽 mix日本語のテキスト"],"ok":"f5ac6dd789a59be56223f9f8d1a806f5b28da22f10b415b40cb5a65d2abcccb2","post":true}
+{"fn":"computeContentHash","args":["abstraße"],"ok":"c13da615f5ca1ec8221ccfeddd8961d6e0b08888547418c8990e66e1ae1a8926","post":true}
+{"fn":"computeContentHash","args":[".leadingtrailing."],"ok":"3245ecb1a9a3d9cb2098f1b96331585c4abe554618814f44bd1225d240fa0fb7","post":true}
+{"fn":"computeContentHash","args":["src/a/b.tsa:b:c"],"ok":"2a7fc5449eb1322111d9bab92052064eb3e2bb50ac33881ec4d2ae01131e3d0a","post":true}
+{"fn":"computeContentHash","args":["key_name-1é"],"ok":"05409b6f97fa7cf3bcfde40ff3e4c9a76fc6d92a39367a3d112b13eaef933c74","post":true}
+{"fn":"computeContentHash","args":["ünïcödékey_name-1"],"ok":"b7d1ad6b6cc40ecdea7abfd4b5e54028c0d404bf0e045c23e28977c3815fdd53","post":true}
+{"fn":"computeContentHash","args":["emoji 👍🏽 mixa..b"],"ok":"effd4cdb7bfe7fd2bb32b5c6a2a9d136805409497bc61751f90398fa93337c96","post":true}
+{"fn":"computeContentHash","args":["key_name-1Hello World"],"ok":"a111425baed66fc0dba83ad8eb11b41973a9846bb26d403a572c8d608068d808","post":true}
+{"fn":"computeContentHash","args":["😀{name} has {count} items"],"ok":"1fc875fd669727e5c601f2b760f38bc1a28b924d79072deb66cb3becd7851039","post":true}
+{"fn":"computeContentHash","args":["{name} has {count} itemsünïcödé"],"ok":"0d9df37efa1c468c3cc0177b73cd0c7249431ef90adfa49a248abe422baf87a9","post":true}
+{"fn":"computeContentHash","args":["a:b:cabc"],"ok":"ca8611d0e916434217fd7a900a4882d84bb7f55b9f56e77149cd0bc78a72685a","post":true}
+{"fn":"computeContentHash","args":["src/a/b.tsstraße"],"ok":"4b95a639da5939bbc75a07629ae64006842be7268abcb0fa42ea9a509b30ac2b","post":true}
+{"fn":"computeContentHash","args":["trailing.a..b"],"ok":"9f96a2e1c38e4031aa5b4a1db5fd3a5526ac3d50a81966408272c7bb8925c9e0","post":true}
+{"fn":"computeContentHash","args":["a:b:ca:b:c"],"ok":"df94251479d645f439ef93c09544aa2f40b3fb0055f4b60e21f441ed1a534206","post":true}
+{"fn":"computeContentHash","args":["emoji 👍🏽 mixΣΊΣΥΦΟΣ"],"ok":"0c277be845fe7ef87e67ec2e8eaf4628c3b0ac5be486708cfdd31040135547a0","post":true}
+{"fn":"computeContentHash","args":["straße日本語のテキスト"],"ok":"0239862a1e4861c4ce8f198d11c2e12a69de5a261dcc7044334c98f9654b5ed6","post":true}
+{"fn":"computeContentHash","args":["éhello"],"ok":"ce6e3052a8fd7f4d21f7704a072d2fb62d197dfc10dc4057a1e85efc7de832e8","post":true}
+{"fn":"computeContentHash","args":["﻿boma..b"],"ok":"8bb35bb7afa9b1d21f83f25b215ecee053c02a4ac6e55f0e15e1d6446b3645e6","post":true}
+{"fn":"computeContentHash","args":["ünïcödéünïcödé"],"ok":"2a83cc9bc56499ec757b1465be8625a1793787062f23677023691d296ee7d69c","post":true}
+{"fn":"computeContentHash","args":["./x/**/*.json.leading"],"ok":"7f3e794e3072e88c140cb9c94889105c599e65d27ab083e90b3cb9d66c151c1d","post":true}
+{"fn":"computeContentHash","args":["😀emoji 👍🏽 mix"],"ok":"d1df2e449e54225088bcdccfd5ba096268ca31ddb9e38da10d02baf22ea44699","post":true}
+{"fn":"computeContentHash","args":["﻿bom.leading"],"ok":"229daee164a8023175bfae70d8f9b2dbe952c59186e8f2ed51adbefe54737e3b","post":true}
+{"fn":"computeContentHash","args":["hello:"],"ok":"47cd78ab5f9848523da5bb80e8432d9689a3a10558d3e63fe5867ab15a5f202e","post":true}
+{"fn":"computeContentHash","args":["éabc"],"ok":"1c0fa70a94c27c92ac3389b853fd2cb05aad15e5d8e3c6fd5130368e8c441328","post":true}
+{"fn":"computeContentHash","args":["straßea😀b😀c"],"ok":"6f4eeaf424c28f6e9a833a616385a8079ce9eb8a9c777b39fba1b8317bca63fd","post":true}
+{"fn":"computeContentHash","args":["src/a/b.tsa"],"ok":"37acd32db6b482a4cdc4f39aa1ae116d062d3f16a3606a27356520cd80b52137","post":true}
+{"fn":"computeContentHash","args":["{name} has {count} itemstrailing."],"ok":"c9c8256db897194dc7ad358d2b8be35897fc0ca858721dcc77d8318779b709b9","post":true}
+{"fn":"computeContentHash","args":["éstraße"],"ok":"57e2fe4c7c7411b807a35061f9010f86d86cd780fb8e6fda5ba120ace6cbd0a0","post":true}
+{"fn":"computeContentHash","args":["./x/**/*.jsonline1\nline2"],"ok":"d2a02b6297e65f083486d2a1ae9ab8ad5bc29628d295e1555ddd36ce6e9ba66c","post":true}
+{"fn":"computeContentHash","args":[".leadingΣΊΣΥΦΟΣ"],"ok":"814dc8e2be99618d33d8610378d1bf13d4e833d2e44bcb0c07dcb5d66dd864eb","post":true}
+{"fn":"computeContentHash","args":["hello worlda..b"],"ok":"9789bff77c7c8e3033985cca7bf3fbba6a0903284d0f9d01c94518c417fe3abf","post":true}
+{"fn":"computeContentHash","args":["{name} has {count} itemshello world"],"ok":"aef1a3daf650b01ee586e0b951128828a8cac02ae1a6db1cf277b49e679e2b4f","post":true}
+{"fn":"computeContentHash","args":[":trailing."],"ok":"7dccd65bfea1472de9e70d6d20e965a5ec020850c51ebcdc6be5e9bafe6b647d","post":true}
+{"fn":"computeContentHash","args":["a..ba"],"ok":"eb024435b5187009e9c71234e27f1459358ae2ed60f428e1a86070ad44787b49","post":true}
+{"fn":"computeContentHash","args":["ünïcödéΣΊΣΥΦΟΣ"],"ok":"18f12e74cd9d0229f7c64a54dbf2f6ee5a7ab096c4c9f2a06f8653420e9cb56c","post":true}
+{"fn":"computeContentHash","args":["helloabc"],"ok":"f6c9737012d25c41df35f6d5d03d8d84912795326ffd5d429ce73977526c67c6","post":true}
+{"fn":"computeContentHash","args":["İstanbula😀b😀c"],"ok":"44d5db9bfdc44bee7e7a7071eede8dd9aefd3d86c31e323bc1e99d303b3eb62e","post":true}
+{"fn":"computeContentHash","args":["line1\nline2line1\nline2"],"ok":"9d85bc284583d7e45815022eed80b6c8709fee4dab8b6fce069e1aad64b71dde","post":true}
+{"fn":"computeContentHash","args":["straßea..b"],"ok":"bb753c6a98a39deef7a82c794fe05c3b0ed03e9c42f4d192a39855ca55074e0d","post":true}
+{"fn":"computeContentHash","args":["trailing.  padded  "],"ok":"27e6d0754edb2134e9ba4133b0061cd722599c4f1b449e626c6b748e384882b3","post":true}
+{"fn":"computeContentHash","args":["emoji 👍🏽 mixline1\nline2"],"ok":"ef5f5dbac6cc05fb6a92d34f85e73e975e24984cb151a9f858b14abeb33324e0","post":true}
+{"fn":"computeContentHash","args":["😀ns:key.path"],"ok":"918264a98efe4a4cc608daf61dc4fcb2517e87c7cfababa4008492b16f20bff9","post":true}
+{"fn":"computeContentHash","args":["ΣΊΣΥΦΟΣtab\tseparated"],"ok":"08e5a30245a81e8e3ade04015e03ab955f8ef63dae9503c346ba1f998d659b2c","post":true}
+{"fn":"computeContentHash","args":["key_name-1key_name-1"],"ok":"23948bb646d4278cecf087ebc082bba87e52c1e2cf792e933d5bb5a2cc6660e5","post":true}
+{"fn":"computeContentHash","args":["a..babc"],"ok":"802792af23317946b2f2bbc2540ea102d1ec8b8c224ebff4c898f37e7001408f","post":true}
+{"fn":"computeContentHash","args":["{name} has {count} itemsemoji 👍🏽 mix"],"ok":"7b3fb954ed9f24b4ade22aff5bda73ed31ab59f8e8829d32e219fd36300446e8","post":true}
+{"fn":"computeContentHash","args":["straßeé"],"ok":"73bd6abaeb9f8693bdaf660ab8e16eaad7ed110e5112e0a869c1b303eda900f8","post":true}
+{"fn":"computeContentHash","args":["a😀b😀ctrailing."],"ok":"b40c0b472a15aefd18e089ae229725cb9437c1a0de5ec03929a5266c62e2d850","post":true}
+{"fn":"computeContentHash","args":["./x/**/*.jsontrailing."],"ok":"673dac1c2f2dd1dcb6988362ec009dd13f73306854db8364badf671ff58683a4","post":true}
+{"fn":"computeContentHash","args":["{name} has {count} items﻿bom"],"ok":"b31fc4e4774c17128c722f07a733f0af139196f1c755965dbf69c47fec0a5edc","post":true}
+{"fn":"computeContentHash","args":["ΣΊΣΥΦΟΣns:key.path"],"ok":"f0d42a6b3ee7de598aa2d7a0f365f8ee51a026551d78264a0d7f2ee3ec88ac19","post":true}
+{"fn":"computeContentHash","args":["src/a/b.ts:"],"ok":"f9af041714d62e749be755ac4819b6c9e512b1dbcf9164791b3d9bac718c4b05","post":true}
+{"fn":"computeContentHash","args":["İstanbulline1\nline2"],"ok":"fc0a1958e0fea77b2e4a2b966b81adf547aebfe259c17b8f6e9c824d972701b5","post":true}
+{"fn":"computeContentHash","args":["abé"],"ok":"8ab8d394beeed9cb19d956c59c5ea37aa2ec7b99266b32a890fe0596f0289ef1","post":true}
+{"fn":"computeContentHash","args":["./x/**/*.jsonsrc/a/b.ts"],"ok":"106b02cfe10de994fb836501c5c26c54704a041192f41a44cddb3e318846ff0d","post":true}
+{"fn":"computeContentHash","args":["hello worldns:key.path"],"ok":"a1d759f7d76b39e8e076237925cb57b6f8b9f9fe850088c2a0c4bb8fbfcf87e1","post":true}
+{"fn":"computeContentHash","args":["日本語のテキストhello world"],"ok":"7f91e44b5f82dc3be61b09f26130210723680f5b06345d7f7a9f896daeba6a0b","post":true}
+{"fn":"computeContentHash","args":["tab\tseparated.leading"],"ok":"b167cb74d42773033398fa41fec72c0785833750e8c67fe2d5030d59f397dfc4","post":true}
+{"fn":"computeContentHash","args":["ünïcödé﻿bom"],"ok":"bc64ee6902a31452cdf128ecc3cc5261c80896e13dfcdc4810ba9922d287484b","post":true}
+{"fn":"computeContentHash","args":["hello worldsrc/a/b.ts"],"ok":"9c177f0c0fc271b22b480ce471abfb53ecdf0ada82b13630edfbf88a719e5ccd","post":true}
+{"fn":"computeContentHash","args":[".leadingHELLO"],"ok":"3031e38cd25c9fb2482aaa9c223376679ea74ad3d38896bd592f5d4203d14d04","post":true}
+{"fn":"computeContentHash","args":["line1\nline2😀"],"ok":"bcfa7dc8dce5c0b911ba93e021acae5076006f8912163331c3fe06e5e230c0fd","post":true}
+{"fn":"computeContentHash","args":["ünïcödétab\tseparated"],"ok":"f666ebfe234f74e0c5fe983f8be89f9d389c37fa632e2383fa4a282411f1f756","post":true}
+{"fn":"computeContentHash","args":["HELLOa"],"ok":"1bf560f2ddb45f3dbfc9878fdd9d6ca0ddbcb32aa5c3f00ef1c87610c0cd76d4","post":true}
+{"fn":"computeContentHash","args":["a.b.chello world"],"ok":"91941f26e719c45889bbe387b8e4b75511b23b2e51cce7c8feb5aa2a60ccf77d","post":true}
+{"fn":"computeContentHash","args":["a.b.cΣΊΣΥΦΟΣ"],"ok":"94f7a1639a9d55fddfe3119f11d5c69e02c60513c95d57903a93904121c49491","post":true}
+{"fn":"computeContentHash","args":["  padded  ./x/**/*.json"],"ok":"2c172ca5e35212d2571664c43b0fa51af4ed22e8292d968e98cfcd4142a21fec","post":true}
+{"fn":"computeContentHash","args":["key_name-1a"],"ok":"8bde45d1a3318e5f22f24b9a6bfba0be2de29bc5e3665040de1867b2b803a998","post":true}
+{"fn":"computeContentHash","args":["日本語のテキストΣΊΣΥΦΟΣ"],"ok":"cef94ba7d9d4ffdf1d389d22b31ef457d986f784cf57a887a403b2e6ddeb67d5","post":true}
+{"fn":"computeContentHash","args":["Hello WorldHello World"],"ok":"60b3aaa7a9c94c59ff828b651205b1c5409eaf492505cd4a0a45133013b5a028","post":true}
+{"fn":"computeContentHash","args":["  padded  key_name-1"],"ok":"bebdb96ee39f62651e65b4c636c42ae3cb41fad3979955ca6452ee3194084a3a","post":true}
+{"fn":"computeContentHash","args":["a..b./x/**/*.json"],"ok":"446c6e277d96817e8d0c3ca3d9f37be3c08b094ee6a2667035dcdcb810464143","post":true}
+{"fn":"computeContentHash","args":["a😀b😀ctab\tseparated"],"ok":"39f43f34eb3219146219b0717d5a5d0143c25287b84fd792a1011e3814ccd4ed","post":true}
+{"fn":"computeContentHash","args":["a  padded  "],"ok":"40d54e97e17f5f08ee9293e20a6ddcaed34ad505a2c74b1a2708ba6c5bfd32ad","post":true}
+{"fn":"computeContentHash","args":["line1\nline2a😀b😀c"],"ok":"b37ce1a0d7eae2e726b52ced7b94984d189ef1403f1a0fc9300019c544c41d33","post":true}
+{"fn":"computeContentHash","args":["a.b.cİstanbul"],"ok":"d5e48a278e15187f2ec1261f6a54958cc7886b8204e35544c1261459043c6081","post":true}
+{"fn":"computeContentHash","args":[".leadinghello world"],"ok":"ca0597dccee1e8507cd9e061d93df971040a17db2b6b673793c890adfc7f8da1","post":true}
+{"fn":"computeContentHash","args":[":ünïcödé"],"ok":"c58e6d11a484177eeef24de7f716306f435c0cb567288b9396a0442c3427456a","post":true}
+{"fn":"computeContentHash","args":["aHELLO"],"ok":"7e78c44043e2453cb624676bb2560071f942a7d86d1613cfee4dfde36f86475f","post":true}
+{"fn":"computeContentHash","args":["HELLOabc"],"ok":"b425d2243dd63fb22ecb7c2f5e3ff5b98a137589d58a4d6e82751c58adb0950f","post":true}
+{"fn":"computeContentHash","args":[".leading😀"],"ok":"5801e4f923b2f0d2e7468bc15a682ee8d41e0ae7da974623f592d16d7bd14501","post":true}
+{"fn":"computeContentHash","args":["line1\nline2.leading"],"ok":"28dba022a95c7477bfb0f1a126bf8b349b31b95e2124577ac61a1d13f492b501","post":true}
+{"fn":"computeContentHash","args":["straßea.b.c"],"ok":"6bff892f010ed03f26b2e6b2e444628b9bd138f61d0469226664a027daf6cb29","post":true}
+{"fn":"computeContentHash","args":["😀straße"],"ok":"3dc4bc0a637ac8078f2f940ea7e8d8a011fac6d143e2fc3b567f087ece2060a1","post":true}
+{"fn":"computeContentHash","args":["a😀b😀cline1\nline2"],"ok":"c83e0c344594a5fa80768e0fe9f17056d56ec77f3b11d4e4aa8e71775970f9d6","post":true}
+{"fn":"computeContentHash","args":[":a"],"ok":"b5c5cc1fbe8fa86a78a89d5247010c2fbe05610ca1d5a9e9df8b40e63d675de6","post":true}
+{"fn":"computeContentHash","args":["aİstanbul"],"ok":"7c729aef6ce0ce167e90b32a07d51b0eb6c324936fcd6c63eb775872c877319b","post":true}
+{"fn":"computeContentHash","args":["日本語のテキストtab\tseparated"],"ok":"398fb66995d69c6bfdb1312037b95bfb7051237384ccb64cca7e3c0aa0fbb047","post":true}
+{"fn":"computeContentHash","args":["trailing.é"],"ok":"32d940a8a7a639ec5d896eed6e82c689482743ee3473a4ef471d93e86cb3dad7","post":true}
+{"fn":"computeContentHash","args":["trailing.key_name-1"],"ok":"1fc2e9144b108d8042379bbd91422a3eaee51c0ba8bc06b3db31baa7ced4accc","post":true}
+{"fn":"computeContentHash","args":[":./x/**/*.json"],"ok":"ca121fea089a712e859c84dd1dbfa970e71eb4db5fe8717b5e1961d42ff4b32c","post":true}
+{"fn":"computeContentHash","args":["trailing.tab\tseparated"],"ok":"5a1fa01045ca4ffc01e18a76b8c4844d588b56ff088d84696df5105a222d75af","post":true}
+{"fn":"computeContentHash","args":["trailing.a:b:c"],"ok":"e0d0290a7f093cd40c777f5f8436153bf41174e022efbcc079c16ce58dfdc209","post":true}
+{"fn":"computeContentHash","args":["tab\tseparatedkey_name-1"],"ok":"9fade3adc95a4c40b7df94576db94c70d6a1232942ad280470521890a02a691b","post":true}
+{"fn":"computeContentHash","args":["ns:key.path﻿bom"],"ok":"8974bb7f648c6a17a582a1b345e56ce3e96bc216cbc8d084e2c62bd259d14a72","post":true}
+{"fn":"computeContentHash","args":["emoji 👍🏽 mix.leading"],"ok":"8278a6e0f67f64c80769dd710ce4ba37781c8120f2f7b8896f7c11d3624ce184","post":true}
+{"fn":"computeContentHash","args":["  padded  hello world"],"ok":"3bd188d8b8bdc08aa1d6e73e9ce759c2bf2d7a3400143b3987c6dcccd8871ddb","post":true}
+{"fn":"computeContentHash","args":["line1\nline2a"],"ok":"840b36ed095be927c181b78ab1d406479c4681df8e58294436784b14e70c727f","post":true}
+{"fn":"computeContentHash","args":["line1\nline2src/a/b.ts"],"ok":"bbf52a76cc337e6db7d234e6f862c5a6be92251df5655d56e6ad6f2445b9d899","post":true}
+{"fn":"computeContentHash","args":["😀ünïcödé"],"ok":"1c9e412647ffd04811c603d221678285f7b68a05b83de78853d6479c6ae8afcc","post":true}
+{"fn":"computeContentHash","args":["tab\tseparatedΣΊΣΥΦΟΣ"],"ok":"f88d41fef45f52a04d172991f01ad53d9af814b3c3d095d7caacf96e0fec26ed","post":true}
+{"fn":"computeContentHash","args":["abc:"],"ok":"16a3ed414449413487c2735c51e0e9c1df1f869cf94d89573b99acc91ccf4c30","post":true}
+{"fn":"computeContentHash","args":["src/a/b.ts.leading"],"ok":"2ee75535f08aeb8611bff62855d8532fdf75573f103b0999ceac2d1ace93c304","post":true}
+{"fn":"computeContentHash","args":["aa😀b😀c"],"ok":"918b8c15235da8a72a808e37b365a648a74f0ce770d8077e4b17517c627bacef","post":true}
+{"fn":"computeContentHash","args":["key_name-1trailing."],"ok":"116aa3438e934a65e331eb2dfd0fb8db3aa413f01cb61b04541ecffeecd10310","post":true}
+{"fn":"computeContentHash","args":["a.b.c./x/**/*.json"],"ok":"c089233df4f6fd966d5f1ce43ccdcc84339301cd011db97f0a3bad6ebca66df9","post":true}
+{"fn":"computeContentHash","args":["a.b.cemoji 👍🏽 mix"],"ok":"82cb7a3609d714ac6db07a9f6fc6ce63cfeca143b56cedc3dcdce39c45fd0356","post":true}
+{"fn":"computeContentHash","args":["straße{name} has {count} items"],"ok":"57fa7c3e9268672bf2910ab839c132997809f22512be94cdb73f238e16530ff9","post":true}
+{"fn":"computeContentHash","args":["ns:key.patha"],"ok":"063a24cb624128ca6896f8434030e074320f431619b6f40154743b6357835b5b","post":true}
+{"fn":"computeContentHash","args":["  padded  ΣΊΣΥΦΟΣ"],"ok":"3141e9c1bd664ecd5c4aea780d604ea36324bc2aa515b0815acd06f5e9cadbc0","post":true}
+{"fn":"computeContentHash","args":["emoji 👍🏽 mixemoji 👍🏽 mix"],"ok":"69f371465ee8780f699eaebb76598277545221f9e16a39828c7df50ea2b17b07","post":true}
+{"fn":"computeContentHash","args":["a..b日本語のテキスト"],"ok":"d18d8d58c7620b200d02f059b677b8110750d4f206006ddf944499203b9a2a19","post":true}
+{"fn":"computeContentHash","args":["ns:key.patha.b.c"],"ok":"5e3ad18b3f43c0a93434ce17a643d4a4a1add232495a40191e3afcd4e256c6ff","post":true}
+{"fn":"computeContentHash","args":["{name} has {count} items😀"],"ok":"72da952481e26878ebd5965f6bfc73422c214a93b23b4fe6def1de55f0aa038f","post":true}
+{"fn":"computeContentHash","args":["a..bns:key.path"],"ok":"7c4cadf94178ed9c32d337a13979e5fe42b2b3187a1853a27e012df7a5d77410","post":true}
+{"fn":"computeContentHash","args":["HELLO{name} has {count} items"],"ok":"8e56114c1f1ac822c1cd557adfb0a3d096a7845d1946beabd27bfeaca2c07c02","post":true}
+{"fn":"computeContentHash","args":["héllo wörld"],"ok":"a1003f7d04a4115711d0b48a2eaf1359ce565d2d2a6fd65098dfcffadeeef59f","post":true}
+{"fn":"computeContentHash","args":["👍🏽 thumbs"],"ok":"2752e65dacf50732034519d1b6d574545e020fd911220a407df26a724d4b3748","post":true}
+{"fn":"computeContentHash","args":["日本語"],"ok":"77710aedc74ecfa33685e33a6c7df5cc83004da1bdcef7fb280f5c2b2e97e0a5","post":true}
+{"fn":"computeContentHash","args":["ılık ırmak"],"ok":"60dc09d56c2ba920b1ecc799e47c00c8c4abbc670f861e1410b3952c42e0f7e8","post":true}
+{"fn":"computeContentHash","args":["👨‍👩‍👧 family"],"ok":"bb5f3770a5817fd95570670d8957256d8ee8edf3df5f80dba854595cf158e3b8","post":true}
+{"fn":"computeContentHash","args":["a b"],"ok":"9507017c6d887511a5a6ac28ea7e3a438882576e1bd76fe3df27a336f49c263b","post":true}
+{"fn":"computeContentHash","args":["a😀b"],"ok":"6fba5b2ea783ded096fc2444d540ffbdf49168df30993b155b7efb683313f110","post":true}
+{"fn":"computeContentHash","args":["a²b x½ y①"],"ok":"a950cdbd5ee7163254f5361d9a9ed901735e4b1afe7f9279e5af77c8f6380517","post":true}
+{"fn":"computeContentHash","args":["aⅠb Ⅻ"],"ok":"da9cf8ae08a9054643c590fa59cb714f8bfde7af8d23de73344b4000c7cac78b","post":true}
+{"fn":"computeContentHash","args":["a𐐀b 𝐀bc"],"ok":"abf46dba5dae8b506447b2206600726690aa1cc41b7e2b1b2b07c5c64f4dfb0c","post":true}
+{"fn":"computeContentHash","args":["कि ٣٤"],"ok":"9dc1759d14c77f7412fba6d5bb0642548a47c8dfe66c84ef88bf55fd6e30101b","post":true}
+{"fn":"computeContentHash","args":["key_name-1key_na"],"ok":"b6cc45a9b7a0804f47ee6bc537dc1a1b6b08755a3be22b30a2641c2d6edbeed9","post":true,"from":{"source":"boundary"}}
+{"fn":"computeContentHash","args":["key_name-1key_nam"],"ok":"27ce85ae64ff7e24a3cd75ffc7793e9dc9b42ad61b4c4dbfb8daaa35e4bf3001","post":true,"from":{"source":"boundary"}}
+{"fn":"computeContentHash","args":["key_name-1key_n"],"ok":"d5d82001ec09145f1ff5a36ffb7ca044866a196208b90ad057efce3b63fc2dd0","post":true,"from":{"source":"boundary"}}
+{"fn":"computeContentHash","args":["ke"],"ok":"8e5202705183bd3a20a29e224499b0f77a8273ee33cd93cca71043c57ad4bdfc","post":true,"from":{"source":"boundary"}}
+{"fn":"computeContentHash","args":["key"],"ok":"2c70e12b7a0646f92279f427c7b38e7334d8e5389cff167a1dc30e73f826b683","post":true,"from":{"source":"boundary"}}
+{"fn":"computeContentHash","args":["k"],"ok":"8254c329a92850f6d539dd376f4816ee2764517da5e0235514af433164480d7a","post":true,"from":{"source":"boundary"}}
+{"fn":"computeContentHash","args":["éééééééééééééééé"],"ok":"50bf38cd3a4cd50253ce1a111c563d20cba703333cf9fdc582ee0179b88da30b","post":true,"from":{"source":"boundary"}}
+{"fn":"computeContentHash","args":["éé"],"ok":"f13c007a1d8e6e1300b5957a143810cdd3555825466cf5d2617b1ac2fd8bd76b","post":true,"from":{"source":"boundary"}}
+{"fn":"computeContentHash","args":["hello worldhello"],"ok":"3d4a566ffccd3ad73775e2ce45c3a23e73d38cc34566a032e4d9bf9ea4ad0c79","post":true,"from":{"source":"boundary"}}
+{"fn":"computeContentHash","args":["hello worldhello "],"ok":"ba88c4e974fc830236582c23aba0b7c4006d031e0d23b85baec9cb421379548e","post":true,"from":{"source":"boundary"}}
+{"fn":"computeContentHash","args":["hello worldhell"],"ok":"c4b90950093b9f6e790c073b61638cb6e40a6fef0eb6799a08d96912688cdc20","post":true,"from":{"source":"boundary"}}
+{"fn":"computeContentHash","args":["he"],"ok":"372f7e2fd2d01ce2a1d71dc072acbba4c6fd25a1087cd7f153f4ec0ce37e1ede","post":true,"from":{"source":"boundary"}}
+{"fn":"computeContentHash","args":["hel"],"ok":"d6a81f224bbf2f7c22baddbd5d40730eb20cfb0b3d74e10cab61788214caceb1","post":true,"from":{"source":"boundary"}}
+{"fn":"computeContentHash","args":["h"],"ok":"aaa9402664f1a41f40ebbc52c9993eb66aeb366602958fdfaa283b71e64db123","post":true,"from":{"source":"boundary"}}
+{"fn":"computeContentHash","args":["a.b.ca.b.ca.b.ca"],"ok":"90c6f02c828e7597be1afdfd7157b0177d120c7c6dcfcf3fabd16fcf68fbf597","post":true,"from":{"source":"boundary"}}
+{"fn":"computeContentHash","args":["a.b.ca.b.ca.b.ca."],"ok":"bac4843d778985c64974429b1e990e7f2b3c6748d34f9453393fc2d1e2238b96","post":true,"from":{"source":"boundary"}}
+{"fn":"computeContentHash","args":["a.b.ca.b.ca.b.c"],"ok":"3a4fe196e86c45543017cb6415dd712cf9fca3ddfd15072627c55d0817069411","post":true,"from":{"source":"boundary"}}
+{"fn":"computeContentHash","args":["a."],"ok":"5ab640fad553cbf927dc96b8e7878a9844b2fa79b7a4f5c515e186970ec53027","post":true,"from":{"source":"boundary"}}
+{"fn":"computeContentHash","args":["a.b"],"ok":"2e7336dc8eba87ef472df568c35482abf2575dc3e5eac0c5c62b8ffaeac2c934","post":true,"from":{"source":"boundary"}}

@@ -1,0 +1,1 @@
+lingua completion: error[confirmation-required]: Interactive confirmation is unavailable. Re-run `lingua completion install --yes` to approve these changes, or use `--dry-run` to inspect them.

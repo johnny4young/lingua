@@ -1,0 +1,16 @@
+{"fn":"encodeUrlComponent","args":[""]}
+{"fn":"encodeUrlComponent","args":["a b&c=1/é"]}
+{"fn":"encodeUrlComponent","args":["ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_.!~*'()"]}
+{"fn":"encodeUrlComponent","args":[";,/?:@&=+$# []{}|\\^`\"<>%"]}
+{"fn":"encodeUrlComponent","args":["Hola Lingua café 🚀 日本語"]}
+{"fn":"decodeUrlComponentSafe","args":[""]}
+{"fn":"decodeUrlComponentSafe","args":["a%20b%26c%3D1%2F%C3%A9"]}
+{"fn":"decodeUrlComponentSafe","args":["a+b%2bc%2f%2F"]}
+{"fn":"decodeUrlComponentSafe","args":["%F0%9F%9A%80"]}
+{"fn":"decodeUrlComponentSafe","args":["%"]}
+{"fn":"decodeUrlComponentSafe","args":["%2"]}
+{"fn":"decodeUrlComponentSafe","args":["%ZZ"]}
+{"fn":"decodeUrlComponentSafe","args":["%E0%A4%A"]}
+{"fn":"decodeUrlComponentSafe","args":["%C0%AF"]}
+{"fn":"decodeUrlComponentSafe","args":["%ED%A0%80"]}
+{"fn":"decodeUrlComponentSafe","args":["%F4%90%80%80"]}

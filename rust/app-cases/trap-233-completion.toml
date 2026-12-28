@@ -1,0 +1,4 @@
+bin.name = "lingua"
+args = ["completion", "👨‍👩‍👧 family"]
+status.code = 1
+fs.sandbox = true

@@ -1,0 +1,257 @@
+{"fn":"isSensitiveQueryParamKey","args":["{name} has {count} items"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["a😀b😀c"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["日本語のテキスト"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["ΣΊΣΥΦΟΣ"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["  padded  "],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["trailing."],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["ΣΊΣΥΦΟΣkey_name-1"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["abc"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":[".leading"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["./x/**/*.json"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["line1\nline2"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["😀"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["a"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["a..b"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["hello world"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["a.b.c"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":[":"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["tab\tseparated"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["straße"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["key_name-1"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["src/a/b.ts"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["Hello World"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["tab\tseparatedsrc/a/b.ts"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["emoji 👍🏽 mix"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["a:b:c"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["a.b.csrc/a/b.ts"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["ΣΊΣΥΦΟΣünïcödé"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["﻿bom"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["{name} has {count} itemsΣΊΣΥΦΟΣ"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["line1\nline2trailing."],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["a😀"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["HELLO"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["a😀b😀ctab\tseparated"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["ab"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["HELLOHello World"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["é"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["emoji 👍🏽 mixsrc/a/b.ts"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["Hello Worldkey_name-1"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["ünïcödé"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["İstanbul😀"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["emoji 👍🏽 mixİstanbul"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["ns:key.path"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["trailing.{name} has {count} items"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["ns:key.pathtrailing."],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["İstanbul"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["HELLOhello world"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["éé"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["ünïcödé.leading"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":[".leadinga:b:c"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["ns:key.pathünïcödé"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["  padded  emoji 👍🏽 mix"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":[""],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["hello"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["a.b.c.leading"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["  padded  line1\nline2"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["hello worldns:key.path"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["﻿boma..b"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["key_name-1tab\tseparated"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["Hello World{name} has {count} items"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["abΣΊΣΥΦΟΣ"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["src/a/b.tskey_name-1"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["﻿bom.leading"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["a.b.ca😀b😀c"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["ünïcödéé"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":[".leadinga..b"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":[":hello world"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["😀line1\nline2"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["a:b:cline1\nline2"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["a:b:ctab\tseparated"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["./x/**/*.json日本語のテキスト"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["./x/**/*.jsonkey_name-1"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":[".leadingHELLO"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["aba.b.c"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["key_name-1hello"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["日本語のテキスト﻿bom"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["emoji 👍🏽 mixHELLO"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["a..bstraße"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["line1\nline2ns:key.path"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":[".leadingstraße"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["İstanbulhello world"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["hello﻿bom"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["straße  padded  "],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["﻿bomé"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["Hello Worlda:b:c"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["abc﻿bom"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["a😀b😀ckey_name-1"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["straßehello"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["atrailing."],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["{name} has {count} itemsa:b:c"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["😀a:b:c"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["hello world.leading"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["İstanbul:"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["hello./x/**/*.json"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["ΣΊΣΥΦΟΣ  padded  "],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["straßea..b"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["helloa:b:c"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["src/a/b.tsHELLO"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["HELLOa.b.c"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["日本語のテキストtrailing."],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["İstanbula:b:c"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["helloa😀b😀c"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["aab"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["emoji 👍🏽 mixabc"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["{name} has {count} itemstab\tseparated"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["key_name-1{name} has {count} items"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["src/a/b.tsa😀b😀c"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["ns:key.pathemoji 👍🏽 mix"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["helloa.b.c"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["{name} has {count} itemsİstanbul"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["aünïcödé"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["İstanbulhello"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["aa😀b😀c"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["./x/**/*.jsonHELLO"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["İstanbulé"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":[":hello"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["trailing.ns:key.path"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["ns:key.patha.b.c"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["trailing.hello"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["{name} has {count} itemsHello World"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["ans:key.path"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["ΣΊΣΥΦΟΣa.b.c"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["a😀b😀cünïcödé"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["src/a/b.tsa:b:c"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["日本語のテキストa:b:c"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["line1\nline2ünïcödé"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["a😀b😀ca😀b😀c"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["😀a😀b😀c"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["abcİstanbul"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["ns:key.pathΣΊΣΥΦΟΣ"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":[":İstanbul"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["İstanbul{name} has {count} items"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["abhello"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["ns:key.patha:b:c"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["abchello"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["trailing.emoji 👍🏽 mix"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["日本語のテキスト:"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["hello world./x/**/*.json"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["ns:key.pathkey_name-1"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["😀ΣΊΣΥΦΟΣ"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["😀emoji 👍🏽 mix"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["emoji 👍🏽 mix./x/**/*.json"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["line1\nline2emoji 👍🏽 mix"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["éünïcödé"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["a..bHELLO"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["tab\tseparatedns:key.path"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["abchello world"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["a😀b😀cHELLO"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["a..bΣΊΣΥΦΟΣ"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["ns:key.path./x/**/*.json"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["İstanbulünïcödé"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["ab.leading"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":[":ab"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["日本語のテキストHELLO"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["straßesrc/a/b.ts"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["key_name-1a.b.c"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["HELLOünïcödé"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["é./x/**/*.json"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["ünïcödéa.b.c"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["abcabc"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["emoji 👍🏽 mixhello"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["a.b.cİstanbul"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["ΣΊΣΥΦΟΣns:key.path"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["😀日本語のテキスト"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["straße😀"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["key_name-1emoji 👍🏽 mix"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":[".leadingkey_name-1"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["ünïcödé﻿bom"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["ΣΊΣΥΦΟΣé"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["tab\tseparated﻿bom"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["a.b.cHello World"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":[".leadingİstanbul"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":[".leadingline1\nline2"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["İstanbula😀b😀c"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["hello world  padded  "],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["key_name-1a"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["  padded  key_name-1"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["İstanbulemoji 👍🏽 mix"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["hello worldstraße"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["a:b:c./x/**/*.json"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["a:b:c:"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["a😀b😀ca..b"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["a.b.c﻿bom"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":[":abc"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["trailing.a😀b😀c"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["src/a/b.tsa"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["trailing.﻿bom"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["aba..b"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["a😀b😀c:"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["ünïcödéİstanbul"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["aabc"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["{name} has {count} itemsa"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["tab\tseparatedemoji 👍🏽 mix"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["a..b.leading"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["src/a/b.tstab\tseparated"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["😀./x/**/*.json"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["  padded  a.b.c"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["Hello Worldİstanbul"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["日本語のテキスト  padded  "],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":[":trailing."],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["a😀b😀cé"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["héllo wörld"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["👍🏽 thumbs"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["日本語"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["ılık ırmak"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["👨‍👩‍👧 family"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["a b"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["a😀b"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["a²b x½ y①"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["aⅠb Ⅻ"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["a𐐀b 𝐀bc"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["कि ٣٤"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["Iı İi"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["K K k"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["ſ s S"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["x‍y 👨‍👩‍👧"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["a b c　d"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["١٢٣ ٤٥"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["𝟘𝟙 ²³"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["snake_case foo-bar o'neil"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["ǅungla Ǆ"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["one\r\ntwo threefour"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["café café"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":["ΣΑΣ σας ς"],"ok":false,"post":true}
+{"fn":"isSensitiveQueryParamKey","args":[""],"ok":false,"post":true,"from":{"source":"inputs","line":1,"file":"rust/sensitivequeryparam-rs/inputs.jsonl"}}
+{"fn":"isSensitiveQueryParamKey","args":["token"],"ok":true,"post":true,"from":{"source":"inputs","line":2,"file":"rust/sensitivequeryparam-rs/inputs.jsonl"}}
+{"fn":"isSensitiveQueryParamKey","args":["  access_token  "],"ok":true,"post":true,"from":{"source":"inputs","line":3,"file":"rust/sensitivequeryparam-rs/inputs.jsonl"}}
+{"fn":"isSensitiveQueryParamKey","args":["ACCESS_TOKEN"],"ok":true,"post":true,"from":{"source":"inputs","line":4,"file":"rust/sensitivequeryparam-rs/inputs.jsonl"}}
+{"fn":"isSensitiveQueryParamKey","args":["accesstoken"],"ok":true,"post":true,"from":{"source":"inputs","line":5,"file":"rust/sensitivequeryparam-rs/inputs.jsonl"}}
+{"fn":"isSensitiveQueryParamKey","args":["api_key"],"ok":true,"post":true,"from":{"source":"inputs","line":6,"file":"rust/sensitivequeryparam-rs/inputs.jsonl"}}
+{"fn":"isSensitiveQueryParamKey","args":["apikey"],"ok":true,"post":true,"from":{"source":"inputs","line":7,"file":"rust/sensitivequeryparam-rs/inputs.jsonl"}}
+{"fn":"isSensitiveQueryParamKey","args":["api-key"],"ok":true,"post":true,"from":{"source":"inputs","line":8,"file":"rust/sensitivequeryparam-rs/inputs.jsonl"}}
+{"fn":"isSensitiveQueryParamKey","args":["X-Amz-Signature"],"ok":true,"post":true,"from":{"source":"inputs","line":9,"file":"rust/sensitivequeryparam-rs/inputs.jsonl"}}
+{"fn":"isSensitiveQueryParamKey","args":["X-Goog-Credential"],"ok":true,"post":true,"from":{"source":"inputs","line":10,"file":"rust/sensitivequeryparam-rs/inputs.jsonl"}}
+{"fn":"isSensitiveQueryParamKey","args":["my_passwd_field"],"ok":true,"post":true,"from":{"source":"inputs","line":11,"file":"rust/sensitivequeryparam-rs/inputs.jsonl"}}
+{"fn":"isSensitiveQueryParamKey","args":["user_password"],"ok":true,"post":true,"from":{"source":"inputs","line":12,"file":"rust/sensitivequeryparam-rs/inputs.jsonl"}}
+{"fn":"isSensitiveQueryParamKey","args":["session"],"ok":true,"post":true,"from":{"source":"inputs","line":13,"file":"rust/sensitivequeryparam-rs/inputs.jsonl"}}
+{"fn":"isSensitiveQueryParamKey","args":["session_id"],"ok":true,"post":true,"from":{"source":"inputs","line":14,"file":"rust/sensitivequeryparam-rs/inputs.jsonl"}}
+{"fn":"isSensitiveQueryParamKey","args":["session_page"],"ok":false,"post":true,"from":{"source":"inputs","line":15,"file":"rust/sensitivequeryparam-rs/inputs.jsonl"}}
+{"fn":"isSensitiveQueryParamKey","args":["key"],"ok":true,"post":true,"from":{"source":"inputs","line":16,"file":"rust/sensitivequeryparam-rs/inputs.jsonl"}}
+{"fn":"isSensitiveQueryParamKey","args":["monkey"],"ok":false,"post":true,"from":{"source":"inputs","line":17,"file":"rust/sensitivequeryparam-rs/inputs.jsonl"}}
+{"fn":"isSensitiveQueryParamKey","args":["sig"],"ok":true,"post":true,"from":{"source":"inputs","line":18,"file":"rust/sensitivequeryparam-rs/inputs.jsonl"}}
+{"fn":"isSensitiveQueryParamKey","args":["signal"],"ok":false,"post":true,"from":{"source":"inputs","line":19,"file":"rust/sensitivequeryparam-rs/inputs.jsonl"}}
+{"fn":"isSensitiveQueryParamKey","args":["pwd"],"ok":true,"post":true,"from":{"source":"inputs","line":20,"file":"rust/sensitivequeryparam-rs/inputs.jsonl"}}
+{"fn":"isSensitiveQueryParamKey","args":["page"],"ok":false,"post":true,"from":{"source":"inputs","line":21,"file":"rust/sensitivequeryparam-rs/inputs.jsonl"}}
+{"fn":"isSensitiveQueryParamKey","args":["limit"],"ok":false,"post":true,"from":{"source":"inputs","line":22,"file":"rust/sensitivequeryparam-rs/inputs.jsonl"}}
+{"fn":"isSensitiveQueryParamKey","args":["auth"],"ok":true,"post":true,"from":{"source":"inputs","line":23,"file":"rust/sensitivequeryparam-rs/inputs.jsonl"}}
+{"fn":"isSensitiveQueryParamKey","args":["auth_token"],"ok":true,"post":true,"from":{"source":"inputs","line":24,"file":"rust/sensitivequeryparam-rs/inputs.jsonl"}}
+{"fn":"isSensitiveQueryParamKey","args":["authtoken"],"ok":true,"post":true,"from":{"source":"inputs","line":25,"file":"rust/sensitivequeryparam-rs/inputs.jsonl"}}
+{"fn":"isSensitiveQueryParamKey","args":["bearer"],"ok":true,"post":true,"from":{"source":"inputs","line":26,"file":"rust/sensitivequeryparam-rs/inputs.jsonl"}}
+{"fn":"isSensitiveQueryParamKey","args":["client_secret"],"ok":true,"post":true,"from":{"source":"inputs","line":27,"file":"rust/sensitivequeryparam-rs/inputs.jsonl"}}
+{"fn":"isSensitiveQueryParamKey","args":["csrf_token"],"ok":true,"post":true,"from":{"source":"inputs","line":28,"file":"rust/sensitivequeryparam-rs/inputs.jsonl"}}
+{"fn":"isSensitiveQueryParamKey","args":["id_token"],"ok":true,"post":true,"from":{"source":"inputs","line":29,"file":"rust/sensitivequeryparam-rs/inputs.jsonl"}}
+{"fn":"isSensitiveQueryParamKey","args":["refresh_token"],"ok":true,"post":true,"from":{"source":"inputs","line":30,"file":"rust/sensitivequeryparam-rs/inputs.jsonl"}}
+{"fn":"isSensitiveQueryParamKey","args":["pass"],"ok":true,"post":true,"from":{"source":"inputs","line":31,"file":"rust/sensitivequeryparam-rs/inputs.jsonl"}}
+{"fn":"isSensitiveQueryParamKey","args":["passwd"],"ok":true,"post":true,"from":{"source":"inputs","line":32,"file":"rust/sensitivequeryparam-rs/inputs.jsonl"}}
+{"fn":"isSensitiveQueryParamKey","args":["ſession"],"ok":false,"post":true,"from":{"source":"inputs","line":33,"file":"rust/sensitivequeryparam-rs/inputs.jsonl"}}
+{"fn":"isSensitiveQueryParamKey","args":["Key"],"ok":false,"post":true,"from":{"source":"inputs","line":34,"file":"rust/sensitivequeryparam-rs/inputs.jsonl"}}

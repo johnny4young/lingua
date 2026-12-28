@@ -1,0 +1,4 @@
+bin.name = "lingua"
+args = ["utility", "line-sort", "--option", "numeric=true"]
+status.code = 0
+fs.sandbox = true

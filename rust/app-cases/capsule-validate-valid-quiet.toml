@@ -1,0 +1,5 @@
+bin.name = "lingua"
+args = ["capsule", "validate", "valid.json", "--quiet"]
+status.code = 0
+fs.sandbox = true
+fs.base = "capsule-validate-valid-quiet.in"

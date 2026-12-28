@@ -1,0 +1,4 @@
+bin.name = "lingua"
+args = ["run", "👍🏽 thumbs", "--stdin", "fixtures/input.txt"]
+status.code = 1
+fs.sandbox = true

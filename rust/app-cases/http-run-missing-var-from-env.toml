@@ -1,0 +1,5 @@
+bin.name = "lingua"
+args = ["http", "run", "req.json", "--var-from-env", "LINGUA_UNSET_TEST_VAR", "--json"]
+status.code = 1
+fs.sandbox = true
+fs.base = "http-run-missing-var-from-env.in"

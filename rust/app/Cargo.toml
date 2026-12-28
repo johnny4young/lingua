@@ -1,0 +1,50 @@
+profile = { release.lto = true, release.codegen-units = 1 }
+dev-dependencies = { trycmd = "1" }
+[package]
+name = "lingua"
+version = "2.8.0"
+edition = "2024"
+license-file = "../../LICENSE"
+publish = false
+description = "`lingua` in Rust, lifted by rust-anything from its front door"
+rust-version = "1.97"
+
+[[bin]]
+name = "lingua"
+path = "src/main.rs"
+
+[dependencies]
+brotli-decompressor = "5"
+clap = "4"
+flate2 = "1"
+getrandom = "0.2"
+icu_collator = "2"
+num-bigint = "0.4"
+regex = "1"
+regress = "0.12"
+serde_json = { version = "1", features = ["preserve_order", "float_roundtrip", "unbounded_depth"] }
+sha1 = "0.10"
+sha2 = "0.10"
+unicode-normalization = "0.1"
+unicode-segmentation = "1"
+ureq = { version = "3", default-features = false, features = ["rustls"] }
+url = "2"
+helpcatalog-rs = { path = "../helpcatalog-rs", default-features = false }
+runcapsule-rs = { path = "../runcapsule-rs", default-features = false }
+capsuleverification-rs = { path = "../capsuleverification-rs", default-features = false }
+httpworkspaceheaders-rs = { path = "../httpworkspaceheaders-rs", default-features = false }
+urlcomponent-rs = { path = "../urlcomponent-rs", default-features = false }
+repropolicy-rs = { path = "../repropolicy-rs", default-features = false }
+sensitivequeryparam-rs = { path = "../sensitivequeryparam-rs", default-features = false }
+envvarscopes-rs = { path = "../envvarscopes-rs", default-features = false }
+cronphrase-rs = { path = "../cronphrase-rs", default-features = false }
+rustedition-rs = { path = "../rustedition-rs", default-features = false }
+windowscmdshim-rs = { path = "../windowscmdshim-rs", default-features = false }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_System_Time"] }
+
+[workspace]

@@ -1,0 +1,4 @@
+bin.name = "lingua"
+args = ["utility", "base64-decode", "--input", "b64.txt"]
+status.code = 1
+fs.sandbox = true

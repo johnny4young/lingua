@@ -1,0 +1,1 @@
+{"schemaVersion": 1, "kind": "lingua-http-request", "name": "Req", "method": "GET", "url": "https://example.com/v1", "headers": []}

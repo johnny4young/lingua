@@ -1,0 +1,4 @@
+bin.name = "lingua"
+args = ["http", "héllo wörld", "req.json", "--var-from-env", "API_KEY=secret", "--color=never"]
+status.code = 1
+fs.sandbox = true

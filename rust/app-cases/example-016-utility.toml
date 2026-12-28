@@ -1,0 +1,4 @@
+bin.name = "lingua"
+args = ["utility", "regex-replace", "--input", "src.ts", "--option", 'pattern=\d+', "--option", "flags=g", "--option", "replacement=N"]
+status.code = 1
+fs.sandbox = true

@@ -1,0 +1,38 @@
+{
+  "schema": "rust-anything/bridge@1",
+  "root": "../..",
+  "unit": "src/shared/utilities/stringInspect.ts",
+  "language": "ts",
+  "kind": "napi",
+  "crate_name": "stringinspect-rs",
+  "exports": [
+    {
+      "name": "inspect",
+      "file": "src/shared/utilities/stringInspect.ts",
+      "line": 203,
+      "params": [
+        {
+          "name": "input",
+          "ts_type": "string",
+          "optional": false,
+          "rest": false
+        }
+      ],
+      "returns": "InspectionReport",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false
+    }
+  ],
+  "classes": [],
+  "js_only": [
+    {
+      "name": "stringInspectAdapter",
+      "file": "src/shared/utilities/stringInspect.ts",
+      "line": 297,
+      "reason": "an object that can hold functions"
+    }
+  ],
+  "end_state": "scaffold"
+}

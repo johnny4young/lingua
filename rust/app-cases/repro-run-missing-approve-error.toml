@@ -1,0 +1,4 @@
+bin.name = "lingua"
+args = ["repro", "run", "env.json", "--color=never"]
+status.code = 1
+fs.sandbox = true

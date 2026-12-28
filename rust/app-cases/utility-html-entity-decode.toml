@@ -1,0 +1,4 @@
+bin.name = "lingua"
+args = ["utility", "html-entity-decode"]
+status.code = 0
+fs.sandbox = true

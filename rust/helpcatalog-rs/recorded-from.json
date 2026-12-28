@@ -1,0 +1,69 @@
+{
+  "unit": "src/cli/helpCatalog.ts",
+  "files": 1,
+  "fingerprint": "92bbeaee537c3e79",
+  "file_sha256": {
+    "src/cli/helpCatalog.ts": "d0dd13c9df622dea778f02469aa3228c7a88f93e277cb5e9553bc6ff87a85412"
+  },
+  "closure": 2,
+  "producer": {
+    "version": "6.4.1",
+    "sha256": "2af4480127e9a03addfcf72aac183c8f0a18b9dfa2ba92c65674e00be84943f5",
+    "target": "aarch64-macos"
+  },
+  "loosened": {
+    "float_tolerance": null,
+    "ignore_key_order": false,
+    "messages": false,
+    "no_messages": false
+  },
+  "time_zone": {
+    "TZ": null,
+    "localtime": "America/Bogota"
+  },
+  "locale": {
+    "LC_ALL": null,
+    "LC_CTYPE": null,
+    "LC_MESSAGES": null,
+    "LANG": "en_US.UTF-8"
+  },
+  "cases": 1,
+  "cases_hash": "db6bb4a513c8cc21",
+  "coverage": {
+    "lines": 498,
+    "reached": 498,
+    "files": [
+      {
+        "file": "src/cli/helpCatalog.ts",
+        "lines": 498,
+        "reached": 498,
+        "missed": ""
+      }
+    ]
+  },
+  "generated": 1,
+  "dropped": 0,
+  "inapplicable": 0,
+  "explored": [],
+  "sources": true,
+  "ran": [
+    "src/cli/helpCatalog.ts"
+  ],
+  "runtime": {
+    "program": "node",
+    "version": "v26.15.1",
+    "v8": "14.6.202.34-node.59",
+    "icu": "78.3",
+    "unicode": "17.0",
+    "tz": "2026e",
+    "cldr": "48.0",
+    "intl_locale": "en-US"
+  },
+  "invocation": {
+    "args": [
+      "record",
+      "rust/helpcatalog-rs"
+    ],
+    "cwd": "../.."
+  }
+}

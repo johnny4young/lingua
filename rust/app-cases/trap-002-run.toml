@@ -1,0 +1,4 @@
+bin.name = "lingua"
+args = ["run", "héllo wörld", "--timeout", "60000", "--", "--verbose"]
+status.code = 1
+fs.sandbox = true

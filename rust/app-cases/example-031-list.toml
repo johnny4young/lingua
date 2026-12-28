@@ -1,0 +1,4 @@
+bin.name = "lingua"
+args = ["list", "utilities"]
+status.code = 0
+fs.sandbox = true

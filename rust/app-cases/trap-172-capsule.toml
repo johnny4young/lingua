@@ -1,0 +1,5 @@
+bin.name = "lingua"
+args = ["capsule", "日本語", "valid.json", "--color=never"]
+status.code = 1
+fs.sandbox = true
+fs.base = "trap-172-capsule.in"
