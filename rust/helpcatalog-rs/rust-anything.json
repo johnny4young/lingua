@@ -1,0 +1,24 @@
+{
+  "schema": "rust-anything/bridge@1",
+  "root": "../..",
+  "unit": "src/cli/helpCatalog.ts",
+  "language": "ts",
+  "kind": "napi",
+  "crate_name": "helpcatalog-rs",
+  "exports": [
+    {
+      "name": "renderCliHelpText",
+      "file": "src/cli/helpCatalog.ts",
+      "line": 489,
+      "params": [],
+      "returns": "string",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false
+    }
+  ],
+  "classes": [],
+  "js_only": [],
+  "end_state": "scaffold"
+}

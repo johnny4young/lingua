@@ -12,5 +12,6 @@ path = "src/main.rs"
 
 [dependencies]
 clap = "4"
+helpcatalog-rs = { path = "../helpcatalog-rs", default-features = false }
 
 [workspace]

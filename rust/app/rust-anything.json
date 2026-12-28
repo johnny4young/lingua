@@ -9,5 +9,15 @@
     "run",
     "utility"
   ],
-  "units": []
+  "units": [
+    {
+      "name": "helpcatalog",
+      "crate": "helpcatalog-rs",
+      "path": "../helpcatalog-rs",
+      "commands": [
+        "lingua"
+      ],
+      "switch": "RUST_ANYTHING_UNIT_HELPCATALOG"
+    }
+  ]
 }

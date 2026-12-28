@@ -1,0 +1,86 @@
+{
+  "schema": "rust-anything/bridge@1",
+  "root": "../..",
+  "unit": "src/shared/envVarScopes.ts",
+  "language": "ts",
+  "kind": "napi",
+  "crate_name": "envvarscopes-rs",
+  "exports": [
+    {
+      "name": "validateEnvVarKey",
+      "file": "src/shared/envVarScopes.ts",
+      "line": 72,
+      "params": [
+        {
+          "name": "rawKey",
+          "ts_type": "string",
+          "optional": false,
+          "rest": false
+        }
+      ],
+      "returns": "(KeyValidationOk | KeyValidationErr)",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false
+    },
+    {
+      "name": "sanitizeScope",
+      "file": "src/shared/envVarScopes.ts",
+      "line": 98,
+      "params": [
+        {
+          "name": "scope",
+          "ts_type": "Readonly<Record<string, string>> | undefined",
+          "optional": false,
+          "rest": false
+        }
+      ],
+      "returns": "Readonly<Record<string, string>>",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false
+    },
+    {
+      "name": "mergeEnvScopes",
+      "file": "src/shared/envVarScopes.ts",
+      "line": 118,
+      "params": [
+        {
+          "name": "stack",
+          "ts_type": "EnvVarStack",
+          "optional": false,
+          "rest": false
+        }
+      ],
+      "returns": "Readonly<Record<string, string>>",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false
+    },
+    {
+      "name": "traceEnvScopes",
+      "file": "src/shared/envVarScopes.ts",
+      "line": 134,
+      "params": [
+        {
+          "name": "stack",
+          "ts_type": "EnvVarStack",
+          "optional": false,
+          "rest": false
+        }
+      ],
+      "returns": "Record<string, { value: string; from: ('processEnv' | 'global' | 'project' | 'tab') }>",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false
+    }
+  ],
+  "classes": [],
+  "js_only": [],
+  "messages": true,
+  "end_state": "scaffold"
+}

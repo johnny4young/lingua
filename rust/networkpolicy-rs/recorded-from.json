@@ -1,0 +1,134 @@
+{
+  "unit": "src/shared/networkPolicy.ts",
+  "files": 1,
+  "fingerprint": "9196f5f3633b55f2",
+  "file_sha256": {
+    "src/shared/networkPolicy.ts": "a555bbfb06b8dde2d7e59067f669c2916e883684aa4616319bf79db95b5b0434"
+  },
+  "closure": 2,
+  "producer": {
+    "version": "6.4.1",
+    "sha256": "2af4480127e9a03addfcf72aac183c8f0a18b9dfa2ba92c65674e00be84943f5",
+    "target": "aarch64-macos"
+  },
+  "loosened": {
+    "float_tolerance": null,
+    "ignore_key_order": false,
+    "messages": false,
+    "no_messages": false
+  },
+  "time_zone": {
+    "TZ": null,
+    "localtime": "America/Bogota"
+  },
+  "locale": {
+    "LC_ALL": null,
+    "LC_CTYPE": null,
+    "LC_MESSAGES": null,
+    "LANG": "en_US.UTF-8"
+  },
+  "cases": 288,
+  "cases_hash": "0bc15a2670e9f9c9",
+  "coverage": {
+    "lines": 52,
+    "reached": 40,
+    "files": [
+      {
+        "file": "src/shared/networkPolicy.ts",
+        "lines": 52,
+        "reached": 40,
+        "missed": "13-14, 17-18, 48-55"
+      }
+    ]
+  },
+  "generated": 288,
+  "dropped": 0,
+  "inapplicable": 0,
+  "explored": [],
+  "sources": true,
+  "ran": [
+    "src/shared/networkPolicy.ts"
+  ],
+  "reach": {
+    "outcomes": 20,
+    "reached": 4,
+    "unreached": [],
+    "never_evaluated": [
+      {
+        "file": "src/shared/networkPolicy.ts",
+        "line": 13,
+        "column": 10,
+        "condition": "typeof value === 'string'",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/networkPolicy.ts",
+        "line": 13,
+        "column": 39,
+        "condition": "(NETWORK_POLICIES as readonly string[]).includes(value)",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/networkPolicy.ts",
+        "line": 17,
+        "column": 10,
+        "condition": "isNetworkPolicy(value)",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/networkPolicy.ts",
+        "line": 48,
+        "column": 7,
+        "condition": "run.policy !== 'ask'",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/networkPolicy.ts",
+        "line": 50,
+        "column": 23,
+        "condition": "index < run.blockedHosts.length",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/networkPolicy.ts",
+        "line": 51,
+        "column": 9,
+        "condition": "run.blockedHosts[index] === host",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/networkPolicy.ts",
+        "line": 52,
+        "column": 23,
+        "condition": "index < run.allowedHosts.length",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/networkPolicy.ts",
+        "line": 53,
+        "column": 9,
+        "condition": "run.allowedHosts[index] === host",
+        "never": "evaluated"
+      }
+    ],
+    "tried": 65,
+    "kept": 1
+  },
+  "runtime": {
+    "program": "node",
+    "version": "v26.15.1",
+    "v8": "14.6.202.34-node.59",
+    "icu": "78.3",
+    "unicode": "17.0",
+    "tz": "2026e",
+    "cldr": "48.0",
+    "intl_locale": "en-US"
+  },
+  "invocation": {
+    "args": [
+      "record",
+      "rust/networkpolicy-rs"
+    ],
+    "cwd": "../.."
+  }
+}

@@ -29,6 +29,8 @@ pub fn command() -> Command {
                 .value_parser(value_parser!(OsString)),
         )
         .arg(Arg::new("help").long("help").action(ArgAction::Count))
+        .arg(Arg::new("json").long("json").action(ArgAction::Count))
+        .arg(Arg::new("quiet").long("quiet").action(ArgAction::Count))
         .arg(Arg::new("short-h").short('h').action(ArgAction::Count))
         .arg(Arg::new("short-v").short('v').action(ArgAction::Count))
         .arg(Arg::new("version").long("version").action(ArgAction::Count))

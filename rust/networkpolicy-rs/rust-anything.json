@@ -1,0 +1,68 @@
+{
+  "schema": "rust-anything/bridge@1",
+  "root": "../..",
+  "unit": "src/shared/networkPolicy.ts",
+  "language": "ts",
+  "kind": "napi",
+  "crate_name": "networkpolicy-rs",
+  "exports": [
+    {
+      "name": "isNetworkHost",
+      "file": "src/shared/networkPolicy.ts",
+      "line": 60,
+      "params": [
+        {
+          "name": "value",
+          "ts_type": "unknown",
+          "optional": false,
+          "rest": false
+        }
+      ],
+      "returns": "value is string",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false
+    },
+    {
+      "name": "networkBlockedMessage",
+      "file": "src/shared/networkPolicy.ts",
+      "line": 64,
+      "params": [
+        {
+          "name": "host",
+          "ts_type": "string",
+          "optional": false,
+          "rest": false
+        }
+      ],
+      "returns": "string",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false
+    }
+  ],
+  "classes": [],
+  "js_only": [
+    {
+      "name": "isNetworkPolicy",
+      "file": "src/shared/networkPolicy.ts",
+      "line": 12,
+      "reason": "uses `NETWORK_POLICIES`, a type the bridge cannot see through: a class or library type crosses as a plain JSON object"
+    },
+    {
+      "name": "sanitizeNetworkPolicy",
+      "file": "src/shared/networkPolicy.ts",
+      "line": 16,
+      "reason": "uses `NETWORK_POLICIES`, a type the bridge cannot see through: a class or library type crosses as a plain JSON object"
+    },
+    {
+      "name": "decideNetworkHost",
+      "file": "src/shared/networkPolicy.ts",
+      "line": 47,
+      "reason": "uses `NetworkRunPolicy`, which mentions `NETWORK_POLICIES`, a class or library type"
+    }
+  ],
+  "end_state": "scaffold"
+}

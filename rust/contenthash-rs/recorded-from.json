@@ -1,0 +1,114 @@
+{
+  "unit": "src/shared/contentHash.ts",
+  "files": 1,
+  "fingerprint": "9fdd5f7aa0083240",
+  "file_sha256": {
+    "src/shared/contentHash.ts": "ddfbf9fbcf3879f50eb00a55eff7f7cd0c691836bd54de3d16c61f8c07ea870d"
+  },
+  "closure": 2,
+  "producer": {
+    "version": "6.4.1",
+    "sha256": "2af4480127e9a03addfcf72aac183c8f0a18b9dfa2ba92c65674e00be84943f5",
+    "target": "aarch64-macos"
+  },
+  "loosened": {
+    "float_tolerance": null,
+    "ignore_key_order": false,
+    "messages": false,
+    "no_messages": false
+  },
+  "time_zone": {
+    "TZ": null,
+    "localtime": "America/Bogota"
+  },
+  "locale": {
+    "LC_ALL": null,
+    "LC_CTYPE": null,
+    "LC_MESSAGES": null,
+    "LANG": "en_US.UTF-8"
+  },
+  "cases": 230,
+  "cases_hash": "8fb1cf17c431dae9",
+  "coverage": {
+    "lines": 22,
+    "reached": 17,
+    "files": [
+      {
+        "file": "src/shared/contentHash.ts",
+        "lines": 22,
+        "reached": 17,
+        "missed": "5-6, 10-12"
+      }
+    ]
+  },
+  "generated": 230,
+  "dropped": 0,
+  "inapplicable": 0,
+  "explored": [],
+  "sources": true,
+  "ran": [
+    "src/shared/contentHash.ts"
+  ],
+  "reach": {
+    "outcomes": 10,
+    "reached": 4,
+    "unreached": [
+      {
+        "file": "src/shared/contentHash.ts",
+        "line": 4,
+        "column": 8,
+        "condition": "subtle",
+        "never": "false"
+      },
+      {
+        "file": "src/shared/contentHash.ts",
+        "line": 4,
+        "column": 18,
+        "condition": "typeof subtle.digest !== 'function'",
+        "never": "true"
+      },
+      {
+        "file": "src/shared/contentHash.ts",
+        "line": 7,
+        "column": 32,
+        "condition": "ArrayBuffer.isView(bytes)",
+        "never": "false"
+      },
+      {
+        "file": "src/shared/contentHash.ts",
+        "line": 8,
+        "column": 7,
+        "condition": "bytes.buffer instanceof ArrayBuffer",
+        "never": "false"
+      }
+    ],
+    "never_evaluated": [
+      {
+        "file": "src/shared/contentHash.ts",
+        "line": 11,
+        "column": 7,
+        "condition": "bytes instanceof ArrayBuffer",
+        "never": "evaluated"
+      }
+    ],
+    "tried": 0,
+    "kept": 0
+  },
+  "runtime": {
+    "program": "node",
+    "version": "v26.15.1",
+    "v8": "14.6.202.34-node.59",
+    "icu": "78.3",
+    "unicode": "17.0",
+    "tz": "2026e",
+    "cldr": "48.0",
+    "intl_locale": "en-US"
+  },
+  "invocation": {
+    "args": [
+      "record",
+      "rust/contenthash-rs"
+    ],
+    "cwd": "../.."
+  }
+}

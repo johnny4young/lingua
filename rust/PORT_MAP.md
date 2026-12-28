@@ -1,25 +1,36 @@
 # Port map: lingua
 
-4 of 209 units have a Rust port; no original changed since it was recorded.
+9 of 209 units have a Rust port; no original changed since it was recorded.
 
 | Stage | Done | Progress |
 | --- | ---: | --- |
-| Ported | 4 of 209 units | `█░░░░░░░░░░░░░░░░░░░` 2% |
-| Recorded | 4 of 4 ports | `████████████████████` 100% |
-| Matching the original | 4 of 4 ports | `████████████████████` 100% |
-| Gate passed | 4 of 4 ports | `████████████████████` 100% |
-| Switched on | 0 of 4 ports | `░░░░░░░░░░░░░░░░░░░░` 0% |
+| Ported | 9 of 209 units | `█░░░░░░░░░░░░░░░░░░░` 4% |
+| Recorded | 9 of 9 ports | `████████████████████` 100% |
+| Matching the original | 9 of 9 ports | `████████████████████` 100% |
+| Gate passed | 9 of 9 ports | `████████████████████` 100% |
+| Switched on | 0 of 9 ports | `░░░░░░░░░░░░░░░░░░░░` 0% |
 
-**Next:** `src/shared/redaction.ts` (gate passed): switch it on with `rust-anything enable rust/redaction-rs`. 3 more ports have a next step in the table below.
+**Next:** `src/cli/helpCatalog.ts` (gate passed): switch it on with `rust-anything enable rust/helpcatalog-rs`. 8 more ports have a next step in the table below.
 
 ## Ports
 
 | Unit | Crate | Status | Cases | Last diff | Last gate | Next step |
 | --- | --- | --- | ---: | ---: | --- | --- |
+| [`src/cli/helpCatalog.ts`](../src/cli/helpCatalog.ts) | [`rust/helpcatalog-rs`](../rust/helpcatalog-rs) | gate passed | 1 | 1/1 | passed | switch it on with `rust-anything enable rust/helpcatalog-rs` |
+| [`src/shared/contentHash.ts`](../src/shared/contentHash.ts) | [`rust/contenthash-rs`](../rust/contenthash-rs) | gate passed | 230 | 230/230 | passed | switch it on with `rust-anything enable rust/contenthash-rs` |
+| [`src/shared/envVarScopes.ts`](../src/shared/envVarScopes.ts) | [`rust/envvarscopes-rs`](../rust/envvarscopes-rs) | gate passed | 929 | 929/929 | passed | switch it on with `rust-anything enable rust/envvarscopes-rs` |
+| [`src/shared/httpSensitiveHeaders.ts`](../src/shared/httpSensitiveHeaders.ts) | [`rust/httpsensitiveheaders-rs`](../rust/httpsensitiveheaders-rs) | gate passed | 50 | 50/50 | passed | switch it on with `rust-anything enable rust/httpsensitiveheaders-rs` |
+| [`src/shared/networkPolicy.ts`](../src/shared/networkPolicy.ts) | [`rust/networkpolicy-rs`](../rust/networkpolicy-rs) | gate passed | 288 | 288/288 | passed | switch it on with `rust-anything enable rust/networkpolicy-rs` |
 | [`src/shared/redaction.ts`](../src/shared/redaction.ts) | [`rust/redaction-rs`](../rust/redaction-rs) | gate passed | 678 | 678/678 | passed | switch it on with `rust-anything enable rust/redaction-rs` |
 | [`src/shared/rustEdition.ts`](../src/shared/rustEdition.ts) | [`rust/rustedition-rs`](../rust/rustedition-rs) | gate passed | 252 | 252/252 | passed | switch it on with `rust-anything enable rust/rustedition-rs` |
 | [`src/shared/utf8.ts`](../src/shared/utf8.ts) | [`rust/utf8-rs`](../rust/utf8-rs) | gate passed | 931 | 931/931 | passed | switch it on with `rust-anything enable rust/utf8-rs` |
 | [`src/shared/windowsCmdShim.ts`](../src/shared/windowsCmdShim.ts) | [`rust/windowscmdshim-rs`](../rust/windowscmdshim-rs) | gate passed | 609 | 609/609 | passed | switch it on with `rust-anything enable rust/windowscmdshim-rs` |
+
+## Whole app
+
+| Glue | Runs |
+| --- | --- |
+| `rust/app/src/units/helpcatalog.rs` | Rust, handing some cases to the original |
 
 ## Not ported yet
 
@@ -27,8 +38,6 @@ In the order `analyze` suggests.
 
 | Unit | Status | Lines | Exports | Readiness |
 | --- | --- | ---: | ---: | ---: |
-| [`src/shared/envVarScopes.ts`](../src/shared/envVarScopes.ts) | ready | 88 | 4 | 99 |
-| [`src/shared/networkPolicy.ts`](../src/shared/networkPolicy.ts) | ready | 40 | 5 | 100 |
 | [`update-server/src/version.ts`](../update-server/src/version.ts) | ready | 19 | 2 | 100 |
 | [`src/shared/nodeSourceMode.ts`](../src/shared/nodeSourceMode.ts) | ready | 67 | 2 | 98 |
 | [`src/shared/changelog.ts`](../src/shared/changelog.ts) | ready | 99 | 2 | 97 |
@@ -102,7 +111,6 @@ In the order `analyze` suggests.
 | [`src/shared/sqlSampleTable.ts`](../src/shared/sqlSampleTable.ts) | caution | 27 | 1 | 100 |
 | [`src/shared/globalQuickLauncher.ts`](../src/shared/globalQuickLauncher.ts) | caution | 36 | 2 | 94 |
 | [`src/shared/httpJsTab.ts`](../src/shared/httpJsTab.ts) | caution | 115 | 1 | 80 |
-| [`src/shared/httpSensitiveHeaders.ts`](../src/shared/httpSensitiveHeaders.ts) | ready | 14 | 1 | 100 |
 | [`src/shared/languageFamilies.ts`](../src/shared/languageFamilies.ts) | ready | 19 | 2 | 99 |
 | [`src/shared/projectTestOutput.ts`](../src/shared/projectTestOutput.ts) | ready | 19 | 1 | 100 |
 | [`src/shared/sqlExprBreakdown.ts`](../src/shared/sqlExprBreakdown.ts) | ready | 182 | 9 | 80 |
@@ -126,7 +134,6 @@ In the order `analyze` suggests.
 | [`src/shared/scopeSnapshot.ts`](../src/shared/scopeSnapshot.ts) | ready | 285 | 3 | 76 |
 | [`src/shared/sqlChartSpec.ts`](../src/shared/sqlChartSpec.ts) | ready | 319 | 4 | 68 |
 | [`update-server/src/index.ts`](../update-server/src/index.ts) | ready | 260 | 1 | 77 |
-| [`src/shared/contentHash.ts`](../src/shared/contentHash.ts) | ready | 20 | 2 | 90 |
 | [`src/shared/fs/`](../src/shared/fs/) | ready | 87 | 6 | 76 |
 | [`src/shared/notebook.ts`](../src/shared/notebook.ts) | ready | 352 | 11 | 70 |
 | [`src/shared/paletteIntent.ts`](../src/shared/paletteIntent.ts) | ready | 34 | 1 | 88 |
@@ -223,7 +230,6 @@ In the order `analyze` suggests.
 | [`src/cli/runtime/`](../src/cli/runtime/) | caution | 1702 | 22 | 3 |
 | [`src/shared/importers/`](../src/shared/importers/) | caution | 3223 | 18 | 0 |
 | [`src/shared/utilities/`](../src/shared/utilities/) | caution | 3026 | 14 | 0 |
-| [`src/cli/`](../src/cli/) | caution | 4756 | 41 | 0 |
 | [`src/main/`](../src/main/) | caution | 26660 | 338 | 0 |
 | [`src/renderer/workers/`](../src/renderer/workers/) | blocked | 5623 | 66 | 0 |
 | [`website/src/lib/`](../website/src/lib/) | caution | 1920 | 49 | 0 |
@@ -233,7 +239,7 @@ In the order `analyze` suggests.
 | [`src/shared/curlParser.ts`](../src/shared/curlParser.ts) | caution | 710 | 1 | 27 |
 | [`website/scripts/`](../website/scripts/) | caution | 1462 | 0 | 0 |
 
-18 of these units have no port on purpose (3 blocked, 15 kept in the original), so 187 units are left to port:
+18 of these units have no port on purpose (3 blocked, 15 kept in the original), so 182 units are left to port:
 
 - `website/src/pages/`: keep, UI code: keep in the original language
 - `website/src/components/`: keep, UI code: keep in the original language
@@ -255,6 +261,86 @@ In the order `analyze` suggests.
 - `src/web/`: keep, UI code: keep in the original language
 
 ## Port details
+
+### `src/cli/helpCatalog.ts` in `rust/helpcatalog-rs`
+
+- **Status:** gate passed
+- **Next step:** switch it on with `rust-anything enable rust/helpcatalog-rs`
+- **Source:** [`src/cli/helpCatalog.ts`](../src/cli/helpCatalog.ts)
+- **Crate:** [`rust/helpcatalog-rs`](../rust/helpcatalog-rs), TypeScript/JavaScript (`napi`): [`src/port.rs`](../rust/helpcatalog-rs/src/port.rs), [`cases.jsonl`](../rust/helpcatalog-rs/cases.jsonl), [`rust-anything.json`](../rust/helpcatalog-rs/rust-anything.json)
+- **Recording:** 1 case, 5.4 KB
+- **Original:** unchanged
+- **Last diff:** 1/1 case matches, 2026-12-28
+- **Last gate:** passed, 1/1 case matches, 2026-12-28
+- **Speed:** not measured (`rust-anything report` measures it)
+- **In Rust:** `renderCliHelpText`
+- **Kept in the original:** -
+- **Switched on:** no
+- **Last change:** 2026-12-28: wired to lingua, gate SKIPPED, replay 416/416
+
+### `src/shared/contentHash.ts` in `rust/contenthash-rs`
+
+- **Status:** gate passed
+- **Next step:** switch it on with `rust-anything enable rust/contenthash-rs`
+- **Source:** [`src/shared/contentHash.ts`](../src/shared/contentHash.ts)
+- **Crate:** [`rust/contenthash-rs`](../rust/contenthash-rs), TypeScript/JavaScript (`napi`): [`src/port.rs`](../rust/contenthash-rs/src/port.rs), [`cases.jsonl`](../rust/contenthash-rs/cases.jsonl), [`rust-anything.json`](../rust/contenthash-rs/rust-anything.json)
+- **Recording:** 230 cases, 32.1 KB
+- **Original:** unchanged
+- **Last diff:** 230/230 cases match, 2026-12-28
+- **Last gate:** passed, 230/230 cases match, 2026-12-28
+- **Speed:** not measured (`rust-anything report` measures it)
+- **In Rust:** `computeContentHash`
+- **Kept in the original:** `computeBytesHash`
+- **Switched on:** no
+- **Last change:** none
+
+### `src/shared/envVarScopes.ts` in `rust/envvarscopes-rs`
+
+- **Status:** gate passed
+- **Next step:** switch it on with `rust-anything enable rust/envvarscopes-rs`
+- **Source:** [`src/shared/envVarScopes.ts`](../src/shared/envVarScopes.ts)
+- **Crate:** [`rust/envvarscopes-rs`](../rust/envvarscopes-rs), TypeScript/JavaScript (`napi`): [`src/port.rs`](../rust/envvarscopes-rs/src/port.rs), [`cases.jsonl`](../rust/envvarscopes-rs/cases.jsonl), [`rust-anything.json`](../rust/envvarscopes-rs/rust-anything.json)
+- **Recording:** 929 cases, 376.5 KB
+- **Original:** unchanged
+- **Last diff:** 929/929 cases match, 2026-12-28
+- **Last gate:** passed, 929/929 cases match, 2026-12-28
+- **Speed:** not measured (`rust-anything report` measures it)
+- **In Rust:** `validateEnvVarKey`, `sanitizeScope`, `mergeEnvScopes`, `traceEnvScopes`
+- **Kept in the original:** -
+- **Switched on:** no
+- **Last change:** none
+
+### `src/shared/httpSensitiveHeaders.ts` in `rust/httpsensitiveheaders-rs`
+
+- **Status:** gate passed
+- **Next step:** switch it on with `rust-anything enable rust/httpsensitiveheaders-rs`
+- **Source:** [`src/shared/httpSensitiveHeaders.ts`](../src/shared/httpSensitiveHeaders.ts)
+- **Crate:** [`rust/httpsensitiveheaders-rs`](../rust/httpsensitiveheaders-rs), TypeScript/JavaScript (`napi`): [`src/port.rs`](../rust/httpsensitiveheaders-rs/src/port.rs), [`cases.jsonl`](../rust/httpsensitiveheaders-rs/cases.jsonl), [`rust-anything.json`](../rust/httpsensitiveheaders-rs/rust-anything.json)
+- **Recording:** 50 cases, 5.1 KB
+- **Original:** unchanged
+- **Last diff:** 50/50 cases match, 2026-12-28
+- **Last gate:** passed, 50/50 cases match, 2026-12-28
+- **Speed:** not measured (`rust-anything report` measures it)
+- **In Rust:** `isBaselineSensitiveHttpHeader`
+- **Kept in the original:** -
+- **Switched on:** no
+- **Last change:** none
+
+### `src/shared/networkPolicy.ts` in `rust/networkpolicy-rs`
+
+- **Status:** gate passed
+- **Next step:** switch it on with `rust-anything enable rust/networkpolicy-rs`
+- **Source:** [`src/shared/networkPolicy.ts`](../src/shared/networkPolicy.ts)
+- **Crate:** [`rust/networkpolicy-rs`](../rust/networkpolicy-rs), TypeScript/JavaScript (`napi`): [`src/port.rs`](../rust/networkpolicy-rs/src/port.rs), [`cases.jsonl`](../rust/networkpolicy-rs/cases.jsonl), [`rust-anything.json`](../rust/networkpolicy-rs/rust-anything.json)
+- **Recording:** 288 cases, 47.3 KB
+- **Original:** unchanged
+- **Last diff:** 288/288 cases match, 2026-12-28
+- **Last gate:** passed, 288/288 cases match, 2026-12-28
+- **Speed:** not measured (`rust-anything report` measures it)
+- **In Rust:** `isNetworkHost`, `networkBlockedMessage`
+- **Kept in the original:** `isNetworkPolicy`, `sanitizeNetworkPolicy`, `decideNetworkHost`
+- **Switched on:** no
+- **Last change:** none
 
 ### `src/shared/redaction.ts` in `rust/redaction-rs`
 
