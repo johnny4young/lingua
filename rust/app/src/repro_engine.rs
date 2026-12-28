@@ -28,8 +28,9 @@ use crate::cli::cli_io::{
     OutputOpts, emit_failure, emit_failure_with_json_extra, finish_stdout,
     neutralize_control_characters, render_cli_notice, resolve_node_path, write_stdout_raw,
 };
+use crate::cli::js_runner::build_cli_runtime_env;
 #[cfg(target_os = "macos")]
-use crate::cli::js_runner::{JsExecResult, build_cli_runtime_env, execute_cli_plan};
+use crate::cli::js_runner::{JsExecResult, execute_cli_plan};
 use crate::cli::project_check::looks_secret;
 use crate::cli::runtime_targets::find_executable_on_path_in_cwd;
 #[cfg(target_os = "macos")]
@@ -39,7 +40,6 @@ use crate::cli::utility_engine::js_trim;
 
 const CLI_VERSION: &str = env!("LINGUA_CLI_VERSION");
 const DEFAULT_NODE_MAJOR: &str = env!("LINGUA_DEFAULT_NODE_MAJOR");
-#[cfg(target_os = "macos")]
 const MAX_STREAM_BYTES: usize = 256 * 1024;
 
 const CLI_OUTPUT_TRUNCATION_MARKER: &str = "\n[output truncated by Lingua CLI]\n";
