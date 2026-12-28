@@ -6,7 +6,7 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
-use crate::cli::js_json::{JsVal, format_js_val, parse_js_json};
+use crate::cli::js_json::{JsVal, minify_js_val, parse_js_json};
 use crate::cli::sql_redact::redact_sql_secrets_on_any_engine;
 use crate::cli::utility_engine::{is_js_whitespace, js_trim};
 
@@ -201,65 +201,37 @@ fn js_val_to_string(units: &[u16]) -> String {
     String::from_utf16_lossy(units)
 }
 
-fn redact_js_val(val: &JsVal, depth: usize, keep_placeholders: bool) -> JsVal {
+fn redact_js_val(val: &mut JsVal, depth: usize, keep_placeholders: bool) {
     if depth > 32 {
-        return clone_js_val(val);
+        return;
     }
     match val {
-        JsVal::Null => JsVal::Null,
-        JsVal::Bool(b) => JsVal::Bool(*b),
-        JsVal::Num(n) => JsVal::Num(*n),
         JsVal::Str(units) => {
             let s = js_val_to_string(units);
-            if looks_secret_value(&s) {
-                JsVal::Str(Vec::new())
+            *units = if looks_secret_value(&s) {
+                Vec::new()
             } else {
-                let replaced = strip_bearer_or_jwt(&s);
-                JsVal::Str(replaced.encode_utf16().collect())
+                strip_bearer_or_jwt(&s).encode_utf16().collect()
+            };
+        }
+        JsVal::Arr(items) => {
+            for item in items {
+                redact_js_val(item, depth + 1, keep_placeholders);
             }
         }
-        JsVal::Arr(items) => JsVal::Arr(
-            items
-                .iter()
-                .map(|it| redact_js_val(it, depth + 1, keep_placeholders))
-                .collect(),
-        ),
         JsVal::Obj(entries) => {
-            let mut out = Vec::with_capacity(entries.len());
-            for (k_units, v) in entries {
-                let key = js_val_to_string(k_units);
-                if let JsVal::Str(v_units) = v
-                    && is_secret_field_name(&key)
+            for (key, value) in entries {
+                if let JsVal::Str(units) = value
+                    && is_secret_field_name(&js_val_to_string(key))
+                    && !(keep_placeholders && is_placeholder_only(&js_val_to_string(units)))
                 {
-                    let v_str = js_val_to_string(v_units);
-                    if !(keep_placeholders && is_placeholder_only(&v_str)) {
-                        out.push((k_units.clone(), JsVal::Str(Vec::new())));
-                        continue;
-                    }
+                    units.clear();
+                    continue;
                 }
-                out.push((
-                    k_units.clone(),
-                    redact_js_val(v, depth + 1, keep_placeholders),
-                ));
+                redact_js_val(value, depth + 1, keep_placeholders);
             }
-            JsVal::Obj(out)
         }
-    }
-}
-
-fn clone_js_val(val: &JsVal) -> JsVal {
-    match val {
-        JsVal::Null => JsVal::Null,
-        JsVal::Bool(b) => JsVal::Bool(*b),
-        JsVal::Num(n) => JsVal::Num(*n),
-        JsVal::Str(u) => JsVal::Str(u.clone()),
-        JsVal::Arr(items) => JsVal::Arr(items.iter().map(clone_js_val).collect()),
-        JsVal::Obj(entries) => JsVal::Obj(
-            entries
-                .iter()
-                .map(|(k, v)| (k.clone(), clone_js_val(v)))
-                .collect(),
-        ),
+        _ => {}
     }
 }
 
@@ -302,9 +274,10 @@ fn mask_body_pieces(content: &str, json_only: bool) -> String {
             }
             let raw = pieces[i..end].join("&");
             match parse_js_json(&raw) {
-                Ok(parsed) => {
-                    let text = format_js_val(&parsed, 0);
-                    let safe = format_js_val(&redact_js_val(&parsed, 0, true), 0);
+                Ok(mut parsed) => {
+                    let text = minify_js_val(&parsed);
+                    redact_js_val(&mut parsed, 0, true);
+                    let safe = minify_js_val(&parsed);
                     let intact =
                         safe == text && count_json_members(&raw) == count_json_members(&text);
                     masked = Some(if intact { raw } else { safe });
@@ -329,29 +302,32 @@ fn mask_body_pieces(content: &str, json_only: bool) -> String {
     out.join("&")
 }
 
-fn json_contains_literal_secret(val: &JsVal, parent_key: Option<&str>) -> bool {
-    match val {
-        JsVal::Str(units) => {
-            let s = js_val_to_string(units);
-            if !is_literal_secret_text(&s) {
-                return false;
+fn json_contains_literal_secret(root: &JsVal) -> bool {
+    let mut pending: Vec<(&JsVal, Option<&[u16]>)> = vec![(root, None)];
+    while let Some((value, parent_key)) = pending.pop() {
+        match value {
+            JsVal::Str(units) => {
+                let s = js_val_to_string(units);
+                if is_literal_secret_text(&s)
+                    && (parent_key.is_some_and(|key| is_secret_field_name(&js_val_to_string(key)))
+                        || looks_secret_value(&s)
+                        || has_bearer_or_jwt(&s))
+                {
+                    return true;
+                }
             }
-            if let Some(pk) = parent_key
-                && is_secret_field_name(pk)
-            {
-                return true;
+            JsVal::Arr(items) => pending.extend(items.iter().map(|item| (item, None))),
+            JsVal::Obj(entries) => {
+                pending.extend(
+                    entries
+                        .iter()
+                        .map(|(key, value)| (value, Some(key.as_slice()))),
+                );
             }
-            looks_secret_value(&s) || has_bearer_or_jwt(&s)
+            _ => {}
         }
-        JsVal::Arr(items) => items
-            .iter()
-            .any(|it| json_contains_literal_secret(it, None)),
-        JsVal::Obj(entries) => entries.iter().any(|(k_units, v)| {
-            let key = js_val_to_string(k_units);
-            json_contains_literal_secret(v, Some(&key))
-        }),
-        _ => false,
     }
+    false
 }
 
 // ---------------------------------------------------------------------------
@@ -783,7 +759,7 @@ fn body_contains_literal_secret(body: &[(Vec<u16>, JsVal)]) -> bool {
     }
     if kind == "json" {
         return match parse_js_json(content) {
-            Ok(parsed) => json_contains_literal_secret(&parsed, None),
+            Ok(parsed) => json_contains_literal_secret(&parsed),
             Err(_) => mask_body_pieces(content, true) != content,
         };
     }
@@ -827,6 +803,30 @@ pub fn detect_project_sql_secret_literals(sql: &str) -> Vec<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn deeply_nested_bodies_are_scanned_without_recursion() {
+        let nested = |leaf: &str| {
+            format!(
+                "{}{leaf}{}",
+                r#"{"a":["#.repeat(50_000),
+                "]}".repeat(50_000)
+            )
+        };
+        let warnings = |kind: &str, leaf: &str| {
+            detect_project_http_secret_literals(
+                &serde_json::json!({
+                    "kind": "lingua-http-request", "schemaVersion": 1, "name": "Deep",
+                    "method": "POST", "url": "https://a.test",
+                    "body": { "kind": kind, "content": nested(leaf) },
+                })
+                .to_string(),
+            )
+        };
+        assert!(warnings("json", "1").is_empty());
+        assert!(warnings("form", "1").is_empty());
+        assert_eq!(warnings("json", r#"{"password":"hunter2"}"#).len(), 1);
+    }
 
     #[test]
     fn http_diagnostics_and_secret_warnings() {

@@ -22,6 +22,33 @@ pub enum JsVal {
     Obj(Vec<(Vec<u16>, JsVal)>),
 }
 
+impl JsVal {
+    fn move_children_into(&mut self, pending: &mut Vec<JsVal>) {
+        match self {
+            JsVal::Arr(items) => pending.append(items),
+            JsVal::Obj(entries) => pending.extend(entries.drain(..).map(|(_, value)| value)),
+            _ => {}
+        }
+    }
+}
+
+/// The derived drop recurses once per level, so nested input could overflow the stack.
+impl Drop for JsVal {
+    fn drop(&mut self) {
+        let mut pending = Vec::new();
+        self.move_children_into(&mut pending);
+        while let Some(mut value) = pending.pop() {
+            value.move_children_into(&mut pending);
+        }
+    }
+}
+
+/// V8's maximum string length; Node fails to format anything longer.
+const MAX_JS_STRING_LENGTH: usize = 0x1fff_ffe8;
+
+/// Deepest document handed to the recursive `serde_json::Value` consumers.
+const MAX_VALUE_DEPTH: usize = 500;
+
 pub fn quote_utf16_json_string(units: &[u16], out: &mut String) {
     out.push('"');
     let mut i = 0;
@@ -453,12 +480,10 @@ impl<'a> JsonParser<'a> {
 }
 
 fn push_indent(out: &mut String, depth: usize, spaces: usize) {
-    for _ in 0..(depth * spaces) {
-        out.push(' ');
-    }
+    out.extend(std::iter::repeat_n(' ', depth * spaces));
 }
 
-fn stringify_js_val(root: &JsVal, spaces: usize) -> String {
+fn stringify_js_val(root: &JsVal, spaces: usize, max_len: usize) -> Option<String> {
     enum Step<'a> {
         Val(&'a JsVal, usize),
         Raw(&'static str),
@@ -469,6 +494,9 @@ fn stringify_js_val(root: &JsVal, spaces: usize) -> String {
     let mut out = String::new();
     let mut work = vec![Step::Val(root, 0)];
     while let Some(step) = work.pop() {
+        if out.len() > max_len {
+            return None;
+        }
         match step {
             Step::Raw(s) => out.push_str(s),
             Step::Indent(d) => push_indent(&mut out, d, spaces),
@@ -555,24 +583,57 @@ fn stringify_js_val(root: &JsVal, spaces: usize) -> String {
             },
         }
     }
-    out
+    (out.len() <= max_len).then_some(out)
 }
 
 pub fn parse_js_json(input: &str) -> Result<JsVal, String> {
     JsonParser::new(input).parse()
 }
 
-pub fn format_js_val(val: &JsVal, spaces: usize) -> String {
-    stringify_js_val(val, spaces)
+/// Indented output grows with the square of the depth, so it can fail as it does in Node.
+pub fn format_js_val(val: &JsVal, spaces: usize) -> Result<String, String> {
+    stringify_js_val(val, spaces, MAX_JS_STRING_LENGTH)
+        .ok_or_else(|| "Invalid string length".to_string())
 }
 
-pub fn parse_and_format_js_json(input: &str, spaces: usize) -> Result<String, String> {
-    let val = JsonParser::new(input).parse()?;
-    Ok(stringify_js_val(&val, spaces))
+pub fn minify_js_val(val: &JsVal) -> String {
+    stringify_js_val(val, 0, usize::MAX).unwrap_or_default()
 }
 
-pub fn check_json_syntax_v8(input: &str) -> Result<(), String> {
-    JsonParser::new(input).parse().map(|_| ())
+/// `JSON.parse` into a `Value`: lone surrogates become U+FFFD, as they do when Node
+/// writes them out, and nesting is capped because `Value` consumers recurse.
+pub fn parse_js_json_value(input: &str) -> Result<Value, String> {
+    to_serde_value(&parse_js_json(input)?, 0)
+}
+
+fn to_serde_value(val: &JsVal, depth: usize) -> Result<Value, String> {
+    if depth > MAX_VALUE_DEPTH {
+        return Err(format!("JSON is nested more than {MAX_VALUE_DEPTH} levels"));
+    }
+    Ok(match val {
+        JsVal::Null => Value::Null,
+        JsVal::Bool(b) => Value::Bool(*b),
+        JsVal::Num(n) if n.fract() == 0.0 && n.abs() <= 9_007_199_254_740_991.0 => {
+            Value::from(*n as i64)
+        }
+        JsVal::Num(n) => Value::from(*n),
+        JsVal::Str(units) => Value::String(String::from_utf16_lossy(units)),
+        JsVal::Arr(items) => {
+            let mut out = Vec::with_capacity(items.len());
+            for item in items {
+                out.push(to_serde_value(item, depth + 1)?);
+            }
+            Value::Array(out)
+        }
+        JsVal::Obj(entries) => {
+            let mut out = Map::with_capacity(entries.len());
+            for (key, value) in entries {
+                let value = to_serde_value(value, depth + 1)?;
+                out.insert(String::from_utf16_lossy(key), value);
+            }
+            Value::Object(out)
+        }
+    })
 }
 
 fn ordered_entries(map: &Map<String, Value>) -> Vec<(&str, &Value)> {
@@ -681,6 +742,30 @@ pub fn stringify_js(value: &Value, spaces: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn parse_and_format_js_json(input: &str, spaces: usize) -> Result<String, String> {
+        format_js_val(&parse_js_json(input)?, spaces)
+    }
+
+    #[test]
+    fn output_past_the_string_limit_is_an_error_like_in_node() {
+        let value = parse_js_json(&format!("{}{}", "[".repeat(50), "]".repeat(50))).unwrap();
+        assert!(stringify_js_val(&value, 2, 10_000).is_some());
+        assert!(stringify_js_val(&value, 2, 1_000).is_none());
+    }
+
+    #[test]
+    fn value_parse_keeps_js_semantics_and_caps_depth() {
+        let value =
+            parse_js_json_value(r#"{"s":"cut \ud83d","n":1.0,"big":1e400,"s":"last \ud83d"}"#);
+        assert_eq!(
+            value.unwrap().to_string(),
+            "{\"s\":\"last \u{fffd}\",\"n\":1,\"big\":null}"
+        );
+        let nested = |depth: usize| format!("{}{}", "[".repeat(depth), "]".repeat(depth));
+        assert!(parse_js_json_value(&nested(MAX_VALUE_DEPTH)).is_ok());
+        assert!(parse_js_json_value(&nested(MAX_VALUE_DEPTH + 2)).is_err());
+    }
 
     #[test]
     fn preserves_ecma_key_order_float_overflow_depth_and_surrogates() {

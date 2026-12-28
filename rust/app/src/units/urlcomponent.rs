@@ -21,6 +21,11 @@ use crate::cli::utility_engine::{
 const UTILITY_ALLOWED_FLAGS: &str = "--input, --option, --json, --quiet, --color, --help";
 const MAX_CLI_STDIN_BYTES: usize = 16 * 1024 * 1024;
 const STDIN_IDLE_TIMEOUT_MS: u64 = 30_000;
+const UTILITY_STEP_TIMEOUT_MS: u64 = 30_000;
+/// The Node CLI allows one second past the step timeout before stopping its worker.
+const UTILITY_STALL_LIMIT: Duration = Duration::from_millis(UTILITY_STEP_TIMEOUT_MS + 1_000);
+/// As much stack as the main thread has, which is more than a spawned thread gets.
+const ADAPTER_STACK_BYTES: usize = 8 * 1024 * 1024;
 
 fn require_flag_value<'a>(
     args: &'a [String],
@@ -66,6 +71,22 @@ fn format_fs_open_error(path: &str, err: &std::io::Error) -> String {
         ErrorKind::NotADirectory => format!("ENOTDIR: not a directory, open '{path}'"),
         _ => err.to_string(),
     }
+}
+
+/// Runs an adapter that cannot be interrupted, such as a backtracking regex, and
+/// gives up on it after `limit`. The abandoned thread ends with the process.
+fn run_with_stall_limit<T: Send + 'static>(
+    limit: Duration,
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Result<T, RecvTimeoutError> {
+    let (tx, rx) = mpsc::channel();
+    std::thread::Builder::new()
+        .stack_size(ADAPTER_STACK_BYTES)
+        .spawn(move || {
+            let _ = tx.send(work());
+        })
+        .map_err(|_| RecvTimeoutError::Disconnected)?;
+    rx.recv_timeout(limit)
 }
 
 fn read_stdin_bounded() -> Result<Option<String>, String> {
@@ -328,7 +349,21 @@ pub fn run(_command: &str, _matches: &ArgMatches) -> ExitCode {
     };
 
     // 5. Execute native adapter and render outcome.
-    match execute_native_utility(utility_id, &input, &parsed_options) {
+    let id = utility_id.to_string();
+    let outcome = run_with_stall_limit(UTILITY_STALL_LIMIT, move || {
+        execute_native_utility(&id, &input, &parsed_options)
+    })
+    .unwrap_or_else(|stall| match stall {
+        RecvTimeoutError::Timeout => UtilityOutcome::Err {
+            reason: "timeout",
+            detail: format!("Step exceeded {UTILITY_STEP_TIMEOUT_MS} ms"),
+        },
+        RecvTimeoutError::Disconnected => UtilityOutcome::Err {
+            reason: "execution-error",
+            detail: "Adapter stopped unexpectedly".to_string(),
+        },
+    });
+    match outcome {
         UtilityOutcome::Ok(value) => {
             if json {
                 let body = format!("{{\"ok\":true,\"value\":{}}}\n", json_escape(&value));
@@ -357,5 +392,20 @@ pub fn run(_command: &str, _matches: &ArgMatches) -> ExitCode {
         UtilityOutcome::Err { reason, detail } => {
             emit_failure(opts, "lingua utility", 2, reason, &detail)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_stalled_adapter_is_abandoned() {
+        let quick = run_with_stall_limit(Duration::from_secs(5), || 7);
+        assert_eq!(quick, Ok(7));
+        let stalled = run_with_stall_limit(Duration::from_millis(50), || {
+            std::thread::sleep(Duration::from_secs(5));
+        });
+        assert_eq!(stalled, Err(RecvTimeoutError::Timeout));
     }
 }

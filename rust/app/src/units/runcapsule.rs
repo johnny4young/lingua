@@ -19,8 +19,8 @@ use crate::cli::cli_io::{
     sniff_output_options,
 };
 use crate::cli::js_runner::{
-    DEFAULT_CLI_RUN_TIMEOUT_MS, MIN_CLI_RUN_TIMEOUT_MS, build_cli_runtime_env, emit_execution,
-    execute_cli_plan,
+    DEFAULT_CLI_RUN_TIMEOUT_MS, MIN_CLI_RUN_TIMEOUT_MS, OUTPUT_CLOSED, build_cli_runtime_env,
+    emit_execution, execute_cli_plan,
 };
 use crate::cli::runtime_targets::{
     MAX_REGRESSION_SUITE_BYTES, parse_capsule_regression_suite, read_bounded_utf8_file,
@@ -215,6 +215,9 @@ fn run_replay(
 
     let stdin_data = capsule["input"]["stdin"].as_str().map(str::to_string);
     let exec = execute_cli_plan(plan, &env, stdin_data, timeout_ms, !opts.json);
+    if exec.status == OUTPUT_CLOSED {
+        return ExitCode::SUCCESS;
+    }
     let run_val = exec.to_json_value();
     let comparison =
         match capsuleverification_rs::port::compare_capsule_streams(capsule.clone(), run_val) {

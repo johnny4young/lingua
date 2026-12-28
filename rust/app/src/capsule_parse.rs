@@ -76,18 +76,12 @@ pub(crate) fn parse_run_capsule(raw_json: &str) -> ParseOutcome {
             detail: format!("{}b", raw_json.len()),
         };
     }
-    if let Err(detail) = crate::cli::js_json::check_json_syntax_v8(raw_json) {
-        return ParseOutcome::Rejected {
-            reason: "invalid-json",
-            detail,
-        };
-    }
-    let parsed = match serde_json::from_str::<Value>(raw_json) {
+    let parsed = match crate::cli::js_json::parse_js_json_value(raw_json) {
         Ok(v) => v,
-        Err(err) => {
+        Err(detail) => {
             return ParseOutcome::Rejected {
                 reason: "invalid-json",
-                detail: err.to_string(),
+                detail,
             };
         }
     };

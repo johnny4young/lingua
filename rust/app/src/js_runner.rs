@@ -7,8 +7,9 @@ use std::collections::HashMap;
 use std::io::{ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 #[cfg(unix)]
-use std::sync::atomic::{AtomicI32, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicI32, AtomicU32};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -22,6 +23,8 @@ use crate::cli::runtime_targets::{
 const CLI_OUTPUT_TRUNCATION_MARKER: &str = "\n[output truncated by Lingua CLI]\n";
 const CLI_OUTPUT_PAYLOAD_BYTES: usize = 1024 * 1024 - CLI_OUTPUT_TRUNCATION_MARKER.len();
 const CLI_RUNTIME_HELP_URL: &str = "https://linguacode.dev/cli/troubleshooting#missing-runtimes";
+/// Status of a run whose live output lost its reader, as in `lingua run x.js | head`.
+pub const OUTPUT_CLOSED: &str = "output-closed";
 const KILL_ESCALATION_MS: u64 = 1_500;
 pub const DEFAULT_CLI_RUN_TIMEOUT_MS: u64 = 30_000;
 pub const MIN_CLI_RUN_TIMEOUT_MS: u64 = 100;
@@ -152,12 +155,13 @@ fn signal_name(sig: i32) -> String {
 }
 
 #[cfg(unix)]
-fn kill_process_tree(pid: u32, sig: i32) {
+fn kill_process_tree(pid: u32, sig: i32, reaped: bool) {
     let pgid = -(pid as libc::pid_t);
     // SAFETY: `pgid` is the child's process group created via `process_group(0)`;
-    // if the child escaped its group (e.g. `setsid`), fall back to its direct PID.
+    // if the child escaped its group (e.g. `setsid`), fall back to its direct PID,
+    // unless it was already reaped and the system may have reused that PID.
     unsafe {
-        if libc::kill(pgid, sig) != 0 {
+        if libc::kill(pgid, sig) != 0 && !reaped {
             let _ = libc::kill(pid as libc::pid_t, sig);
         }
     }
@@ -516,10 +520,24 @@ impl JsExecResult {
     }
 }
 
+/// Forwards live output at once and records when nobody is reading it any more.
+fn forward_live(bytes: &[u8], is_stdout: bool, output_closed: &AtomicBool) {
+    let write = |out: &mut dyn Write| out.write_all(bytes).and_then(|()| out.flush());
+    let result = if is_stdout {
+        write(&mut std::io::stdout().lock())
+    } else {
+        write(&mut std::io::stderr().lock())
+    };
+    if result.is_err_and(|err| err.kind() == ErrorKind::BrokenPipe) {
+        output_closed.store(true, Ordering::SeqCst);
+    }
+}
+
 fn spawn_stream_reader<R: Read + Send + 'static>(
     mut reader: R,
     shared: Arc<Mutex<CappedBuffer>>,
     stream_to_stdout: Option<bool>,
+    output_closed: Arc<AtomicBool>,
 ) -> std::thread::JoinHandle<()> {
     std::thread::spawn(move || {
         let mut chunk = [0u8; 8192];
@@ -529,11 +547,7 @@ fn spawn_stream_reader<R: Read + Send + 'static>(
                     if let Some(bytes) = shared.lock().ok().and_then(|mut buf| buf.flush_eof())
                         && let Some(is_stdout) = stream_to_stdout
                     {
-                        if is_stdout {
-                            let _ = std::io::stdout().lock().write_all(&bytes);
-                        } else {
-                            let _ = std::io::stderr().lock().write_all(&bytes);
-                        }
+                        forward_live(&bytes, is_stdout, &output_closed);
                     }
                     break;
                 }
@@ -542,11 +556,7 @@ fn spawn_stream_reader<R: Read + Send + 'static>(
                     if let Some(bytes) = emitted
                         && let Some(is_stdout) = stream_to_stdout
                     {
-                        if is_stdout {
-                            let _ = std::io::stdout().lock().write_all(&bytes);
-                        } else {
-                            let _ = std::io::stderr().lock().write_all(&bytes);
-                        }
+                        forward_live(&bytes, is_stdout, &output_closed);
                     }
                 }
                 Err(err) if err.kind() == ErrorKind::Interrupted => continue,
@@ -561,6 +571,7 @@ struct StepOutcome {
     signal: Option<String>,
     timed_out: bool,
     stopped: bool,
+    output_closed: bool,
     spawn_error: Option<(bool, String)>, // (is_enoent, message)
 }
 
@@ -586,7 +597,8 @@ fn resolve_step_executable(
     }
     // Bare command name: resolve against child `env.PATH` with relative entries
     // resolved relative to `cwd`, matching Node `spawn(cmd, args, { cwd, env })`.
-    find_executable_on_path_in_cwd(&step.command, env, cwd, false, None)
+    // `spawn` never runs a batch file by bare name, so a project `npm.cmd` cannot either.
+    find_executable_on_path_in_cwd(&step.command, env, cwd, false, Some(&[".com", ".exe"]))
         .ok_or_else(|| (true, format!("spawn {} ENOENT", step.command)))
 }
 
@@ -618,6 +630,7 @@ fn run_single_step(step: &CliExecutionStep, ctx: StepRunContext<'_>) -> StepOutc
                 signal: None,
                 timed_out: false,
                 stopped: false,
+                output_closed: false,
                 spawn_error: Some(err),
             };
         }
@@ -664,6 +677,7 @@ fn run_single_step(step: &CliExecutionStep, ctx: StepRunContext<'_>) -> StepOutc
                 signal: None,
                 timed_out: false,
                 stopped: false,
+                output_closed: false,
                 spawn_error: Some((err.kind() == ErrorKind::NotFound, err.to_string())),
             };
         }
@@ -671,31 +685,28 @@ fn run_single_step(step: &CliExecutionStep, ctx: StepRunContext<'_>) -> StepOutc
 
     #[cfg(unix)]
     let child_pid = child.id();
-    let stdin_thread = child.stdin.take().map(|mut pipe| {
+    // Never joined: a descendant that inherited stdin can outlive the program.
+    if let Some(mut pipe) = child.stdin.take() {
         std::thread::spawn(move || {
             if let Some(data) = stdin_data {
                 let _ = pipe.write_all(data.as_bytes());
             }
-            drop(pipe);
-        })
-    });
+        });
+    }
 
-    let stdout_handle = child
-        .stdout
-        .take()
-        .map(|r| spawn_stream_reader(r, stdout_buf, stream_live.then_some(true)));
-    let stderr_handle = child
-        .stderr
-        .take()
-        .map(|r| spawn_stream_reader(r, stderr_buf, stream_live.then_some(false)));
+    let output_closed = Arc::new(AtomicBool::new(false));
+    let stdout_handle = child.stdout.take().map(|r| {
+        let closed = Arc::clone(&output_closed);
+        spawn_stream_reader(r, stdout_buf, stream_live.then_some(true), closed)
+    });
+    let stderr_handle = child.stderr.take().map(|r| {
+        let closed = Arc::clone(&output_closed);
+        spawn_stream_reader(r, stderr_buf, stream_live.then_some(false), closed)
+    });
 
     let started = Instant::now();
     let deadline = started + Duration::from_millis(timeout_ms);
     let mut timed_out = false;
-    #[cfg_attr(
-        not(unix),
-        expect(unused_mut, reason = "signal forwarding sets stopped on unix")
-    )]
     let mut stopped = false;
     let mut kill_started: Option<Instant> = None;
     let mut exit_grace_started: Option<Instant> = None;
@@ -737,22 +748,27 @@ fn run_single_step(step: &CliExecutionStep, ctx: StepRunContext<'_>) -> StepOutc
                 if !stopped && !timed_out {
                     stopped = true;
                     kill_started = Some(Instant::now());
-                    kill_process_tree(child_pid, libc::SIGTERM);
+                    kill_process_tree(child_pid, libc::SIGTERM, exit_status.is_some());
                     if exit_status.is_some() && exit_grace_started.is_none() {
                         exit_grace_started = Some(Instant::now());
                     }
                 } else if count >= 2 && !escalated {
                     escalated = true;
-                    kill_process_tree(child_pid, libc::SIGKILL);
+                    kill_process_tree(child_pid, libc::SIGKILL, exit_status.is_some());
                 }
             }
         }
 
-        if !stopped && !timed_out && Instant::now() >= deadline {
-            timed_out = true;
+        let reader_gone = output_closed.load(Ordering::SeqCst);
+        if !stopped && !timed_out && (reader_gone || Instant::now() >= deadline) {
+            if reader_gone {
+                stopped = true;
+            } else {
+                timed_out = true;
+            }
             kill_started = Some(Instant::now());
             #[cfg(unix)]
-            kill_process_tree(child_pid, libc::SIGTERM);
+            kill_process_tree(child_pid, libc::SIGTERM, exit_status.is_some());
             #[cfg(windows)]
             kill_process_tree_windows(&mut child);
             #[cfg(not(any(unix, windows)))]
@@ -768,7 +784,7 @@ fn run_single_step(step: &CliExecutionStep, ctx: StepRunContext<'_>) -> StepOutc
         {
             escalated = true;
             #[cfg(unix)]
-            kill_process_tree(child_pid, libc::SIGKILL);
+            kill_process_tree(child_pid, libc::SIGKILL, exit_status.is_some());
             #[cfg(windows)]
             kill_process_tree_windows(&mut child);
             #[cfg(not(any(unix, windows)))]
@@ -786,7 +802,7 @@ fn run_single_step(step: &CliExecutionStep, ctx: StepRunContext<'_>) -> StepOutc
 
     if timed_out || stopped {
         #[cfg(unix)]
-        kill_process_tree(child_pid, libc::SIGKILL);
+        kill_process_tree(child_pid, libc::SIGKILL, exit_status.is_some());
         #[cfg(windows)]
         kill_process_tree_windows(&mut child);
     }
@@ -798,7 +814,6 @@ fn run_single_step(step: &CliExecutionStep, ctx: StepRunContext<'_>) -> StepOutc
             let _ = h.join();
         }
     };
-    join_if_done(stdin_thread);
     join_if_done(stdout_handle);
     join_if_done(stderr_handle);
 
@@ -816,6 +831,7 @@ fn run_single_step(step: &CliExecutionStep, ctx: StepRunContext<'_>) -> StepOutc
         signal,
         timed_out,
         stopped,
+        output_closed: output_closed.load(Ordering::SeqCst),
         spawn_error: None,
     }
 }
@@ -926,6 +942,9 @@ pub fn execute_cli_plan(
                 None,
             );
         }
+        if outcome.output_closed {
+            return finish_result(OUTPUT_CLOSED, None, None, None, None, None);
+        }
         if outcome.stopped {
             return finish_result(
                 "stopped",
@@ -978,6 +997,9 @@ pub fn emit_execution(
     label: &str,
     streams_already_emitted: bool,
 ) -> ExitCode {
+    if result.status == OUTPUT_CLOSED {
+        return ExitCode::SUCCESS;
+    }
     if opts.json {
         let mut obj = Map::new();
         obj.insert("ok".to_string(), json!(result.status == "success"));
@@ -1035,5 +1057,22 @@ pub fn emit_execution(
         ExitCode::from(3)
     } else {
         ExitCode::from(2)
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_reaped_pid_is_never_signalled_directly() {
+        // Not a group leader, so only the direct-PID fallback could reach it.
+        let mut child = Command::new("sleep").arg("30").spawn().unwrap();
+        kill_process_tree(child.id(), libc::SIGKILL, true);
+        std::thread::sleep(Duration::from_millis(100));
+        let survived = child.try_wait().unwrap().is_none();
+        kill_process_tree(child.id(), libc::SIGKILL, false);
+        child.wait().unwrap();
+        assert!(survived);
     }
 }

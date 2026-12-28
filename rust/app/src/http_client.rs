@@ -1097,8 +1097,14 @@ fn collect_secret_resolved_values(env: Option<&HttpEnvironment>) -> Vec<String> 
     let mut seen = HashSet::new();
     let mut out = Vec::new();
     for v in build_final_variable_map(env) {
-        if v.secret && !v.value.is_empty() && seen.insert(v.value.clone()) {
-            out.push(v.value);
+        if !v.secret {
+            continue;
+        }
+        // Headers send the value without surrounding whitespace, so an echo can hold either form.
+        for form in [v.value.as_str(), js_trim(&v.value)] {
+            if !form.is_empty() && seen.insert(form.to_string()) {
+                out.push(form.to_string());
+            }
         }
     }
     out
@@ -1818,7 +1824,9 @@ impl<T: Transport> Transport for SniffStatusLineTransport<T> {
     }
 }
 
+/// Fetch trims surrounding HTTP whitespace and rejects any newline left inside.
 fn to_fetch_header_value(value: &str) -> Option<HeaderValue> {
+    let value = value.trim_matches([' ', '\t', '\r', '\n']);
     let mut bytes = Vec::with_capacity(value.len());
     for ch in value.chars() {
         let code = u32::from(ch);
@@ -1844,14 +1852,47 @@ fn is_timeout_io_error(io_err: &std::io::Error, deadline: Instant) -> bool {
     Instant::now() >= deadline
 }
 
+/// Counts events as bytes arrive without rescanning the whole body per chunk.
+#[derive(Default)]
+struct SseEventCounter {
+    segment_start: usize,
+    completed: usize,
+    trailing_content: bool,
+}
+
+impl SseEventCounter {
+    /// `body` is everything read so far and `chunk_start` is where the new bytes begin.
+    fn count(&mut self, body: &[u8], chunk_start: usize) -> usize {
+        let has_content = |bytes: &[u8]| !js_trim(&String::from_utf8_lossy(bytes)).is_empty();
+        // A boundary is at most four bytes, so three of them can already be buffered.
+        let scan_from = self.segment_start.max(chunk_start.saturating_sub(3));
+        let mut found = false;
+        for boundary in RE_SSE_BOUNDARY_BYTES.find_iter(&body[scan_from..]) {
+            if has_content(&body[self.segment_start..scan_from + boundary.start()]) {
+                self.completed += 1;
+            }
+            self.segment_start = scan_from + boundary.end();
+            found = true;
+        }
+        self.trailing_content = if found {
+            has_content(&body[self.segment_start..])
+        } else {
+            self.trailing_content || has_content(&body[chunk_start..])
+        };
+        self.completed + usize::from(self.trailing_content)
+    }
+}
+
 fn read_capped_stream(
     reader: &mut dyn Read,
     cap: usize,
     deadline: Instant,
+    max_events: Option<usize>,
 ) -> Result<(Vec<u8>, usize, bool), (&'static str, String)> {
     let mut kept = Vec::new();
     let mut total_bytes: usize = 0;
     let mut too_large = false;
+    let mut events = SseEventCounter::default();
     let mut buf = [0u8; 16 * 1024];
     loop {
         match reader.read(&mut buf) {
@@ -1865,7 +1906,11 @@ fn read_capped_stream(
                     too_large = true;
                     break;
                 }
+                let chunk_start = kept.len();
                 kept.extend_from_slice(&buf[..n]);
+                if max_events.is_some_and(|max| events.count(&kept, chunk_start) > max) {
+                    break;
+                }
             }
             Err(io_err) => {
                 if is_timeout_io_error(&io_err, deadline) {
@@ -1900,6 +1945,8 @@ fn read_capped_decoder(
                 }
                 kept.extend_from_slice(&buf[..n]);
             }
+            // Node flushes what a truncated stream decoded instead of failing.
+            Err(err) if err.kind() == ErrorKind::UnexpectedEof => break,
             Err(err) => return Err(err),
         }
     }
@@ -1948,6 +1995,9 @@ fn decode_content_encodings(
 
 static RE_SSE_BOUNDARY: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\r?\n\r?\n").expect("static regex"));
+
+static RE_SSE_BOUNDARY_BYTES: LazyLock<regex::bytes::Regex> =
+    LazyLock::new(|| regex::bytes::Regex::new(r"\r?\n\r?\n").expect("static regex"));
 
 fn limit_sse_messages(body: &str, max_messages: usize) -> (String, bool) {
     if body.is_empty() {
@@ -2172,6 +2222,15 @@ fn execute_http_proxy_request(req: &HttpRequest, allow_private_hosts: bool) -> H
                 Ok(r) => agent.run(r),
                 Err(err) => return failure_response(req, "network-error", err.to_string(), start),
             },
+            // An empty slice sends `Content-Length: 0`; `()` would send a chunked body.
+            None if matches!(current_method.as_str(), "POST" | "PUT" | "PATCH") => {
+                match builder.body(&[][..]) {
+                    Ok(r) => agent.run(r),
+                    Err(err) => {
+                        return failure_response(req, "network-error", err.to_string(), start);
+                    }
+                }
+            }
             None => match builder.body(()) {
                 Ok(r) => agent.run(r),
                 Err(err) => return failure_response(req, "network-error", err.to_string(), start),
@@ -2263,14 +2322,16 @@ fn execute_http_proxy_request(req: &HttpRequest, allow_private_hosts: bool) -> H
 
         // Read response body up to MAX_RESPONSE_BODY_BYTES (4 MiB) with bounded compressed wire cap.
         let mut reader = body.into_reader();
+        let is_sse = req.transport.as_deref() == Some("sse");
+        let max_events = is_sse.then_some(MAX_STREAM_MESSAGES);
         let (kept, total_bytes, mut too_large) = if codings.is_empty() {
-            match read_capped_stream(&mut reader, MAX_RESPONSE_BODY_BYTES, deadline) {
+            match read_capped_stream(&mut reader, MAX_RESPONSE_BODY_BYTES, deadline, max_events) {
                 Ok(res) => res,
                 Err((kind, msg)) => return failure_response(req, kind, msg, start),
             }
         } else {
             let (raw_compressed, _raw_size, wire_too_large) =
-                match read_capped_stream(&mut reader, MAX_COMPRESSED_WIRE_BYTES, deadline) {
+                match read_capped_stream(&mut reader, MAX_COMPRESSED_WIRE_BYTES, deadline, None) {
                     Ok(res) => res,
                     Err((kind, msg)) => return failure_response(req, kind, msg, start),
                 };
@@ -2341,8 +2402,10 @@ fn execute_http_proxy_request(req: &HttpRequest, allow_private_hosts: bool) -> H
             }
         }
 
-        let mut body_text = String::from_utf8_lossy(&kept).into_owned();
-        if req.transport.as_deref() == Some("sse") {
+        // `TextDecoder` drops one leading byte order mark.
+        let kept = kept.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&kept);
+        let mut body_text = String::from_utf8_lossy(kept).into_owned();
+        if is_sse {
             let (limited, sse_over) = limit_sse_messages(&body_text, MAX_STREAM_MESSAGES);
             body_text = limited;
             if sse_over {

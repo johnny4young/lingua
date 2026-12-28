@@ -44,4 +44,7 @@ windowscmdshim-rs = { path = "../windowscmdshim-rs", default-features = false }
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_System_Time"] }
+
 [workspace]

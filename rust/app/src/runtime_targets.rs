@@ -8,11 +8,12 @@ use std::collections::{HashMap, HashSet};
 use std::fs::OpenOptions;
 use std::io::{ErrorKind, Read, Write};
 use std::path::{Component, Path, PathBuf};
-use std::process::Command;
+use std::time::Duration;
 
 use serde_json::Value;
 
 use crate::cli::cli_io::resolve_node_path;
+use crate::cli::process_probe::capture_probe_stdout;
 
 pub const MAX_REGRESSION_SUITE_BYTES: usize = 4 * 1024 * 1024;
 const MAX_REGRESSION_CASES: usize = 20;
@@ -256,63 +257,15 @@ fn find_python(start_dir: &Path, env: &HashMap<String, String>) -> String {
     candidates[0].to_string()
 }
 
-fn probe_command_stdout_with_timeout(
-    bin: &Path,
-    args: &[&str],
-    cwd: &Path,
-    env: &HashMap<String, String>,
-    timeout_ms: u64,
-) -> Option<String> {
-    use std::process::Stdio;
-    use std::time::{Duration, Instant};
-
-    let mut child = Command::new(bin)
-        .args(args)
-        .current_dir(cwd)
-        .env_clear()
-        .envs(env)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .ok()?;
-    let stdout_pipe = child.stdout.take();
-    let reader = stdout_pipe.map(|mut r| {
-        std::thread::spawn(move || {
-            let mut buf = Vec::new();
-            let _ = r.read_to_end(&mut buf);
-            buf
-        })
-    });
-    let deadline = Instant::now() + Duration::from_millis(timeout_ms);
-    loop {
-        match child.try_wait() {
-            Ok(Some(st)) => {
-                if !st.success() {
-                    return None;
-                }
-                let bytes = reader.and_then(|h| h.join().ok()).unwrap_or_default();
-                return Some(String::from_utf8_lossy(&bytes).into_owned());
-            }
-            Ok(None) => {
-                if Instant::now() >= deadline {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return None;
-                }
-                std::thread::sleep(Duration::from_millis(10));
-            }
-            Err(_) => return None,
-        }
-    }
-}
-
 fn resolve_rust_compiler(env: &HashMap<String, String>, cwd: &Path) -> (String, Vec<String>) {
     let rustc_abs =
         find_executable_on_path_in_cwd("rustc", env, cwd, true, Some(&[".exe", ".com"]));
     let version = rustc_abs
         .as_ref()
-        .and_then(|bin| probe_command_stdout_with_timeout(bin, &["--version"], cwd, env, 5_000));
+        .and_then(|bin| {
+            capture_probe_stdout(bin, &["--version"], Some(cwd), env, Duration::from_secs(5))
+        })
+        .and_then(|(success, stdout)| success.then_some(stdout));
     let edition = rustedition_rs::port::rust_edition_from_probe(version)
         .unwrap_or_else(|_| "2021".to_string());
     let command = rustc_abs
@@ -329,18 +282,15 @@ fn create_temp_dir(prefix: &str) -> Result<PathBuf, std::io::Error> {
         let _ = getrandom::getrandom(&mut rnd);
         let hex: String = rnd.iter().map(|b| format!("{b:02x}")).collect();
         let candidate = base.join(format!("{prefix}{pid}-{attempt}-{hex}"));
-        match std::fs::create_dir(&candidate) {
-            Ok(()) => {
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::PermissionsExt;
-                    let _ = std::fs::set_permissions(
-                        &candidate,
-                        std::fs::Permissions::from_mode(0o700),
-                    );
-                }
-                return Ok(candidate);
-            }
+        #[cfg_attr(not(unix), expect(unused_mut, reason = "the mode is set on unix"))]
+        let mut builder = std::fs::DirBuilder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        match builder.create(&candidate) {
+            Ok(()) => return Ok(candidate),
             Err(err) if err.kind() == ErrorKind::AlreadyExists => continue,
             Err(err) => return Err(err),
         }
@@ -353,7 +303,7 @@ fn create_temp_dir(prefix: &str) -> Result<PathBuf, std::io::Error> {
 
 fn write_staged_file(path: &Path, content: &str, private_mode: bool) -> Result<(), std::io::Error> {
     let mut opts = OpenOptions::new();
-    opts.write(true).create(true).truncate(true);
+    opts.write(true).create_new(true);
     #[cfg(unix)]
     if private_mode {
         use std::os::unix::fs::OpenOptionsExt;
@@ -580,16 +530,11 @@ fn plan_project(
             reason: "invalid-project-manifest",
             message: format!("Could not parse {}: {err}", pkg_json.display()),
         })?;
-        // Use V8-compatible JSON syntax check to produce matching parse error details.
-        if let Err(detail) = crate::cli::js_json::check_json_syntax_v8(&raw) {
-            return Err(ExecutionTargetError {
+        let manifest = crate::cli::js_json::parse_js_json_value(&raw).map_err(|detail| {
+            ExecutionTargetError {
                 reason: "invalid-project-manifest",
                 message: format!("Could not parse {}: {detail}", pkg_json.display()),
-            });
-        }
-        let manifest: Value = serde_json::from_str(&raw).map_err(|err| ExecutionTargetError {
-            reason: "invalid-project-manifest",
-            message: format!("Could not parse {}: {err}", pkg_json.display()),
+            }
         })?;
         if let Some(obj) = manifest.as_object() {
             let script = obj
@@ -1077,6 +1022,105 @@ fn is_binary_continuation(tok: &JsTok) -> bool {
     }
 }
 
+/// What encloses a token, which decides whether `name(...) { ... }` is a method.
+#[derive(Clone, Copy, PartialEq)]
+enum Enclosing {
+    Members,
+    Block,
+    Expression,
+}
+
+/// Index of the `{` that opens the body of the class at `class_idx`.
+fn class_body_start(tokens: &[JsTok], class_idx: usize) -> Option<usize> {
+    let mut idx = class_idx + 1;
+    while idx < tokens.len() {
+        if is_punct(tokens.get(idx), "{") {
+            return Some(idx);
+        }
+        idx = skip_balanced(tokens, idx, "(", ")")
+            .or_else(|| skip_balanced(tokens, idx, "[", "]"))
+            .unwrap_or(idx + 1);
+    }
+    None
+}
+
+/// Whether the `:` at `colon` ends a label or a `case`, so a `{` after it is a block.
+fn colon_ends_label(tokens: &[JsTok], colon: usize) -> bool {
+    let statement_start = tokens[..colon]
+        .iter()
+        .rposition(|t| matches!(&t.kind, JsTokKind::Punct(p) if matches!(p.as_str(), ";" | "{" | "}" | ":")))
+        .map_or(0, |idx| idx + 1);
+    let statement = &tokens[statement_start..colon];
+    matches!(
+        statement,
+        [JsTok {
+            kind: JsTokKind::Ident(_),
+            ..
+        }]
+    ) || is_ident(statement.first(), "case")
+}
+
+/// Whether the `{` at `idx` opens an object literal rather than a block.
+fn opens_object_literal(tokens: &[JsTok], idx: usize, enclosing: Option<Enclosing>) -> bool {
+    let Some(prev) = idx.checked_sub(1).map(|p| &tokens[p]) else {
+        return false;
+    };
+    match &prev.kind {
+        JsTokKind::Punct(p) if p == ":" => {
+            matches!(enclosing, Some(Enclosing::Members | Enclosing::Expression))
+                || !colon_ends_label(tokens, idx - 1)
+        }
+        JsTokKind::Punct(p) => !matches!(p.as_str(), ")" | "]" | "}" | ";" | "{" | "=>"),
+        JsTokKind::Ident(word) => matches!(
+            word.as_str(),
+            "return"
+                | "throw"
+                | "typeof"
+                | "void"
+                | "delete"
+                | "new"
+                | "in"
+                | "of"
+                | "await"
+                | "yield"
+                | "extends"
+                | "case"
+        ),
+        JsTokKind::TemplateHead | JsTokKind::TemplateMid => true,
+        JsTokKind::Literal | JsTokKind::TemplateTail => false,
+    }
+}
+
+/// End of the method whose name starts at `idx` inside a class or object body.
+/// Any keyword, string, number or computed key is a valid method name there.
+fn method_end(tokens: &[JsTok], idx: usize) -> Option<usize> {
+    let starts_member = match idx.checked_sub(1).map(|p| &tokens[p].kind) {
+        Some(JsTokKind::Punct(p)) => matches!(p.as_str(), "{" | "}" | "," | ";" | "*" | "#"),
+        Some(JsTokKind::Ident(word)) => {
+            matches!(word.as_str(), "async" | "get" | "set" | "static")
+                || tokens[idx].newline_before
+        }
+        _ => tokens[idx].newline_before,
+    };
+    if !starts_member {
+        return None;
+    }
+    let after_name = match &tokens[idx].kind {
+        JsTokKind::Ident(_) | JsTokKind::Literal => idx + 1,
+        JsTokKind::Punct(_) => {
+            let end = skip_balanced(tokens, idx, "[", "]")?;
+            // A computed key runs outside the method, so its `await` still counts.
+            if tokens[idx..end].iter().any(|t| is_ident(Some(t), "await")) {
+                return None;
+            }
+            end
+        }
+        _ => return None,
+    };
+    let after_params = skip_balanced(tokens, after_name, "(", ")")?;
+    skip_balanced(tokens, after_params, "{", "}")
+}
+
 fn is_control_keyword(word: &str) -> bool {
     matches!(
         word,
@@ -1132,7 +1176,44 @@ pub fn source_requires_module_input(source: &str) -> bool {
 
     let mut i = 0usize;
     let len = tokens.len();
+    let mut enclosing: Vec<Enclosing> = Vec::new();
+    let mut class_bodies: HashSet<usize> = HashSet::new();
     while i < len {
+        if enclosing.last() == Some(&Enclosing::Members)
+            && let Some(end) = method_end(&tokens, i)
+        {
+            i = end;
+            continue;
+        }
+        match &tokens[i].kind {
+            JsTokKind::Ident(word)
+                if word == "class"
+                    && !is_punct(i.checked_sub(1).and_then(|p| tokens.get(p)), ".") =>
+            {
+                class_bodies.extend(class_body_start(&tokens, i));
+            }
+            JsTokKind::Punct(p) => match p.as_str() {
+                "{" => enclosing.push(
+                    if class_bodies.contains(&i)
+                        || opens_object_literal(&tokens, i, enclosing.last().copied())
+                    {
+                        Enclosing::Members
+                    } else {
+                        Enclosing::Block
+                    },
+                ),
+                "(" | "[" => enclosing.push(Enclosing::Expression),
+                "}" | ")" | "]" => {
+                    enclosing.pop();
+                }
+                _ => {}
+            },
+            JsTokKind::TemplateHead => enclosing.push(Enclosing::Expression),
+            JsTokKind::TemplateTail => {
+                enclosing.pop();
+            }
+            _ => {}
+        }
         // Skip function declarations/expressions and their bodies.
         if is_ident(Some(&tokens[i]), "function") {
             let mut j = i + 1;
@@ -1714,7 +1795,8 @@ pub fn parse_capsule_regression_suite(
     if raw.len() > MAX_REGRESSION_SUITE_BYTES {
         return Err("suite-too-large".to_string());
     }
-    let parsed: Value = serde_json::from_str(raw).map_err(|_| "invalid-suite-json".to_string())?;
+    let parsed = crate::cli::js_json::parse_js_json_value(raw)
+        .map_err(|_| "invalid-suite-json".to_string())?;
     let Some(obj) = parsed.as_object() else {
         return Err("invalid-suite".to_string());
     };
@@ -1783,6 +1865,23 @@ pub fn parse_capsule_regression_suite(
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
+    #[test]
+    fn staged_sources_are_private_and_never_follow_a_planted_link() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = create_temp_dir("lingua-staging-test-").unwrap();
+        let mode = std::fs::metadata(&dir).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o700);
+        let victim = dir.join("victim");
+        std::fs::write(&victim, "keep").unwrap();
+        std::os::unix::fs::symlink(&victim, dir.join("entry.js")).unwrap();
+        let planted = write_staged_file(&dir.join("entry.js"), "replaced", false);
+        let kept = std::fs::read_to_string(&victim).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(planted.is_err());
+        assert_eq!(kept, "keep");
+    }
+
     #[test]
     fn node_source_mode_matches_acorn_cases() {
         for src in [
@@ -1798,6 +1897,11 @@ mod tests {
             "const id = x => x\nexport const a = 1",
             "export const ok = true;\nif (ok) /don't/.test(\"x\");",
             "const s = \"a\\\r\nb\"; export const x = s;",
+            "try { run(); } catch (e) { await report(e); }",
+            "switch (kind) { case 1: { await one(); } }",
+            "label: { await inner(); }",
+            "const api = { [await key()]() {} };",
+            "const picked = ok ? { a: 1 } : { b: await load() };",
         ] {
             assert!(source_requires_module_input(src), "expected module: {src}");
         }
@@ -1812,6 +1916,12 @@ mod tests {
             "const api = { export() { return 1; } };",
             "const f = async () => `${1}${await Promise.resolve(2)}`;",
             "const await = 1; console.log(await);",
+            "const fs = require('fs'); class Repo { async delete(id) { await fs.promises.rm(id); } }",
+            "class A extends mixin({ a: 1 }) { static async return() { await a; } async *of() { await b; } }",
+            "class S { #x = 1; async *[Symbol.asyncIterator]() { for await (const x of y) yield x; } }",
+            "module.exports = { async catch(e) { await e; }, async 'with'() { await 1; } };",
+            "use({ nested: { get delete() { return async () => { await 1; }; }, async void() { await 1; } } });",
+            "const picked = ok ? { async new() { await 1; } } : { async in() { await 1; } };",
         ] {
             assert!(!source_requires_module_input(src), "expected script: {src}");
         }

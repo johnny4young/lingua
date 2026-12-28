@@ -129,6 +129,11 @@ pub fn extract_color_flag(argv: &[String]) -> Result<(Vec<String>, ColorMode), S
     Ok((retained, color))
 }
 
+/// Windows consoles support colour without setting `TERM`, and Node knows it.
+fn has_colors_without_term(windows: bool, term: &str) -> bool {
+    windows && !term.eq_ignore_ascii_case("dumb")
+}
+
 fn node_has_colors(is_stdout: bool) -> bool {
     let is_tty = if is_stdout {
         std::io::stdout().is_terminal()
@@ -156,9 +161,13 @@ fn node_has_colors(is_stdout: bool) -> bool {
     }) {
         return true;
     }
-    let Some(term) = std::env::var("TERM").ok().filter(|t| !t.is_empty()) else {
+    let term = std::env::var("TERM").unwrap_or_default();
+    if has_colors_without_term(cfg!(windows), &term) {
+        return true;
+    }
+    if term.is_empty() {
         return false;
-    };
+    }
     if term.eq_ignore_ascii_case("dumb") {
         return false;
     }
@@ -367,5 +376,17 @@ pub fn emit_failure_with_json_extra(
     match stderr.write_all(line.as_bytes()) {
         Err(err) if err.kind() == ErrorKind::BrokenPipe => ExitCode::SUCCESS,
         _ => ExitCode::from(exit_code),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_windows_has_colors_without_term() {
+        assert!(has_colors_without_term(true, ""));
+        assert!(!has_colors_without_term(true, "dumb"));
+        assert!(!has_colors_without_term(false, "xterm"));
     }
 }

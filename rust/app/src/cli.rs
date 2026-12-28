@@ -12,6 +12,8 @@ pub(crate) mod http_client;
 pub(crate) mod js_json;
 #[path = "js_runner.rs"]
 pub(crate) mod js_runner;
+#[path = "process_probe.rs"]
+pub(crate) mod process_probe;
 #[path = "project_check.rs"]
 pub(crate) mod project_check;
 #[path = "repro_engine.rs"]

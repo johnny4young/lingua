@@ -8,7 +8,7 @@ use sha1::Sha1;
 use sha2::{Digest, Sha256, Sha384, Sha512};
 use unicode_normalization::UnicodeNormalization;
 
-use crate::cli::js_json::{parse_and_format_js_json, stringify_js};
+use crate::cli::js_json::{format_js_val, minify_js_val, parse_js_json, stringify_js};
 
 pub enum OptionError {
     Malformed(String),
@@ -373,6 +373,17 @@ pub fn parse_native_options(
     }
 }
 
+/// Formatting that fails in Node throws, which the CLI reports as `execution-error`.
+pub fn format_outcome(formatted: Result<String, String>) -> UtilityOutcome {
+    match formatted {
+        Ok(text) => UtilityOutcome::Ok(text),
+        Err(detail) => UtilityOutcome::Err {
+            reason: "execution-error",
+            detail,
+        },
+    }
+}
+
 pub fn execute_native_utility(
     id: &str,
     input: &str,
@@ -383,8 +394,8 @@ pub fn execute_native_utility(
             if js_trim(input).is_empty() {
                 return UtilityOutcome::Ok(String::new());
             }
-            match parse_and_format_js_json(input, *spaces) {
-                Ok(formatted) => UtilityOutcome::Ok(formatted),
+            match parse_js_json(input) {
+                Ok(value) => format_outcome(format_js_val(&value, *spaces)),
                 Err(detail) => UtilityOutcome::Err {
                     reason: "invalid-input",
                     detail,
@@ -398,8 +409,8 @@ pub fn execute_native_utility(
                     detail: "empty input".to_string(),
                 };
             }
-            match parse_and_format_js_json(input, 0) {
-                Ok(formatted) => UtilityOutcome::Ok(formatted),
+            match parse_js_json(input) {
+                Ok(value) => UtilityOutcome::Ok(minify_js_val(&value)),
                 Err(detail) => UtilityOutcome::Err {
                     reason: "invalid-input",
                     detail,

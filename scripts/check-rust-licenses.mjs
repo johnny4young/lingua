@@ -10,6 +10,8 @@ import { isDirectInvocation } from './lib/isDirectInvocation.mjs';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
+const SHIPPED_MANIFEST = path.join('rust', 'app', 'Cargo.toml');
+
 const APPROVED_LICENSE_IDS = new Set([
   '0BSD',
   'Apache-2.0',
@@ -77,6 +79,14 @@ export function discoverRustManifests(root = repoRoot) {
     .sort();
 }
 
+/** Direct runtime crates of `manifestPath` that the notices file does not list. */
+export function findCratesWithoutNotice(metadata, manifestPath, notices) {
+  const app = (metadata.packages ?? []).find((pkg) => pkg.manifest_path === manifestPath);
+  return (app?.dependencies ?? [])
+    .filter((dep) => dep.source && dep.kind === null && !notices.includes(`| \`${dep.name}\` |`))
+    .map((dep) => dep.name);
+}
+
 export function auditRustLicenses({
   root = repoRoot,
   readFileSyncImpl = fs.readFileSync,
@@ -115,6 +125,12 @@ export function auditRustLicenses({
     }
 
     const meta = JSON.parse(raw);
+    if (rel === SHIPPED_MANIFEST) {
+      const notices = readFileSyncImpl(path.join(root, 'THIRD_PARTY_NOTICES.md'), 'utf8');
+      for (const name of findCratesWithoutNotice(meta, manifestPath, notices)) {
+        errors.push(`${name}: missing from THIRD_PARTY_NOTICES.md`);
+      }
+    }
     for (const pkg of meta.packages ?? []) {
       if (!pkg.source) continue;
       const key = `${pkg.name}@${pkg.version}`;

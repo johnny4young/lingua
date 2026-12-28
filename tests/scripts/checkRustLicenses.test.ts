@@ -7,6 +7,7 @@ import { describe, expect, it } from 'vitest';
 import {
   auditRustLicenses,
   discoverRustManifests,
+  findCratesWithoutNotice,
   isCargoLicenseAllowed,
 } from '../../scripts/check-rust-licenses.mjs';
 
@@ -40,6 +41,27 @@ describe('check-rust-licenses', () => {
     expect(isCargoLicenseAllowed('CC-BY-NC-4.0')).toBe(false);
     expect(isCargoLicenseAllowed('FILE:LICENSE.txt')).toBe(false);
     expect(isCargoLicenseAllowed('Apache-2.0 WITH Unreviewed-exception')).toBe(false);
+  });
+
+  it('reports direct runtime crates that have no third-party notice', () => {
+    const registry = 'registry+https://github.com/rust-lang/crates.io-index';
+    const metadata = {
+      packages: [
+        {
+          manifest_path: '/repo/rust/app/Cargo.toml',
+          dependencies: [
+            { name: 'listed', source: registry, kind: null },
+            { name: 'missing', source: registry, kind: null },
+            { name: 'test-only', source: registry, kind: 'dev' },
+            { name: 'local-rs', source: null, kind: null },
+          ],
+        },
+      ],
+    };
+    const notices = '| `listed` | MIT |';
+    expect(findCratesWithoutNotice(metadata, '/repo/rust/app/Cargo.toml', notices)).toEqual([
+      'missing',
+    ]);
   });
 
   it('fails closed when no Rust manifests exist under root', () => {

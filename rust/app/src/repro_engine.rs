@@ -12,10 +12,10 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 #[cfg(target_os = "macos")]
 use std::fs::OpenOptions;
-use std::io::{ErrorKind, Read, Write};
+use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode, Stdio};
-use std::sync::{LazyLock, mpsc};
+use std::process::ExitCode;
+use std::sync::LazyLock;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use regex::Regex;
@@ -31,6 +31,7 @@ use crate::cli::cli_io::{
 use crate::cli::js_runner::build_cli_runtime_env;
 #[cfg(target_os = "macos")]
 use crate::cli::js_runner::{JsExecResult, execute_cli_plan};
+use crate::cli::process_probe::capture_probe_stdout;
 use crate::cli::project_check::looks_secret;
 use crate::cli::runtime_targets::find_executable_on_path_in_cwd;
 #[cfg(target_os = "macos")]
@@ -1082,11 +1083,8 @@ fn parse_repro_envelope(raw_json: &str) -> Result<ReproEnvelope, Reject> {
     if raw_json.len() > MAX_REPRO_ENVELOPE_BYTES {
         return Err(reject_plain("artifact-too-large"));
     }
-    if let Err(detail) = crate::cli::js_json::check_json_syntax_v8(raw_json) {
-        return Err(reject("invalid-json", detail));
-    }
-    let raw: Value =
-        serde_json::from_str(raw_json).map_err(|e| reject("invalid-json", e.to_string()))?;
+    let raw = crate::cli::js_json::parse_js_json_value(raw_json)
+        .map_err(|detail| reject("invalid-json", detail))?;
     let Some(obj) = raw.as_object() else {
         return Err(reject("invalid-shape", "kind"));
     };
@@ -1283,78 +1281,6 @@ impl ReproNodeRuntime {
     }
 }
 
-fn kill_child_process_tree(child: &mut std::process::Child) {
-    #[cfg(unix)]
-    {
-        let pid = child.id() as libc::pid_t;
-        if pid > 0 {
-            // SAFETY: child was spawned with `process_group(0)`, so `-pid` targets its group.
-            unsafe {
-                let _ = libc::kill(-pid, libc::SIGKILL);
-            }
-        }
-    }
-    let _ = child.kill();
-    let _ = child.wait();
-}
-
-fn run_timed_capture(
-    cmd: &str,
-    args: &[&str],
-    env: Option<&HashMap<String, String>>,
-    timeout: Duration,
-) -> Option<(bool, String)> {
-    const MAX_CAPTURE_BYTES: u64 = 1024 * 1024;
-    let mut command = Command::new(cmd);
-    command
-        .args(args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null());
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt;
-        command.process_group(0);
-    }
-    if let Some(env_map) = env {
-        command.env_clear().envs(env_map);
-    } else {
-        command.env_clear();
-    }
-    let mut child = command.spawn().ok()?;
-    let stdout_pipe = child.stdout.take()?;
-    let (tx, rx) = mpsc::channel();
-    let reader_handle = std::thread::spawn(move || {
-        let mut buf = Vec::new();
-        let _ = stdout_pipe.take(MAX_CAPTURE_BYTES).read_to_end(&mut buf);
-        let _ = tx.send(String::from_utf8_lossy(&buf).into_owned());
-    });
-    let deadline = std::time::Instant::now() + timeout;
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) => {
-                let remaining = deadline
-                    .saturating_duration_since(std::time::Instant::now())
-                    .max(Duration::from_millis(500));
-                let text = rx.recv_timeout(remaining).unwrap_or_default();
-                let _ = reader_handle.join();
-                return Some((status.success(), text));
-            }
-            Ok(None) => {
-                if std::time::Instant::now() >= deadline {
-                    kill_child_process_tree(&mut child);
-                    return None;
-                }
-                std::thread::sleep(Duration::from_millis(10));
-            }
-            Err(_) => {
-                kill_child_process_tree(&mut child);
-                return None;
-            }
-        }
-    }
-}
-
 fn resolve_repro_node_runtime() -> Option<ReproNodeRuntime> {
     let raw_path = std::env::var_os("PATH").unwrap_or_default();
     let abs_entries: Vec<PathBuf> = std::env::split_paths(&raw_path)
@@ -1379,10 +1305,11 @@ fn resolve_repro_node_runtime() -> Option<ReproNodeRuntime> {
     let resolved_str = resolved.to_str()?.to_string();
 
     let clean_env = build_cli_runtime_env(&[]).ok()?;
-    let (ok, stdout) = run_timed_capture(
+    let (ok, stdout) = capture_probe_stdout(
         &resolved_str,
         &["-p", "process.versions.node"],
-        Some(&clean_env),
+        None,
+        &clean_env,
         Duration::from_secs(5),
     )?;
     if !ok {
@@ -1427,10 +1354,11 @@ fn probe_containment() -> Option<BackendProbe> {
     if !crate::cli::runtime_targets::is_executable_file(Path::new(SANDBOX_EXEC)) {
         return None;
     }
-    let (ok, _) = run_timed_capture(
+    let (ok, _) = capture_probe_stdout(
         SANDBOX_EXEC,
         &["-p", "(version 1)(allow default)", "/usr/bin/true"],
         None,
+        &HashMap::new(),
         Duration::from_secs(5),
     )?;
     if !ok {

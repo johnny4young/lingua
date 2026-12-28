@@ -214,25 +214,32 @@ fn render_plan(targets: &[CompletionTarget]) -> String {
 }
 
 fn ensure_zsh_activation(rc_path: &Path) -> Result<(), std::io::Error> {
-    let current = match std::fs::read_to_string(rc_path) {
-        Ok(text) => Some(text),
-        Err(err) if err.kind() == ErrorKind::NotFound => None,
+    // Shell files can hold any encoding, so edit bytes and leave the rest untouched.
+    let current = match std::fs::read(rc_path) {
+        Ok(bytes) => bytes,
+        Err(err) if err.kind() == ErrorKind::NotFound => Vec::new(),
         Err(err) => return Err(err),
     };
-    if let Some(ref text) = current
-        && let Some(start) = text.find(ZSH_BLOCK_START)
-        && let Some(rel_end) = text[start..].find(ZSH_BLOCK_END)
+    let find = |from: usize, marker: &str| {
+        current[from..]
+            .windows(marker.len())
+            .position(|window| window == marker.as_bytes())
+            .map(|index| from + index)
+    };
+    if let Some(start) = find(0, ZSH_BLOCK_START)
+        && let Some(end) = find(start, ZSH_BLOCK_END)
     {
-        let end = start + rel_end + ZSH_BLOCK_END.len();
-        let updated = format!("{}{}{}", &text[..start], ZSH_BLOCK, &text[end..]);
-        if updated != *text {
+        let rest = &current[end + ZSH_BLOCK_END.len()..];
+        let updated = [&current[..start], ZSH_BLOCK.as_bytes(), rest].concat();
+        if updated != current {
             std::fs::write(rc_path, updated)?;
         }
         return Ok(());
     }
-    let prefix = match current {
-        Some(ref text) if !text.is_empty() && !text.ends_with('\n') => "\n",
-        _ => "",
+    let prefix = if current.last().is_some_and(|&byte| byte != b'\n') {
+        "\n"
+    } else {
+        ""
     };
     let mut file = std::fs::OpenOptions::new()
         .create(true)

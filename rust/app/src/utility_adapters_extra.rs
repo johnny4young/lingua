@@ -10,7 +10,9 @@ use serde_json::Value;
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::cli::js_json::{JsVal, format_js_val, parse_js_json};
-use crate::cli::utility_engine::{UtilityOutcome, base64_decode_forgiving, js_trim};
+use crate::cli::utility_engine::{
+    UtilityOutcome, base64_decode_forgiving, format_outcome, js_trim,
+};
 
 const DIFF_MAX_INPUT_CHARS: usize = 8 * 1024;
 const DIFF_MAX_DP_CELLS: usize = 1_000_000;
@@ -214,7 +216,7 @@ pub fn run_diff_text(input: &str, baseline: &str, json_mode: bool) -> UtilityOut
                 ])
             })
             .collect();
-        UtilityOutcome::Ok(format_js_val(&JsVal::Arr(arr), 2))
+        format_outcome(format_js_val(&JsVal::Arr(arr), 2))
     } else {
         let mut out_units: Vec<u16> = Vec::new();
         for (idx, (kind, text)) in entries.into_iter().enumerate() {
@@ -298,7 +300,7 @@ pub fn run_jwt_decode(input: &str) -> UtilityOutcome {
         ("header".encode_utf16().collect(), header),
         ("payload".encode_utf16().collect(), payload),
     ]);
-    UtilityOutcome::Ok(format_js_val(&root, 2))
+    format_outcome(format_js_val(&root, 2))
 }
 
 // ---------------------------------------------------------------------------
@@ -327,7 +329,6 @@ fn civil_from_days(z: i64) -> (i64, u32, u32) {
     (y + i64::from(m <= 2), m, d)
 }
 
-#[cfg(unix)]
 fn is_leap_year(y: i64) -> bool {
     (y % 4 == 0 && y % 100 != 0) || y % 400 == 0
 }
@@ -352,7 +353,6 @@ fn format_js_iso_string(ms: i64) -> String {
 
 /// Map any Gregorian year to an equivalent year in 2000..=2027 (matching leap-year
 /// status and Jan-1 weekday, per ECMAScript `EquivalentYearForDST`).
-#[cfg(unix)]
 fn equivalent_dst_year(year: i64) -> i64 {
     let leap = is_leap_year(year);
     let jan1_dow = (days_from_civil(year, 1, 1) + 4).rem_euclid(7);
@@ -418,7 +418,7 @@ fn local_civil_to_utc_ms(
     Some(((naive_utc_secs + tz_shift_secs) * 1000 + i64::from(ms)) as f64)
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
 fn local_civil_to_utc_ms(
     year: i64,
     month: u32,
@@ -428,13 +428,59 @@ fn local_civil_to_utc_ms(
     sec: u32,
     ms: u32,
 ) -> Option<f64> {
-    let days = days_from_civil(year, i64::from(month), i64::from(day));
-    let total = days * 86_400_000
-        + i64::from(hour) * 3_600_000
-        + i64::from(min) * 60_000
-        + i64::from(sec) * 1_000
-        + i64::from(ms);
-    Some(total as f64)
+    let naive_secs = |y: i64| {
+        days_from_civil(y, i64::from(month), i64::from(day)) * 86_400
+            + i64::from(hour) * 3_600
+            + i64::from(min) * 60
+            + i64::from(sec)
+    };
+    let query_year = if (1902..=2037).contains(&year) {
+        year
+    } else {
+        equivalent_dst_year(year)
+    };
+    let shift = windows_utc_shift_secs(naive_secs(query_year), std::ptr::null())?;
+    Some(((naive_secs(year) + shift) * 1000 + i64::from(ms)) as f64)
+}
+
+/// Seconds to add to a local wall-clock time to get UTC in `zone`; null means the
+/// machine's own zone.
+#[cfg(windows)]
+fn windows_utc_shift_secs(
+    local_secs: i64,
+    zone: *const windows_sys::Win32::System::Time::DYNAMIC_TIME_ZONE_INFORMATION,
+) -> Option<i64> {
+    use windows_sys::Win32::Foundation::SYSTEMTIME;
+    use windows_sys::Win32::System::Time::TzSpecificLocalTimeToSystemTimeEx;
+
+    let days = local_secs.div_euclid(86_400);
+    let secs = local_secs.rem_euclid(86_400);
+    let (year, month, day) = civil_from_days(days);
+    let local = SYSTEMTIME {
+        wYear: u16::try_from(year).ok()?,
+        wMonth: month as u16,
+        wDayOfWeek: 0,
+        wDay: day as u16,
+        wHour: (secs / 3_600) as u16,
+        wMinute: (secs % 3_600 / 60) as u16,
+        wSecond: (secs % 60) as u16,
+        wMilliseconds: 0,
+    };
+    let mut utc = local;
+    // SAFETY: `zone` is null or valid, and both times are live for the whole call.
+    if unsafe { TzSpecificLocalTimeToSystemTimeEx(zone, &local, &mut utc) } == 0 {
+        return None;
+    }
+    let utc_days = days_from_civil(
+        i64::from(utc.wYear),
+        i64::from(utc.wMonth),
+        i64::from(utc.wDay),
+    );
+    let utc_secs = utc_days * 86_400
+        + i64::from(utc.wHour) * 3_600
+        + i64::from(utc.wMinute) * 60
+        + i64::from(utc.wSecond);
+    Some(utc_secs - local_secs)
 }
 
 fn parse_two_ascii_digits(bytes: &[u8]) -> Option<u32> {
@@ -551,7 +597,7 @@ fn parse_hms_frac(rest: &str) -> Option<(u32, u32, u32, u32, &str)> {
 
 fn parse_iso_date(s: &str) -> Option<f64> {
     let mut rest = s;
-    let year: i64 = if rest.starts_with('+') || rest.starts_with('-') {
+    let mut year: i64 = if rest.starts_with('+') || rest.starts_with('-') {
         let b = rest.as_bytes();
         if b.len() < 7 || !b[1..7].iter().all(u8::is_ascii_digit) {
             return None;
@@ -605,6 +651,9 @@ fn parse_iso_date(s: &str) -> Option<f64> {
         }
     }
 
+    if !is_strict_iso || rest.starts_with(' ') {
+        year = legacy_year(year);
+    }
     if rest.is_empty() {
         // Strict ISO date-only strings (`YYYY`, `YYYY-MM`, `YYYY-MM-DD`) parse as UTC;
         // non-padded forms like `2024-1-5` parse as local time in V8.
@@ -722,6 +771,30 @@ fn parse_flexible_time(token: &str, ampm: Option<&str>) -> Option<(u32, u32, u32
     Some((hour, minute, second, millis))
 }
 
+/// V8 reads a two-digit year of a non-ISO date as 1950 through 2049.
+fn legacy_year(year: i64) -> i64 {
+    match year {
+        0..=49 => year + 2000,
+        50..=99 => year + 1900,
+        _ => year,
+    }
+}
+
+/// Orders the numbers of a non-ISO date as V8's `DayComposer` does: a first
+/// number that cannot be a day is the year. Returns `(year, month, day)`.
+fn compose_legacy_date(named_month: Option<u32>, numbers: &[i64]) -> Option<(i64, u32, u32)> {
+    let year_first = numbers.first().is_some_and(|n| !(1..=31).contains(n));
+    let (year, month, day) = match (named_month, numbers) {
+        (Some(month), &[year, day]) if year_first => (year, i64::from(month), day),
+        (Some(month), &[day, year]) => (year, i64::from(month), day),
+        (None, &[year, month, day]) if year_first => (year, month, day),
+        (None, &[month, day, year]) => (year, month, day),
+        _ => return None,
+    };
+    let in_range = year.abs() < 1 << 30 && (1..=12).contains(&month) && (1..=31).contains(&day);
+    in_range.then_some((legacy_year(year), month as u32, day as u32))
+}
+
 fn parse_slash_date(s: &str) -> Option<f64> {
     let mut parts = s.split_ascii_whitespace();
     let date_tok = parts.next()?;
@@ -729,19 +802,14 @@ fn parse_slash_date(s: &str) -> Option<f64> {
     if bits.len() != 3 {
         return None;
     }
-    let a: i64 = bits[0].parse().ok()?;
-    let b: i64 = bits[1].parse().ok()?;
-    let c: i64 = bits[2].parse().ok()?;
-    let (year, month, day) = if bits[0].len() == 4 {
-        (a, u32::try_from(b).ok()?, u32::try_from(c).ok()?)
-    } else if bits[2].len() == 4 {
-        (c, u32::try_from(a).ok()?, u32::try_from(b).ok()?)
-    } else {
-        return None;
-    };
-    if !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+    if !bits
+        .iter()
+        .all(|bit| bit.bytes().all(|b| b.is_ascii_digit()))
+    {
         return None;
     }
+    let numbers: Vec<i64> = bits.iter().map_while(|bit| bit.parse().ok()).collect();
+    let (year, month, day) = compose_legacy_date(None, &numbers)?;
     let rest: Vec<&str> = parts.collect();
     let (mut hour, mut minute, mut second, mut millis) = (0, 0, 0, 0);
     let mut tz_idx = 0usize;
@@ -799,20 +867,13 @@ fn parse_rfc2822_or_named_date(s: &str) -> Option<f64> {
     }
 
     // Two orders: "DD Mon YYYY ..." or "Mon DD YYYY ..."
-    let (day, month, year, rest_idx) = if let Some(m) = month_name_to_num(parts[1]) {
-        let d: u32 = parts[0].parse().ok()?;
-        let y: i64 = parts[2].parse().ok()?;
-        (d, m, y, 3usize)
-    } else {
-        let m = month_name_to_num(parts[0])?;
-        let d: u32 = parts[1].parse().ok()?;
-        let y: i64 = parts[2].parse().ok()?;
-        (d, m, y, 3usize)
+    let (named_month, first) = match month_name_to_num(parts[1]) {
+        Some(month) => (month, parts[0]),
+        None => (month_name_to_num(parts[0])?, parts[1]),
     };
-
-    if !(1..=31).contains(&day) {
-        return None;
-    }
+    let numbers = [first.parse().ok()?, parts[2].parse().ok()?];
+    let (year, month, day) = compose_legacy_date(Some(named_month), &numbers)?;
+    let rest_idx = 3usize;
 
     let (mut hour, mut minute, mut second, mut millis) = (0u32, 0u32, 0u32, 0u32);
     let mut tz_idx = rest_idx;
@@ -1818,6 +1879,19 @@ pub fn compare_en_locale(a: &str, b: &str) -> Ordering {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn local_time_uses_the_time_zone_offset() {
+        use windows_sys::Win32::System::Time::DYNAMIC_TIME_ZONE_INFORMATION;
+        let utc_minus_five = DYNAMIC_TIME_ZONE_INFORMATION {
+            Bias: 300,
+            DynamicDaylightTimeDisabled: true,
+            ..Default::default()
+        };
+        let local = days_from_civil(2024, 1, 15) * 86_400 + 10 * 3_600;
+        assert_eq!(windows_utc_shift_secs(local, &utc_minus_five), Some(18_000));
+    }
 
     #[test]
     fn numeric_collation_matches_node_en() {
