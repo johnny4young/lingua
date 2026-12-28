@@ -9,15 +9,26 @@ import {
   toNodeHandler,
 } from '@modelcontextprotocol/node';
 import {
+  DEFAULT_LOCAL_MCP_CAPABILITIES,
+  LOCAL_MCP_OPT_IN_TOOL_NAMES,
   LOCAL_MCP_TOOL_NAMES,
+  type LocalMcpApprovalCancelledEvent,
+  type LocalMcpApprovalRequest,
+  type LocalMcpCapabilities,
+  type LocalMcpCapsuleVerifyRequest,
+  type LocalMcpCapsuleVerifyResponse,
   type LocalMcpRunningState,
   type LocalMcpStartResult,
   type LocalMcpState,
   type LocalMcpStopReason,
+  type LocalMcpToolName,
 } from '../shared/localMcp';
 import type { RootId } from '../shared/fs/brandedIds';
 import { lookupRoot, resolveCapabilityPath } from './ipc/projectCapabilities';
+import { createLocalMcpApprovalBroker, type LocalMcpApprovalBroker } from './localMcpApproval';
 import { registerLocalMcpTools } from './localMcpTools';
+import type { SqlDbService } from './sqlDbService';
+import type { SqlLocalService } from './sqlLocal/service';
 
 const LOOPBACK_HOST = '127.0.0.1';
 const MCP_PATH = '/mcp';
@@ -30,8 +41,19 @@ interface StartLocalMcpOptions {
   readonly ownerId: number;
   readonly appVersion: string;
   readonly acknowledged: boolean;
+  readonly capabilities?: Partial<LocalMcpCapabilities>;
+  readonly approvalTimeoutMs?: number;
+  readonly overallDeadlineMs?: number;
   readonly isOwnerAlive: () => boolean;
   readonly onStateChanged: (state: LocalMcpState) => void;
+  readonly onApprovalRequest?: (request: LocalMcpApprovalRequest) => void;
+  readonly onApprovalCancelled?: (event: LocalMcpApprovalCancelledEvent) => void;
+  readonly onCapsuleVerifyRequest?: (request: LocalMcpCapsuleVerifyRequest) => void;
+  readonly onCapsuleVerifyCancel?: (event: { readonly runId: string }) => void;
+  readonly onRequestAttention?: () => void;
+  readonly getSqlDbService?: () => SqlDbService | null;
+  readonly getSqlLocalService?: () => SqlLocalService | null;
+  readonly getUserDataDir?: () => string | null;
 }
 
 interface ActiveLocalMcpServer {
@@ -41,6 +63,9 @@ interface ActiveLocalMcpServer {
   readonly endpoint: string;
   readonly accessToken: string;
   readonly startedAt: string;
+  readonly capabilities: LocalMcpCapabilities;
+  readonly tools: readonly LocalMcpToolName[];
+  readonly broker: LocalMcpApprovalBroker;
   readonly httpServer: HttpServer;
   readonly sockets: Set<Socket>;
   readonly closeHandler: () => Promise<void>;
@@ -52,6 +77,37 @@ interface ActiveLocalMcpServer {
 
 let activeServer: ActiveLocalMcpServer | null = null;
 let lifecycleQueue: Promise<unknown> = Promise.resolve();
+
+function normalizeCapabilities(input?: Partial<LocalMcpCapabilities>): LocalMcpCapabilities {
+  return {
+    verifyCapsule: input?.verifyCapsule === true,
+    runSqlReadonly: input?.runSqlReadonly === true,
+  };
+}
+
+function toolsForCapabilities(capabilities: LocalMcpCapabilities): readonly LocalMcpToolName[] {
+  if (!capabilities.verifyCapsule && !capabilities.runSqlReadonly) {
+    return LOCAL_MCP_TOOL_NAMES;
+  }
+  const tools: LocalMcpToolName[] = [...LOCAL_MCP_TOOL_NAMES];
+  if (capabilities.verifyCapsule) tools.push(LOCAL_MCP_OPT_IN_TOOL_NAMES[0]);
+  if (capabilities.runSqlReadonly) tools.push(LOCAL_MCP_OPT_IN_TOOL_NAMES[1]);
+  return tools;
+}
+
+function instructionsForCapabilities(capabilities: LocalMcpCapabilities): string {
+  if (!capabilities.verifyCapsule && !capabilities.runSqlReadonly) {
+    return 'Read-only access to the single project explicitly approved in Lingua. Never assume write, execution, network, binary, or secret-file access.';
+  }
+  const enabled: string[] = [];
+  if (capabilities.verifyCapsule) {
+    enabled.push('sandboxed WASM/Worker capsule verification (lingua_verify_capsule)');
+  }
+  if (capabilities.runSqlReadonly) {
+    enabled.push('bounded read-only SQL queries (lingua_run_sql_readonly)');
+  }
+  return `Read-only access to the single project explicitly approved in Lingua, plus opt-in per-call confirmed tools: ${enabled.join(' and ')}. Each privileged tool call requires explicit in-app approval and may be denied or time out; runs exceeding 60s require a higher MCP client timeout. Never assume write, host-process execution, network, binary, or secret-file access.`;
+}
 
 function enqueueLifecycle<T>(operation: () => Promise<T>): Promise<T> {
   const next = lifecycleQueue.then(operation, operation);
@@ -71,7 +127,8 @@ function runningState(server: ActiveLocalMcpServer): LocalMcpRunningState {
     startedAt: server.startedAt,
     requestCount: server.requestCount,
     toolCallCount: server.toolCallCount,
-    tools: LOCAL_MCP_TOOL_NAMES,
+    capabilities: server.capabilities,
+    tools: server.tools,
   };
 }
 
@@ -144,7 +201,7 @@ async function readBoundedJsonBody(request: IncomingMessage): Promise<unknown> {
 
 async function closeHttpServer(server: ActiveLocalMcpServer): Promise<void> {
   await server.closeHandler().catch(() => undefined);
-  await new Promise<void>(resolve => {
+  await new Promise<void>((resolve) => {
     let settled = false;
     const finish = () => {
       if (settled) return;
@@ -164,6 +221,8 @@ async function stopActiveServer(reason: LocalMcpStopReason): Promise<LocalMcpSta
   const server = activeServer;
   if (!server) return { status: 'stopped', reason };
   activeServer = null;
+  // Cancel pending approvals, SQL queries, and renderer workers before closing HTTP.
+  server.broker.cancelAll();
   await closeHttpServer(server);
   const state: LocalMcpState = { status: 'stopped', reason };
   try {
@@ -204,6 +263,28 @@ async function startActiveServer(options: StartLocalMcpOptions): Promise<LocalMc
   if (activeServer) await stopActiveServer('replaced');
   if (!options.isOwnerAlive()) return { ok: false, reason: 'owner-destroyed' };
 
+  const capabilities = normalizeCapabilities(options.capabilities);
+  const tools = toolsForCapabilities(capabilities);
+  const instructions = instructionsForCapabilities(capabilities);
+  const broker = createLocalMcpApprovalBroker({
+    ownerId: options.ownerId,
+    ...(options.approvalTimeoutMs !== undefined
+      ? { approvalTimeoutMs: options.approvalTimeoutMs }
+      : {}),
+    ...(options.overallDeadlineMs !== undefined
+      ? { overallDeadlineMs: options.overallDeadlineMs }
+      : {}),
+    ...(options.onApprovalRequest ? { onApprovalRequest: options.onApprovalRequest } : {}),
+    ...(options.onApprovalCancelled ? { onApprovalCancelled: options.onApprovalCancelled } : {}),
+    ...(options.onCapsuleVerifyRequest
+      ? { onCapsuleVerifyRequest: options.onCapsuleVerifyRequest }
+      : {}),
+    ...(options.onCapsuleVerifyCancel
+      ? { onCapsuleVerifyCancel: options.onCapsuleVerifyCancel }
+      : {}),
+    ...(options.onRequestAttention ? { onRequestAttention: options.onRequestAttention } : {}),
+  });
+
   const projectName = path.basename(root.rootPath) || 'project';
   const accessToken = randomBytes(32).toString('base64url');
   const validateHost = localhostHostValidation();
@@ -213,15 +294,19 @@ async function startActiveServer(options: StartLocalMcpOptions): Promise<LocalMc
   const mcpHandler = createMcpHandler(() => {
     const server = new McpServer(
       { name: 'lingua-local', version: options.appVersion },
-      {
-        instructions:
-          'Read-only access to the single project explicitly approved in Lingua. Never assume write, execution, network, binary, or secret-file access.',
-      }
+      { instructions }
     );
     registerLocalMcpTools(server, {
       rootId: options.rootId,
+      ownerId: options.ownerId,
       projectName,
       appVersion: options.appVersion,
+      capabilities,
+      broker,
+      isServerActive: () => candidate !== null && activeServer === candidate,
+      ...(options.getSqlDbService ? { getSqlDbService: options.getSqlDbService } : {}),
+      ...(options.getSqlLocalService ? { getSqlLocalService: options.getSqlLocalService } : {}),
+      ...(options.getUserDataDir ? { getUserDataDir: options.getUserDataDir } : {}),
       onToolCall: () => {
         if (!candidate || activeServer !== candidate) return;
         candidate.toolCallCount += 1;
@@ -290,7 +375,7 @@ async function startActiveServer(options: StartLocalMcpOptions): Promise<LocalMc
   httpServer.keepAliveTimeout = 2_000;
 
   const sockets = new Set<Socket>();
-  httpServer.on('connection', socket => {
+  httpServer.on('connection', (socket) => {
     sockets.add(socket);
     socket.on('close', () => sockets.delete(socket));
   });
@@ -304,6 +389,9 @@ async function startActiveServer(options: StartLocalMcpOptions): Promise<LocalMc
       endpoint: `http://${LOOPBACK_HOST}:${port}${MCP_PATH}`,
       accessToken,
       startedAt: new Date().toISOString(),
+      capabilities,
+      tools,
+      broker,
       httpServer,
       sockets,
       closeHandler: () => mcpHandler.close(),
@@ -313,12 +401,14 @@ async function startActiveServer(options: StartLocalMcpOptions): Promise<LocalMc
       activeRequests: 0,
     };
   } catch {
+    broker.cancelAll();
     await mcpHandler.close().catch(() => undefined);
     for (const socket of sockets) socket.destroy();
     return { ok: false, reason: 'listen-failed' };
   }
 
   if (!options.isOwnerAlive()) {
+    broker.cancelAll();
     await closeHttpServer(candidate);
     return { ok: false, reason: 'owner-destroyed' };
   }
@@ -336,6 +426,23 @@ export function startLocalMcpServer(options: StartLocalMcpOptions): Promise<Loca
 export function getLocalMcpState(ownerId: number): LocalMcpState {
   if (!activeServer || activeServer.ownerId !== ownerId) return { status: 'stopped' };
   return runningState(activeServer);
+}
+
+export function respondLocalMcpApproval(
+  ownerId: number,
+  requestId: string,
+  approved: boolean
+): { readonly ok: boolean } {
+  if (!activeServer || activeServer.ownerId !== ownerId) return { ok: false };
+  return activeServer.broker.respondApproval(ownerId, requestId, approved);
+}
+
+export function respondLocalMcpCapsuleVerify(
+  ownerId: number,
+  response: LocalMcpCapsuleVerifyResponse
+): { readonly ok: boolean } {
+  if (!activeServer || activeServer.ownerId !== ownerId) return { ok: false };
+  return activeServer.broker.respondCapsuleVerify(ownerId, response);
 }
 
 export function stopLocalMcpServer(ownerId: number): Promise<LocalMcpState> {
@@ -369,3 +476,5 @@ export async function _resetLocalMcpForTests(): Promise<void> {
     if (activeServer) await stopActiveServer('user');
   });
 }
+
+export { DEFAULT_LOCAL_MCP_CAPABILITIES };

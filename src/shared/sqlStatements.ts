@@ -21,8 +21,55 @@ export interface SqlStatement {
 }
 
 const DOLLAR_TAG = /\$([A-Za-z_\u0080-\uFFFF][A-Za-z0-9_\u0080-\uFFFF]*)?\$/y;
-// DuckDB continues an identifier through `$` and any non-ASCII character.
-const IDENTIFIER_CHAR = /[A-Za-z0-9_$\u0080-\uFFFF]/;
+// Exact Unicode spaces DuckDB normalizes between tokens (verified against @duckdb/node-api).
+// U+1680, U+2028, and U+2029 are NOT included because DuckDB lexes them as identifier chars.
+const DUCKDB_UNICODE_WHITESPACE = /[\u00A0\u2000-\u200B\u202F\u205F\u2060\u3000\uFEFF]/;
+const DUCKDB_WHITESPACE = /[\t\n\v\f\r \u00A0\u2000-\u200B\u202F\u205F\u2060\u3000\uFEFF]/;
+const IDENTIFIER_START_RAW = /[A-Za-z_\u0080-\uFFFF]/;
+const IDENTIFIER_CHAR_RAW = /[A-Za-z0-9_$\u0080-\uFFFF]/;
+
+/** True when `ch` is token-separating whitespace in DuckDB. */
+export function isDuckDbWhitespace(ch: string | undefined): boolean {
+  return ch !== undefined && DUCKDB_WHITESPACE.test(ch);
+}
+
+/** True when `ch` can start an unquoted DuckDB identifier. */
+export function isDuckDbIdentifierStart(ch: string | undefined): boolean {
+  return ch !== undefined && IDENTIFIER_START_RAW.test(ch) && !DUCKDB_WHITESPACE.test(ch);
+}
+
+/** True when `ch` can continue an unquoted DuckDB identifier. */
+export function isDuckDbIdentifierChar(ch: string | undefined): boolean {
+  return ch !== undefined && IDENTIFIER_CHAR_RAW.test(ch) && !DUCKDB_WHITESPACE.test(ch);
+}
+
+function isSqlIdentifierChar(ch: string | undefined, engine?: SqlEngineKind): boolean {
+  if (ch === undefined) return false;
+  if (engine === undefined || engine === 'duckdb') return isDuckDbIdentifierChar(ch);
+  return IDENTIFIER_CHAR_RAW.test(ch);
+}
+
+// DuckDB's Unicode-space stripper scans `$<tag>$` even inside an identifier (`a$\u00A0$$`),
+// leaving that space unstripped so DuckDB keeps the whole run as one identifier.
+function isInsideDuckDbDollarIdent(sql: string, index: number): boolean {
+  let k = index - 1;
+  if (!DUCKDB_UNICODE_WHITESPACE.test(sql[k] ?? '')) return false;
+  while (k > 0 && IDENTIFIER_CHAR_RAW.test(sql[k]!)) {
+    if (sql[k] === '$' && isDuckDbIdentifierChar(sql[k - 1]) && IDENTIFIER_START_RAW.test(sql[k + 1] ?? '')) {
+      return true;
+    }
+    k -= 1;
+  }
+  return false;
+}
+
+/** Matches a dollar-quote opener (`$$` or `$tag$`) at `index`, ignoring `$` inside an identifier. */
+export function matchDollarQuoteTag(sql: string, index: number, engine?: SqlEngineKind): string | null {
+  if (sql[index] !== '$' || isSqlIdentifierChar(sql[index - 1], engine)) return null;
+  if ((engine === undefined || engine === 'duckdb') && isInsideDuckDbDollarIdent(sql, index)) return null;
+  DOLLAR_TAG.lastIndex = index;
+  return DOLLAR_TAG.exec(sql)?.[0] ?? null;
+}
 
 interface Dialect {
   /** Quotes whose body takes backslash escapes. */
@@ -101,7 +148,7 @@ function dialectToken(sql: string, i: number, dialect: Dialect): DialectToken | 
     }
     return { end: sql.length, closed: false, kind: dialect.strings.includes(ch) ? 'string' : 'name' };
   }
-  if (dialect.clickhouse && ch === '$' && !IDENTIFIER_CHAR.test(sql[i - 1] ?? '')) {
+  if (dialect.clickhouse && ch === '$' && !IDENTIFIER_CHAR_RAW.test(sql[i - 1] ?? '')) {
     const heredoc = scanClickHouseHeredoc(sql, i);
     if (heredoc) return heredoc;
   }
@@ -117,7 +164,8 @@ const asServerReads = (sql: string, engine: SqlEngineKind | undefined): string =
   sql.replace(LONE_CR, engine && LF_ONLY_COMMENTS.has(engine) ? ' ' : '\n');
 
 /** The comment, string or quoted name that starts at `index` under standard SQL / Postgres / DuckDB rules. */
-function genericSqlToken(sql: string, index: number): DialectToken | null {
+function genericSqlToken(sql: string, index: number, engine?: SqlEngineKind): DialectToken | null {
+  const allowBackticks = engine === 'duckdb';
   const ch = sql[index];
   const next = sql[index + 1];
   if (ch === '-' && next === '-') {
@@ -142,7 +190,7 @@ function genericSqlToken(sql: string, index: number): DialectToken | null {
     }
     return { end: Math.min(i, sql.length), closed: depth === 0, kind: 'comment' };
   }
-  if (ch === "'" || ((ch === 'E' || ch === 'e') && next === "'" && !IDENTIFIER_CHAR.test(sql[index - 1] ?? ''))) {
+  if (ch === "'" || ((ch === 'E' || ch === 'e') && next === "'" && !isSqlIdentifierChar(sql[index - 1], engine))) {
     const backslash = ch !== "'";
     let i = index + (backslash ? 2 : 1);
     while (i < sql.length) {
@@ -161,11 +209,12 @@ function genericSqlToken(sql: string, index: number): DialectToken | null {
     }
     return { end: sql.length, closed: false, kind: 'string' };
   }
-  if (ch === '"') {
+  if (ch === '"' || (allowBackticks && ch === '`')) {
+    const quote = ch;
     let i = index + 1;
     while (i < sql.length) {
-      if (sql[i] === '"') {
-        if (sql[i + 1] === '"') {
+      if (sql[i] === quote) {
+        if (sql[i + 1] === quote) {
           i += 2;
           continue;
         }
@@ -175,9 +224,8 @@ function genericSqlToken(sql: string, index: number): DialectToken | null {
     }
     return { end: sql.length, closed: false, kind: 'name' };
   }
-  if (ch === '$' && !IDENTIFIER_CHAR.test(sql[index - 1] ?? '')) {
-    DOLLAR_TAG.lastIndex = index;
-    const tag = DOLLAR_TAG.exec(sql)?.[0];
+  if (ch === '$') {
+    const tag = matchDollarQuoteTag(sql, index, engine);
     if (tag) {
       const close = sql.indexOf(tag, index + tag.length);
       return close === -1
@@ -192,7 +240,7 @@ function genericSqlToken(sql: string, index: number): DialectToken | null {
 export function skipSqlToken(sql: string, index: number, engine?: SqlEngineKind): number {
   // MySQL and ClickHouse read quotes and comments by their own rules (backslash escapes, `#`, no `$tag$` on MySQL).
   const dialect = dialectsFor(engine)?.[0];
-  return (dialect ? dialectToken(sql, index, dialect) : genericSqlToken(sql, index))?.end ?? -1;
+  return (dialect ? dialectToken(sql, index, dialect) : genericSqlToken(sql, index, engine))?.end ?? -1;
 }
 
 function isCommentAt(sql: string, i: number, engine?: SqlEngineKind): boolean {
@@ -203,10 +251,11 @@ function isCommentAt(sql: string, i: number, engine?: SqlEngineKind): boolean {
 
 /** True when the slice holds something other than whitespace and comments. */
 function hasCode(sql: string, from: number, to: number, engine?: SqlEngineKind): boolean {
+  const isSpace = engine === undefined || engine === 'duckdb' ? isDuckDbWhitespace : (c: string) => /\s/.test(c);
   let i = from;
   while (i < to) {
     const ch = sql[i]!;
-    if (/\s/.test(ch)) {
+    if (isSpace(ch)) {
       i += 1;
       continue;
     }
@@ -297,17 +346,18 @@ export function trimSqlComments(sql: string): string {
 }
 
 /** Blanks out strings, quoted identifiers and comments so keyword checks see only code. */
-export function sqlCodeOnly(sql: string): string {
+export function sqlCodeOnly(sql: string, engine?: SqlEngineKind): string {
+  const normalizeDuckDbSpace = engine === undefined || engine === 'duckdb';
   let out = '';
   let i = 0;
   while (i < sql.length) {
-    const skipped = skipSqlToken(sql, i);
+    const skipped = skipSqlToken(sql, i, engine);
     if (skipped !== -1) {
       out += ' ';
       i = skipped;
       continue;
     }
-    out += sql[i];
+    out += normalizeDuckDbSpace && isDuckDbWhitespace(sql[i]) ? ' ' : sql[i];
     i += 1;
   }
   return out.trim();
@@ -332,10 +382,10 @@ const REMOTE_READ_LEAD = /^(select|with|values|table|show|describe|desc|explain)
  * anywhere in the code (a CTE that deletes, FOR UPDATE), SELECT … INTO, EXECUTE
  * of a prepared statement, or EXPLAIN ANALYZE (or ANALYSE), which runs it.
  */
-export function isWriteSqlStatement(statement: string): boolean {
+export function isWriteSqlStatement(statement: string, engine?: SqlEngineKind): boolean {
   // MySQL runs the inside of /*! … */ as code, and sqlCodeOnly reads it as a comment.
   if (statement.includes('/*!')) return true;
-  const code = sqlCodeOnly(statement);
+  const code = sqlCodeOnly(statement, engine);
   if (!REMOTE_READ_LEAD.test(code)) return true;
   return (
     WRITE_WORD.test(code) ||
@@ -583,7 +633,7 @@ function writesAsRead(engine: SqlEngineKind | undefined, statement: string): boo
   if (engine === 'sqlite' || engine === 'libsql') return isSqliteWrite(statement);
   const dialects = dialectsFor(engine);
   if (dialects) return isDialectWrite(statement, dialects, engine === 'mysql');
-  return isWriteSqlStatement(statement);
+  return isWriteSqlStatement(statement, engine);
 }
 
 const ESTIMABLE_LEAD = /^(select|with|values|table|insert|update|delete|merge|replace)\b/i;
@@ -705,7 +755,8 @@ function dialectsOn(engine: SqlEngineKind | undefined): readonly Dialect[] | nul
 
 function readingsOn(engine: SqlEngineKind | undefined): Reading[] {
   const readings = (dialectsOn(engine) ?? []).map((dialect): Reading => (sql, i) => dialectToken(sql, i, dialect));
-  return readings.length === 0 || engine === 'libsql' || engine === 'd1' ? [...readings, genericSqlToken] : readings;
+  const generic: Reading = (sql, i) => genericSqlToken(sql, i, engine);
+  return readings.length === 0 || engine === 'libsql' || engine === 'd1' ? [...readings, generic] : readings;
 }
 
 const lineCommentReadings = (sql: string) => [...new Set([sql, sql.replace(LONE_CR, ' ')])];

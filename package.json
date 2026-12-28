@@ -30,6 +30,7 @@
     "smoke:desktop:fs-ipc": "node ./scripts/smoke-fs-ipc-validation.mjs",
     "smoke:desktop:offline": "node ./scripts/run-desktop-smoke.mjs --offline",
     "smoke:desktop:packaged": "node ./scripts/run-desktop-smoke.mjs --offline --against-packaged out-builder",
+    "smoke:desktop:local-mcp:packaged": "node ./scripts/smoke-local-mcp-packaged.mjs --against-packaged out-builder",
     "build:runtime-assets": "node --experimental-strip-types ./scripts/build-runtime-asset-manifest.mjs --write",
     "check:runtime-assets": "node --experimental-strip-types ./scripts/build-runtime-asset-manifest.mjs",
     "sbom:release": "node ./scripts/write-release-compliance-artifacts.mjs",

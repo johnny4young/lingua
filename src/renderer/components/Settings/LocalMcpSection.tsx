@@ -31,9 +31,11 @@ function connectionConfig(state: LocalMcpRunningState): string {
 export function LocalMcpSection() {
   const { t } = useTranslation();
   const bridge = window.lingua.localMcp;
-  const currentProject = useProjectStore(state => state.currentProject);
+  const currentProject = useProjectStore((state) => state.currentProject);
   const [serverState, setServerState] = useState<LocalMcpState>({ status: 'stopped' });
   const [acknowledged, setAcknowledged] = useState(false);
+  const [verifyCapsule, setVerifyCapsule] = useState(false);
+  const [runSqlReadonly, setRunSqlReadonly] = useState(false);
   const [busy, setBusy] = useState(false);
   const [revealed, setRevealed] = useState(false);
   const [copied, setCopied] = useState<'endpoint' | 'token' | 'config' | null>(null);
@@ -42,10 +44,15 @@ export function LocalMcpSection() {
   useEffect(() => {
     if (!bridge) return;
     let active = true;
-    const unsubscribe = bridge.onStateChanged(next => {
-      if (active) setServerState(next);
+    const unsubscribe = bridge.onStateChanged((next) => {
+      if (!active) return;
+      setServerState(next);
+      if (next.status === 'stopped') {
+        setVerifyCapsule(false);
+        setRunSqlReadonly(false);
+      }
     });
-    void bridge.getState().then(next => {
+    void bridge.getState().then((next) => {
       if (active) setServerState(next);
     });
     return () => {
@@ -63,9 +70,17 @@ export function LocalMcpSection() {
     try {
       await navigator.clipboard.writeText(value);
       setCopied(kind);
-      window.setTimeout(() => setCopied(current => (current === kind ? null : current)), 1600);
+      window.setTimeout(() => setCopied((current) => (current === kind ? null : current)), 1600);
     } catch {
       setErrorKey('settings.localMcp.error.copy');
+    }
+  };
+
+  const handleAcknowledgeChange = (checked: boolean) => {
+    setAcknowledged(checked);
+    if (!checked) {
+      setVerifyCapsule(false);
+      setRunSqlReadonly(false);
     }
   };
 
@@ -74,9 +89,11 @@ export function LocalMcpSection() {
     setBusy(true);
     setErrorKey(null);
     try {
-      const result = await bridge.start(currentProject.rootId, {
-        readOnlySourceAccess: true,
-      });
+      const result = await bridge.start(
+        currentProject.rootId,
+        { readOnlySourceAccess: true },
+        { verifyCapsule, runSqlReadonly }
+      );
       if (result.ok) {
         setServerState(result.state);
         return;
@@ -96,6 +113,8 @@ export function LocalMcpSection() {
     try {
       setServerState(await bridge.stop());
       setAcknowledged(false);
+      setVerifyCapsule(false);
+      setRunSqlReadonly(false);
       setRevealed(false);
     } catch {
       setErrorKey('settings.localMcp.error.unavailable');
@@ -106,6 +125,11 @@ export function LocalMcpSection() {
 
   const desktopUnavailable = !bridge;
   const projectUnavailable = !currentProject;
+  const optInDisabled = desktopUnavailable || projectUnavailable || !acknowledged || busy;
+
+  const runningOptInEnabled =
+    serverState.status === 'running' &&
+    (serverState.capabilities.verifyCapsule || serverState.capabilities.runSqlReadonly);
 
   return (
     <div className="space-y-7" data-testid="local-mcp-section">
@@ -118,9 +142,14 @@ export function LocalMcpSection() {
             label={t('settings.localMcp.status.label')}
             description={
               serverState.status === 'running'
-                ? t('settings.localMcp.status.runningHint', {
-                    project: serverState.projectName,
-                  })
+                ? t(
+                    runningOptInEnabled
+                      ? 'settings.localMcp.status.runningConfirmedHint'
+                      : 'settings.localMcp.status.runningHint',
+                    {
+                      project: serverState.projectName,
+                    }
+                  )
                 : t('settings.localMcp.status.stoppedHint')
             }
             control={
@@ -170,7 +199,7 @@ export function LocalMcpSection() {
                 <button
                   type="button"
                   className="button-ghost px-2"
-                  onClick={() => setRevealed(value => !value)}
+                  onClick={() => setRevealed((value) => !value)}
                   aria-label={
                     revealed
                       ? t('settings.localMcp.connection.hideToken')
@@ -181,6 +210,28 @@ export function LocalMcpSection() {
                 </button>
               }
             />
+
+            <div
+              className="flex flex-wrap items-center gap-2 rounded-md border border-border-subtle bg-bg-base px-3 py-2"
+              data-testid="local-mcp-active-capabilities"
+            >
+              <span className="text-eyebrow font-semibold uppercase text-fg-subtle">
+                {t('settings.localMcp.capabilities.activeLabel')}
+              </span>
+              <StatusBadge tone="neutral">
+                {t('settings.localMcp.capabilities.readOnlyBadge')}
+              </StatusBadge>
+              {serverState.capabilities.verifyCapsule ? (
+                <StatusBadge tone="info">
+                  {t('settings.localMcp.capabilities.verifyCapsuleBadge')}
+                </StatusBadge>
+              ) : null}
+              {serverState.capabilities.runSqlReadonly ? (
+                <StatusBadge tone="info">
+                  {t('settings.localMcp.capabilities.runSqlReadonlyBadge')}
+                </StatusBadge>
+              ) : null}
+            </div>
 
             <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
               <div className="text-caption text-fg-subtle">
@@ -215,14 +266,15 @@ export function LocalMcpSection() {
             </div>
           </div>
         ) : (
-          <div className="rounded-lg border border-border-subtle bg-bg-inset p-4">
+          <div className="space-y-4 rounded-lg border border-border-subtle bg-bg-inset p-4">
             <label className="flex cursor-pointer items-start gap-3">
               <input
                 type="checkbox"
                 className="mt-0.5 size-4 accent-accent"
                 checked={acknowledged}
-                onChange={event => setAcknowledged(event.target.checked)}
+                onChange={(event) => handleAcknowledgeChange(event.target.checked)}
                 disabled={desktopUnavailable || projectUnavailable || busy}
+                data-testid="local-mcp-consent-readonly"
               />
               <span>
                 <span className="block text-body font-medium text-fg-base">
@@ -233,7 +285,60 @@ export function LocalMcpSection() {
                 </span>
               </span>
             </label>
-            <div className="mt-4 flex items-center justify-between gap-4 border-t border-border-subtle pt-4">
+
+            <div className="space-y-3 border-t border-border-subtle pt-4">
+              <p className="text-eyebrow font-semibold uppercase text-fg-subtle">
+                {t('settings.localMcp.capabilities.title')}
+              </p>
+
+              <label
+                className={`flex items-start gap-3 rounded-md border border-border-subtle bg-bg-base p-3 ${
+                  optInDisabled ? 'cursor-not-allowed opacity-60' : 'cursor-pointer'
+                }`}
+              >
+                <input
+                  type="checkbox"
+                  className="mt-0.5 size-4 accent-accent"
+                  checked={verifyCapsule}
+                  onChange={(event) => setVerifyCapsule(event.target.checked)}
+                  disabled={optInDisabled}
+                  data-testid="local-mcp-optin-verify-capsule"
+                />
+                <span>
+                  <span className="block text-body-sm font-medium text-fg-base">
+                    {t('settings.localMcp.capabilities.verifyCapsule.label')}
+                  </span>
+                  <span className="mt-0.5 block text-caption leading-relaxed text-fg-subtle">
+                    {t('settings.localMcp.capabilities.verifyCapsule.hint')}
+                  </span>
+                </span>
+              </label>
+
+              <label
+                className={`flex items-start gap-3 rounded-md border border-border-subtle bg-bg-base p-3 ${
+                  optInDisabled ? 'cursor-not-allowed opacity-60' : 'cursor-pointer'
+                }`}
+              >
+                <input
+                  type="checkbox"
+                  className="mt-0.5 size-4 accent-accent"
+                  checked={runSqlReadonly}
+                  onChange={(event) => setRunSqlReadonly(event.target.checked)}
+                  disabled={optInDisabled}
+                  data-testid="local-mcp-optin-run-sql"
+                />
+                <span>
+                  <span className="block text-body-sm font-medium text-fg-base">
+                    {t('settings.localMcp.capabilities.runSqlReadonly.label')}
+                  </span>
+                  <span className="mt-0.5 block text-caption leading-relaxed text-fg-subtle">
+                    {t('settings.localMcp.capabilities.runSqlReadonly.hint')}
+                  </span>
+                </span>
+              </label>
+            </div>
+
+            <div className="flex items-center justify-between gap-4 border-t border-border-subtle pt-4">
               <p className="text-caption text-fg-subtle">
                 {desktopUnavailable
                   ? t('settings.localMcp.desktopOnly')
@@ -265,7 +370,7 @@ export function LocalMcpSection() {
 
       <SettingsSection eyebrow={t('settings.localMcp.security.title')}>
         <div className="grid gap-3 md:grid-cols-2">
-          {(['loopback', 'token', 'readOnly', 'lifecycle'] as const).map(item => (
+          {(['loopback', 'token', 'readOnly', 'lifecycle'] as const).map((item) => (
             <div
               key={item}
               className="flex gap-3 rounded-lg border border-border-subtle bg-bg-inset p-3"

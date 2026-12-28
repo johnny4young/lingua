@@ -10,6 +10,7 @@ import { claimCapsuleListSurface } from './components/CapsuleList/capsuleListSur
 import { FirstRunConsentModal } from './components/FirstRunConsentModal';
 import { NativeExecutionWarning } from './components/NativeExecutionWarning/NativeExecutionWarning';
 import { NetworkAskDialog } from './components/NetworkAsk/NetworkAskDialog';
+import { LocalMcpRuntimeHost } from './components/LocalMcp/LocalMcpRuntimeHost';
 import { LiveAnnouncer } from './components/a11y/LiveAnnouncer';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { FileSaveConflictHost } from './components/Editor/FileSaveConflictHost';
@@ -74,22 +75,22 @@ function AppChrome({
 }) {
   const { run, stop, isRunning } = useRunner();
   const { track } = useTelemetry();
-  const saveActiveTab = useEditorStore(s => s.saveActiveTab);
-  const saveActiveTabAs = useEditorStore(s => s.saveActiveTabAs);
-  const openFileFromDisk = useEditorStore(s => s.openFileFromDisk);
-  const closeTab = useEditorStore(s => s.closeTab);
-  const activeTabId = useEditorStore(s => s.activeTabId);
-  const utilitiesWorkspaceActive = useEditorStore(s => {
+  const saveActiveTab = useEditorStore((s) => s.saveActiveTab);
+  const saveActiveTabAs = useEditorStore((s) => s.saveActiveTabAs);
+  const openFileFromDisk = useEditorStore((s) => s.openFileFromDisk);
+  const closeTab = useEditorStore((s) => s.closeTab);
+  const activeTabId = useEditorStore((s) => s.activeTabId);
+  const utilitiesWorkspaceActive = useEditorStore((s) => {
     return getActiveTab(s)?.kind === 'utilities';
   });
-  const suppressTourAutoStart = useSettingsStore(s => s.suppressTourAutoStart);
-  const telemetryConsent = useSettingsStore(s => s.telemetryConsent);
+  const suppressTourAutoStart = useSettingsStore((s) => s.suppressTourAutoStart);
+  const telemetryConsent = useSettingsStore((s) => s.telemetryConsent);
   // Select the stable action individually — `useUIStore()` with no
   // selector re-renders AppChrome (the entire shell) on EVERY ui-store
   // write, including each of the ~134 statusNotice push/dismiss sites.
-  const toggleConsole = useUIStore(s => s.toggleConsole);
-  const initializePlugins = usePluginStore(s => s.initialize);
-  const initializeUpdates = useUpdateStore(s => s.initialize);
+  const toggleConsole = useUIStore((s) => s.toggleConsole);
+  const initializePlugins = usePluginStore((s) => s.initialize);
+  const initializeUpdates = useUpdateStore((s) => s.initialize);
   const appInfo = useAppInfo();
   // rust-analyzer lifecycle.
   // Gopls lifecycle. Same hook shape via the shared
@@ -335,6 +336,7 @@ function AppChrome({
       <FirstRunConsentModal />
       <NativeExecutionWarning />
       <NetworkAskDialog />
+      <LocalMcpRuntimeHost />
       <AiExplainCodeHost />
       <AiEditSelectionHost />
     </>
@@ -368,7 +370,7 @@ export function App() {
   };
 
   const toggleOverlay = (nextOverlay: Exclude<AppOverlay, 'none'>) => {
-    setOverlay(currentOverlay => {
+    setOverlay((currentOverlay) => {
       const next = currentOverlay === nextOverlay ? 'none' : nextOverlay;
       if (next !== 'none') {
         track('overlay.opened', { overlayId: next });

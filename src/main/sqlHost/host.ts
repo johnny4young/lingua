@@ -10,11 +10,27 @@ import type { CallContext, Handlers } from '@electron-stagewright/host-superviso
 import { isFileSqlEngine, type SqlRemoteEngine } from '../../shared/sqlConnections';
 import type { SqlDbIntrospect, SqlDbIntrospectResult } from '../../shared/sqlDb';
 import type { RowEditStatement } from '../../shared/sqlRowEdits';
-import { classifyConnectError, EditFailedError, readRowPage, runClock, type DriverSession, type RowPager } from '../../shared/sqlDriver';
+import {
+  classifyConnectError,
+  EditFailedError,
+  readRowPage,
+  runClock,
+  type DriverSession,
+  type RowPager,
+} from '../../shared/sqlDriver';
 import { toJsonCell, type DriverFactory } from './driver';
 import { SqlHostError } from './hostError';
 import { createTunnelPool, TunnelError, type Tunnel, type TunnelPool } from './tunnel';
-import { QUERY_CANCELLED_MESSAGE, type HostError, type HostExecuteResult, type HostFetchResult, type HostRequest, type HostSessionConfig, type HostTestResult, type SqlHostOps } from './protocol';
+import {
+  QUERY_CANCELLED_MESSAGE,
+  type HostError,
+  type HostExecuteResult,
+  type HostFetchResult,
+  type HostRequest,
+  type HostSessionConfig,
+  type HostTestResult,
+  type SqlHostOps,
+} from './protocol';
 
 const TCP_PROBE_MS = 10_000;
 
@@ -78,6 +94,8 @@ const readNameContext = async (driver: DriverSession) => (await driver.nameConte
 const editsSessionId = (connectionId: string) => `${connectionId}#edits`;
 /** Cross-source `remote(...)` subqueries on a writable connection open a dedicated read-only session. */
 const crossReadOnlySessionId = (connectionId: string) => `${connectionId}#xro`;
+/** Local MCP read-only queries use their own session so they never collide with `#xro` cursors. */
+const mcpReadOnlySessionId = (connectionId: string) => `${connectionId}#mcp`;
 
 /** The config a driver gets behind a tunnel: no SSH settings and no address, since the tunnel makes its sockets. */
 function behindTunnel(config: HostSessionConfig): HostSessionConfig {
@@ -93,7 +111,10 @@ function connectError(config: HostSessionConfig, err: unknown): HostError {
   return isFileSqlEngine(config.engine) ? fileError(err) : classifyConnectError(err);
 }
 
-export function createSqlHost(drivers: Record<SqlRemoteEngine, DriverFactory>, tunnels: TunnelPool = createTunnelPool()) {
+export function createSqlHost(
+  drivers: Record<SqlRemoteEngine, DriverFactory>,
+  tunnels: TunnelPool = createTunnelPool()
+) {
   const sessions = new Map<string, Session>();
   const runs = new Map<string, Run>();
   /** Statements still waiting for their first page, so Cancel can reach them. */
@@ -111,7 +132,7 @@ export function createSqlHost(drivers: Record<SqlRemoteEngine, DriverFactory>, t
       }
     }
     if (session) await session.queue.catch(() => undefined);
-    await Promise.all(openRuns.map(run => run.rows.close().catch(() => undefined)));
+    await Promise.all(openRuns.map((run) => run.rows.close().catch(() => undefined)));
     if (session) {
       await session.ready.then((s) => s.close()).catch(() => undefined);
       await session.release();
@@ -119,7 +140,9 @@ export function createSqlHost(drivers: Record<SqlRemoteEngine, DriverFactory>, t
   }
 
   /** A driver whose sockets are the tunnel's channels; the tunnel is let go when the driver cannot start. */
-  async function throughTunnel(config: HostSessionConfig): Promise<{ driver: DriverSession; tunnel: Tunnel }> {
+  async function throughTunnel(
+    config: HostSessionConfig
+  ): Promise<{ driver: DriverSession; tunnel: Tunnel }> {
     const tunnel = await tunnels.acquire(config.ssh!);
     try {
       return { driver: await drivers[config.engine](behindTunnel(config), tunnel.socket), tunnel };
@@ -145,13 +168,19 @@ export function createSqlHost(drivers: Record<SqlRemoteEngine, DriverFactory>, t
     ready.catch(() => {
       if (sessions.get(config.connectionId)?.ready === ready) sessions.delete(config.connectionId);
     });
-    const session: Session = { fingerprint, ready, queue: Promise.resolve(), release: async () => tunnel?.release() };
+    const session: Session = {
+      fingerprint,
+      ready,
+      queue: Promise.resolve(),
+      release: async () => tunnel?.release(),
+    };
     sessions.set(config.connectionId, session);
     // A dropped connection is let go, so the next request connects again.
     void ready.then(
       (driver) =>
         driver.onLost?.(() => {
-          if (sessions.get(config.connectionId) === session) void dropSession(config.connectionId, session);
+          if (sessions.get(config.connectionId) === session)
+            void dropSession(config.connectionId, session);
         }),
       () => undefined
     );
@@ -174,7 +203,10 @@ export function createSqlHost(drivers: Record<SqlRemoteEngine, DriverFactory>, t
   const readPage = (run: Run, maxRows: number, maxBytes: number): Promise<HostFetchResult> =>
     readRowPage(run, maxRows, maxBytes, mapRow, (row) => Buffer.byteLength(JSON.stringify(row)));
 
-  async function execute(request: Extract<HostRequest, { type: 'execute' }>, signal?: AbortSignal): Promise<HostExecuteResult> {
+  async function execute(
+    request: Extract<HostRequest, { type: 'execute' }>,
+    signal?: AbortSignal
+  ): Promise<HostExecuteResult> {
     if (signal?.aborted) throw fail({ message: QUERY_CANCELLED_MESSAGE, cancelled: true });
     const { config, runId, sql, readWrite, window } = request;
     const session = sessionFor(config);
@@ -207,7 +239,13 @@ export function createSqlHost(drivers: Record<SqlRemoteEngine, DriverFactory>, t
           throw fail({ message: QUERY_CANCELLED_MESSAGE, cancelled: true });
         }
         clock.ran();
-        const run: Run = { connectionId: config.connectionId, session: driver, rows, pending: [], done: false };
+        const run: Run = {
+          connectionId: config.connectionId,
+          session: driver,
+          rows,
+          pending: [],
+          done: false,
+        };
         runs.set(runId, run);
         const page = await readPage(run, window.maxRows, window.maxBytes);
         inflight.delete(runId);
@@ -242,14 +280,19 @@ export function createSqlHost(drivers: Record<SqlRemoteEngine, DriverFactory>, t
     });
   }
 
-  async function fetch(request: Extract<HostRequest, { type: 'fetch' }>, signal?: AbortSignal): Promise<HostFetchResult> {
+  async function fetch(
+    request: Extract<HostRequest, { type: 'fetch' }>,
+    signal?: AbortSignal
+  ): Promise<HostFetchResult> {
     if (signal?.aborted) throw fail({ message: QUERY_CANCELLED_MESSAGE, cancelled: true });
     const initial = runs.get(request.runId);
     // A newer run on the connection closed it; an empty page would pass for the end of the result.
-    if (!initial) throw fail({ message: 'This result was closed by a newer run on the same connection.' });
+    if (!initial)
+      throw fail({ message: 'This result was closed by a newer run on the same connection.' });
     const readNextPage = async (): Promise<HostFetchResult> => {
       const run = runs.get(request.runId);
-      if (!run) throw fail({ message: 'This result was closed by a newer run on the same connection.' });
+      if (!run)
+        throw fail({ message: 'This result was closed by a newer run on the same connection.' });
       if (signal?.aborted) throw fail({ message: QUERY_CANCELLED_MESSAGE, cancelled: true });
       inflight.set(request.runId, run.session);
       try {
@@ -273,33 +316,54 @@ export function createSqlHost(drivers: Record<SqlRemoteEngine, DriverFactory>, t
    * Runs `work` until the caller aborts, then cancels the run's statement. The engine's own error
    * answers a cancel it honoured; one it could not honour answers with `restart` at once.
    */
-  function untilAborted<T>(runId: string, signal: AbortSignal | undefined, work: () => Promise<T>): Promise<T> {
+  function untilAborted<T>(
+    runId: string,
+    signal: AbortSignal | undefined,
+    work: () => Promise<T>
+  ): Promise<T> {
     if (!signal) return work();
     let onAbort: () => void = () => undefined;
     const refused = new Promise<never>((_, reject) => {
-      const stuck = () => reject(fail({ message: 'The query was cancelled, but the engine could not stop it.', cancelled: true, restart: true }));
+      const stuck = () =>
+        reject(
+          fail({
+            message: 'The query was cancelled, but the engine could not stop it.',
+            cancelled: true,
+            restart: true,
+          })
+        );
       onAbort = () => {
         const target = inflight.get(runId);
         // Nothing runs on the driver for this runId yet (queued, or already idle): never cancel another run's shared session.
         if (!target) return reject(fail({ message: QUERY_CANCELLED_MESSAGE, cancelled: true }));
-        void target.cancel().then(cancelled => cancelled || stuck(), stuck);
+        void target.cancel().then((cancelled) => cancelled || stuck(), stuck);
       };
     });
     if (signal.aborted) onAbort();
     else signal.addEventListener('abort', onAbort, { once: true });
-    return Promise.race([work(), refused]).finally(() => signal.removeEventListener('abort', onAbort));
+    return Promise.race([work(), refused]).finally(() =>
+      signal.removeEventListener('abort', onAbort)
+    );
   }
 
   async function test(config: HostSessionConfig): Promise<HostTestResult> {
     let tcpMs: number | undefined;
     // Through a tunnel, the first hop is what this machine reaches.
     const first = config.ssh?.hops[0];
-    const probe = first ? { address: first.host, port: first.port } : config.address ? { address: config.address, port: config.port ?? 0 } : null;
+    const probe = first
+      ? { address: first.host, port: first.port }
+      : config.address
+        ? { address: config.address, port: config.port ?? 0 }
+        : null;
     if (!isFileSqlEngine(config.engine) && probe) {
       try {
         tcpMs = await probeTcp(probe.address, probe.port);
       } catch (err) {
-        throw fail({ ...classifyConnectError(err), step: 'tcp', fix: first ? 'ssh-unreachable' : 'unreachable' });
+        throw fail({
+          ...classifyConnectError(err),
+          step: 'tcp',
+          fix: first ? 'ssh-unreachable' : 'unreachable',
+        });
       }
     }
     let sshMs: number | undefined;
@@ -360,12 +424,16 @@ export function createSqlHost(drivers: Record<SqlRemoteEngine, DriverFactory>, t
         throw fail(connectError(config, err));
       }
       // After USE or SET search_path the same name can be another table; no estimate beats a wrong one.
-      if (editor && editorContext !== (await readNameContext(driver).catch(() => undefined))) return null;
+      if (editor && editorContext !== (await readNameContext(driver).catch(() => undefined)))
+        return null;
       return driver.estimateRows(sql);
     });
   }
 
-  async function introspect(config: HostSessionConfig, request: SqlDbIntrospect): Promise<SqlDbIntrospectResult> {
+  async function introspect(
+    config: HostSessionConfig,
+    request: SqlDbIntrospect
+  ): Promise<SqlDbIntrospectResult> {
     // Its own connection, so a catalog read never ends the user's transaction or open result.
     const session = sessionFor(catalogConfig(config));
     return serialize(session, async () => {
@@ -379,7 +447,10 @@ export function createSqlHost(drivers: Record<SqlRemoteEngine, DriverFactory>, t
     });
   }
 
-  async function applyEdits(config: HostSessionConfig, statements: RowEditStatement[]): Promise<{ applied: number }> {
+  async function applyEdits(
+    config: HostSessionConfig,
+    statements: RowEditStatement[]
+  ): Promise<{ applied: number }> {
     const session = sessionFor({ ...config, connectionId: editsSessionId(config.connectionId) });
     return serialize(session, async () => {
       let driver: DriverSession;
@@ -425,26 +496,30 @@ export function createSqlHost(drivers: Record<SqlRemoteEngine, DriverFactory>, t
         await dropSession(catalogSessionId(request.connectionId));
         await dropSession(editsSessionId(request.connectionId));
         await dropSession(crossReadOnlySessionId(request.connectionId));
+        await dropSession(mcpReadOnlySessionId(request.connectionId));
         return null;
     }
   }
 
   async function dispose(): Promise<void> {
-    await Promise.all([...sessions.keys()].map(id => dropSession(id)));
+    await Promise.all([...sessions.keys()].map((id) => dropSession(id)));
     tunnels.dispose();
   }
 
-  const answer = <T>(request: HostRequest, context?: CallContext) => handle(request, context?.signal) as Promise<T>;
+  const answer = <T>(request: HostRequest, context?: CallContext) =>
+    handle(request, context?.signal) as Promise<T>;
   /** The operations `serveHost` answers; each one is a request to `handle`. */
   const handlers: Handlers<SqlHostOps> = {
-    test: config => answer({ type: 'test', config }),
-    execute: (config, runId, sql, readWrite, window, context) => answer({ type: 'execute', config, runId, sql, readWrite, window }, context),
-    fetch: (runId, limit, maxBytes, context) => answer({ type: 'fetch', runId, limit, maxBytes }, context),
-    closeRun: runId => answer({ type: 'close-run', runId }),
+    test: (config) => answer({ type: 'test', config }),
+    execute: (config, runId, sql, readWrite, window, context) =>
+      answer({ type: 'execute', config, runId, sql, readWrite, window }, context),
+    fetch: (runId, limit, maxBytes, context) =>
+      answer({ type: 'fetch', runId, limit, maxBytes }, context),
+    closeRun: (runId) => answer({ type: 'close-run', runId }),
     estimate: (config, sql) => answer({ type: 'estimate', config, sql }),
     introspect: (config, request) => answer({ type: 'introspect', config, request }),
     applyEdits: (config, statements) => answer({ type: 'apply-edits', config, statements }),
-    disconnect: connectionId => answer({ type: 'disconnect', connectionId }),
+    disconnect: (connectionId) => answer({ type: 'disconnect', connectionId }),
   };
 
   return { handle, handlers, dispose };

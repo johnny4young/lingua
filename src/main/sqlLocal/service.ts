@@ -26,7 +26,13 @@ import { isHostError, type Host } from '@electron-stagewright/host-supervisor';
 import { settle, SqlHostError } from '../sqlHostClient';
 import { sizeOf } from './fileSize';
 import { withoutFolder } from './messages';
-import { ENGINE_GONE_MESSAGE, RESULT_CLOSED_MESSAGE, type LocalPaths, type LocalStreamItem, type SqlLocalOps } from './protocol';
+import {
+  ENGINE_GONE_MESSAGE,
+  RESULT_CLOSED_MESSAGE,
+  type LocalPaths,
+  type LocalStreamItem,
+  type SqlLocalOps,
+} from './protocol';
 
 type SqlLocalHost = Pick<Host<SqlLocalOps>, 'call' | 'stream' | 'kill' | 'close' | 'state'>;
 
@@ -38,7 +44,9 @@ interface OpenStream {
 }
 
 /** Whether this build ships the binding for this platform; resolving reads no native code. */
-export function nativeSqlEngineAvailable(resolve: (id: string) => string = createRequire(__filename).resolve): boolean {
+export function nativeSqlEngineAvailable(
+  resolve: (id: string) => string = createRequire(__filename).resolve
+): boolean {
   try {
     resolve('@duckdb/node-api');
     resolve(`@duckdb/node-bindings-${process.platform}-${process.arch}/package.json`);
@@ -58,8 +66,12 @@ export interface SqlLocalServiceDeps {
 
 const home = homedir();
 
-const engineGone = (message?: string): SqlLocalError => ({ message: message ?? ENGINE_GONE_MESSAGE, code: 'engine-gone' });
-const isRunning = (host: SqlLocalHost | undefined) => host?.state === 'running' || host?.state === 'starting';
+const engineGone = (message?: string): SqlLocalError => ({
+  message: message ?? ENGINE_GONE_MESSAGE,
+  code: 'engine-gone',
+});
+const isRunning = (host: SqlLocalHost | undefined) =>
+  host?.state === 'running' || host?.state === 'starting';
 
 const unavailable: SqlLocalReply<never> = {
   ok: false,
@@ -125,16 +137,26 @@ export function createSqlLocalService(deps: SqlLocalServiceDeps) {
       database,
       files: filesOf(owner),
       temp: tempOf(owner),
-      ...(mounted ? { mountedDir: mounted.path, realMountedDir: mounted.realPath, mountedName: mounted.name } : {}),
+      ...(mounted
+        ? { mountedDir: mounted.path, realMountedDir: mounted.realPath, mountedName: mounted.name }
+        : {}),
     };
   };
 
-  const sweep = (folders: string[]) => Promise.all(folders.map(folder => rm(folder, { recursive: true, force: true }))).then(() => undefined);
+  const sweep = (folders: string[]) =>
+    Promise.all(folders.map((folder) => rm(folder, { recursive: true, force: true }))).then(
+      () => undefined
+    );
   // No process is alive yet: every window's leftover files and spill go.
-  const swept = sweep([path.join(deps.root, 'files'), path.join(deps.root, 'tmp')]).catch(() => undefined);
+  const swept = sweep([path.join(deps.root, 'files'), path.join(deps.root, 'tmp')]).catch(
+    () => undefined
+  );
 
   const holder = () =>
-    persistentOwner !== null && (claiming === persistentOwner || isRunning(hosts.get(persistentOwner))) ? persistentOwner : null;
+    persistentOwner !== null &&
+    (claiming === persistentOwner || isRunning(hosts.get(persistentOwner)))
+      ? persistentOwner
+      : null;
 
   function hostFor(owner: number): SqlLocalHost {
     let host = hosts.get(owner);
@@ -146,11 +168,23 @@ export function createSqlLocalService(deps: SqlLocalServiceDeps) {
   }
 
   const failure = (error: unknown): SqlLocalReply<never> => {
-    const detail: SqlLocalError = error instanceof SqlHostError ? (error.detail as SqlLocalError) : { message: error instanceof Error ? error.message : String(error) };
-    return { ok: false, error: { ...detail, message: home ? withoutFolder(detail.message, home, '~') : detail.message } };
+    const detail: SqlLocalError =
+      error instanceof SqlHostError
+        ? (error.detail as SqlLocalError)
+        : { message: error instanceof Error ? error.message : String(error) };
+    return {
+      ok: false,
+      error: {
+        ...detail,
+        message: home ? withoutFolder(detail.message, home, '~') : detail.message,
+      },
+    };
   };
 
-  async function call<T>(owner: number, ask: (host: SqlLocalHost) => Promise<T>): Promise<SqlLocalReply<T>> {
+  async function call<T>(
+    owner: number,
+    ask: (host: SqlLocalHost) => Promise<T>
+  ): Promise<SqlLocalReply<T>> {
     if (!deps.available()) return unavailable;
     if (disposed) return failure(new SqlHostError(engineGone()));
     const startOwnerGen = ownerGenerations.get(owner) ?? 0;
@@ -177,7 +211,10 @@ export function createSqlLocalService(deps: SqlLocalServiceDeps) {
     void open.items.return?.().catch(() => undefined);
   }
 
-  function closeStreamsOf(owner: number, filter?: { connectionId?: string; engineId?: string }): void {
+  function closeStreamsOf(
+    owner: number,
+    filter?: { connectionId?: string; engineId?: string }
+  ): void {
     for (const [streamId, open] of streams) {
       if (open.owner !== owner) continue;
       if (filter?.connectionId !== undefined && open.connectionId !== filter.connectionId) continue;
@@ -200,7 +237,8 @@ export function createSqlLocalService(deps: SqlLocalServiceDeps) {
     }
     closeStreamsOf(owner);
     const prefix = `${owner}\0`;
-    for (const key of connectionEngines.keys()) if (key.startsWith(prefix)) connectionEngines.delete(key);
+    for (const key of connectionEngines.keys())
+      if (key.startsWith(prefix)) connectionEngines.delete(key);
     for (const key of connectionGenerations.keys()) {
       if (key.startsWith(prefix) && !pendingConnStreams.has(key)) connectionGenerations.delete(key);
     }
@@ -218,9 +256,11 @@ export function createSqlLocalService(deps: SqlLocalServiceDeps) {
     const done = (stopping.get(owner) ?? Promise.resolve()).then(() => shutdown(owner, host));
     stopping.set(owner, done);
     if (heldFile) {
-      const waitFile = done.catch(() => undefined).finally(() => {
-        if (persistentReleasing === waitFile) persistentReleasing = null;
-      });
+      const waitFile = done
+        .catch(() => undefined)
+        .finally(() => {
+          if (persistentReleasing === waitFile) persistentReleasing = null;
+        });
       persistentReleasing = waitFile;
     }
     void done.finally(() => {
@@ -231,7 +271,10 @@ export function createSqlLocalService(deps: SqlLocalServiceDeps) {
   }
 
   return {
-    status: (): SqlLocalStatus => ({ available: deps.available(), ...(version ? { version } : {}) }),
+    status: (): SqlLocalStatus => ({
+      available: deps.available(),
+      ...(version ? { version } : {}),
+    }),
 
     async open(owner: number, persist: boolean): Promise<SqlLocalReply<SqlLocalOpened>> {
       const heldBySelf = persistentOwner === owner && hosts.has(owner);
@@ -245,13 +288,16 @@ export function createSqlLocalService(deps: SqlLocalServiceDeps) {
       // Claimed before the await, so two windows opening at once never both ask for the file.
       const claims = persist && holder() === null;
       if (claims) persistentOwner = claiming = owner;
-      const reply = await call<SqlLocalOpened>(owner, host => host.call('open', [owner, claims, pathsFor(owner)]));
+      const reply = await call<SqlLocalOpened>(owner, (host) =>
+        host.call('open', [owner, claims, pathsFor(owner)])
+      );
       if (claims && claiming === owner) claiming = null;
       if (disposed || (ownerGenerations.get(owner) ?? 0) !== startOwnerGen) {
         if (claims && persistentOwner === owner) persistentOwner = null;
         return failure(new SqlHostError(engineGone()));
       }
-      if (claims && persistentOwner === owner && !(reply.ok && reply.value.storageMode === 'opfs')) persistentOwner = null;
+      if (claims && persistentOwner === owner && !(reply.ok && reply.value.storageMode === 'opfs'))
+        persistentOwner = null;
       if (reply.ok) {
         version = reply.value.version;
         owners.set(reply.value.engineId, owner);
@@ -260,9 +306,13 @@ export function createSqlLocalService(deps: SqlLocalServiceDeps) {
     },
     async connect(owner: number, engineId: string): Promise<SqlLocalReply<string>> {
       const startOwnerGen = ownerGenerations.get(owner) ?? 0;
-      const reply = await call<string>(owner, host => host.call('connect', [owner, engineId]));
+      const reply = await call<string>(owner, (host) => host.call('connect', [owner, engineId]));
       if (reply.ok) {
-        if (disposed || (ownerGenerations.get(owner) ?? 0) !== startOwnerGen || owners.get(engineId) !== owner) {
+        if (
+          disposed ||
+          (ownerGenerations.get(owner) ?? 0) !== startOwnerGen ||
+          owners.get(engineId) !== owner
+        ) {
           const liveHost = hosts.get(owner);
           if (liveHost && isRunning(liveHost)) {
             void liveHost.call('closeConnection', [owner, reply.value]).catch(() => undefined);
@@ -273,15 +323,23 @@ export function createSqlLocalService(deps: SqlLocalServiceDeps) {
       }
       return reply;
     },
-    query(owner: number, connectionId: string, sql: string): Promise<SqlLocalReply<SqlLocalQueryResult>> {
+    query(
+      owner: number,
+      connectionId: string,
+      sql: string
+    ): Promise<SqlLocalReply<SqlLocalQueryResult>> {
       // A new statement ends the connection's open result, as it does in DuckDB.
       const connKey = connectionKey(owner, connectionId);
       if (pendingConnStreams.has(connKey)) bumpConnectionGen(connKey);
       closeStreamsOf(owner, { connectionId });
-      return call(owner, host => host.call('query', [owner, connectionId, sql]));
+      return call(owner, (host) => host.call('query', [owner, connectionId, sql]));
     },
 
-    async stream(owner: number, connectionId: string, sql: string): Promise<SqlLocalReply<SqlLocalStreamOpened>> {
+    async stream(
+      owner: number,
+      connectionId: string,
+      sql: string
+    ): Promise<SqlLocalReply<SqlLocalStreamOpened>> {
       const connKey = connectionKey(owner, connectionId);
       const streamGen = bumpConnectionGen(connKey);
       const startOwnerGen = ownerGenerations.get(owner) ?? 0;
@@ -300,11 +358,15 @@ export function createSqlLocalService(deps: SqlLocalServiceDeps) {
           (ownerGenerations.get(owner) ?? 0) !== startOwnerGen ||
           connectionGenerations.get(connKey) !== streamGen ||
           (startEngineId !== undefined &&
-            (owners.get(startEngineId) !== owner || connectionEngines.get(connKey) !== startEngineId))
+            (owners.get(startEngineId) !== owner ||
+              connectionEngines.get(connKey) !== startEngineId))
         ) {
           return {
             ok: false,
-            error: !disposed && isRunning(hosts.get(owner)) ? { message: RESULT_CLOSED_MESSAGE } : engineGone(),
+            error:
+              !disposed && isRunning(hosts.get(owner))
+                ? { message: RESULT_CLOSED_MESSAGE }
+                : engineGone(),
           };
         }
         const host = hostFor(owner);
@@ -317,12 +379,16 @@ export function createSqlLocalService(deps: SqlLocalServiceDeps) {
           hosts.get(owner) !== host ||
           !isRunning(host) ||
           (startEngineId !== undefined &&
-            (owners.get(startEngineId) !== owner || connectionEngines.get(connKey) !== startEngineId));
+            (owners.get(startEngineId) !== owner ||
+              connectionEngines.get(connKey) !== startEngineId));
         if (invalidated) {
           void items.return?.().catch(() => undefined);
           return {
             ok: false,
-            error: !disposed && isRunning(hosts.get(owner)) ? { message: RESULT_CLOSED_MESSAGE } : engineGone(),
+            error:
+              !disposed && isRunning(hosts.get(owner))
+                ? { message: RESULT_CLOSED_MESSAGE }
+                : engineGone(),
           };
         }
         if (!first.done && 'columns' in first.value) {
@@ -348,16 +414,25 @@ export function createSqlLocalService(deps: SqlLocalServiceDeps) {
       }
     },
 
-    async next(owner: number, streamId: string): Promise<SqlLocalReply<Array<Record<string, unknown>> | null>> {
+    async next(
+      owner: number,
+      streamId: string
+    ): Promise<SqlLocalReply<Array<Record<string, unknown>> | null>> {
       const open = streams.get(streamId);
       if (!open || open.owner !== owner) {
-        return { ok: false, error: isRunning(hosts.get(owner)) ? { message: RESULT_CLOSED_MESSAGE } : engineGone() };
+        return {
+          ok: false,
+          error: isRunning(hosts.get(owner)) ? { message: RESULT_CLOSED_MESSAGE } : engineGone(),
+        };
       }
       try {
         const item = await open.items.next();
         // Closed underneath the pull (a new statement, a closed connection, a forced restart): not the end of the rows.
         if (streams.get(streamId) !== open) {
-          return { ok: false, error: isRunning(hosts.get(owner)) ? { message: RESULT_CLOSED_MESSAGE } : engineGone() };
+          return {
+            ok: false,
+            error: isRunning(hosts.get(owner)) ? { message: RESULT_CLOSED_MESSAGE } : engineGone(),
+          };
         }
         if (item.done) {
           streams.delete(streamId);
@@ -370,21 +445,36 @@ export function createSqlLocalService(deps: SqlLocalServiceDeps) {
       }
     },
 
-    cancel: (owner: number, connectionId: string) => call<boolean>(owner, host => host.call('cancel', [owner, connectionId])),
+    cancel: (owner: number, connectionId: string) =>
+      call<boolean>(owner, (host) => host.call('cancel', [owner, connectionId])),
     closeConnection(owner: number, connectionId: string): Promise<SqlLocalReply<null>> {
       const connKey = connectionKey(owner, connectionId);
       closeStreamsOf(owner, { connectionId });
       connectionEngines.delete(connKey);
       if (pendingConnStreams.has(connKey)) bumpConnectionGen(connKey);
       else connectionGenerations.delete(connKey);
-      return call(owner, host => host.call('closeConnection', [owner, connectionId]));
+      return call(owner, (host) => host.call('closeConnection', [owner, connectionId]));
     },
     registerFile: (owner: number, engineId: string, name: string, bytes: Uint8Array) =>
-      call<null>(owner, host => host.call('registerFile', [owner, engineId, name, bytes])),
-    registerEmptyFile: (owner: number, engineId: string, name: string) => call<null>(owner, host => host.call('registerEmptyFile', [owner, engineId, name])),
-    dropFile: (owner: number, engineId: string, name: string) => call<null>(owner, host => host.call('dropFile', [owner, engineId, name])),
-    readFile: (owner: number, engineId: string, name: string) => call<Uint8Array>(owner, host => host.call('readFile', [owner, engineId, name])),
+      call<null>(owner, (host) => host.call('registerFile', [owner, engineId, name, bytes])),
+    registerEmptyFile: (owner: number, engineId: string, name: string) =>
+      call<null>(owner, (host) => host.call('registerEmptyFile', [owner, engineId, name])),
+    dropFile: (owner: number, engineId: string, name: string) =>
+      call<null>(owner, (host) => host.call('dropFile', [owner, engineId, name])),
+    readFile: (owner: number, engineId: string, name: string) =>
+      call<Uint8Array>(owner, (host) => host.call('readFile', [owner, engineId, name])),
     ownsEngine: (owner: number, engineId: string): boolean => owners.get(engineId) === owner,
+
+    /** Returns the currently open engine id for `owner` without opening or restarting it. */
+    activeEngineId(owner: number): string | null {
+      if (disposed || !deps.available()) return null;
+      const host = hosts.get(owner);
+      if (!host || !isRunning(host)) return null;
+      for (const [engineId, holder] of owners) {
+        if (holder === owner) return engineId;
+      }
+      return null;
+    },
 
     async terminate(owner: number, engineId: string, force: boolean): Promise<SqlLocalReply<null>> {
       if (owners.get(engineId) !== owner) return { ok: true, value: null };
@@ -413,11 +503,16 @@ export function createSqlLocalService(deps: SqlLocalServiceDeps) {
         return { ok: true, value: null };
       }
       closeStreamsOf(owner, { engineId });
-      const terminated = call<null>(owner, host => host.call('terminate', [owner, engineId]));
+      const terminated = call<null>(owner, (host) => host.call('terminate', [owner, engineId]));
       if (heldFile) {
-        const waitFile = terminated.then(() => undefined, () => undefined).finally(() => {
-          if (persistentReleasing === waitFile) persistentReleasing = null;
-        });
+        const waitFile = terminated
+          .then(
+            () => undefined,
+            () => undefined
+          )
+          .finally(() => {
+            if (persistentReleasing === waitFile) persistentReleasing = null;
+          });
         persistentReleasing = waitFile;
       }
       return terminated;
@@ -434,8 +529,16 @@ export function createSqlLocalService(deps: SqlLocalServiceDeps) {
       return current ? { name: current.name, readOnly: true } : null;
     },
 
-    async mountFolder(owner: number, target: { path: string; realPath: string }): Promise<SqlLocalMountResult> {
-      if (!deps.available()) return { ok: false, reason: 'unavailable', message: 'This build does not include the native SQL engine.' };
+    async mountFolder(
+      owner: number,
+      target: { path: string; realPath: string }
+    ): Promise<SqlLocalMountResult> {
+      if (!deps.available())
+        return {
+          ok: false,
+          reason: 'unavailable',
+          message: 'This build does not include the native SQL engine.',
+        };
       const name = path.basename(target.path) || path.basename(target.realPath);
       if (!name) return { ok: false, reason: 'invalid' };
       mountedFolders.set(owner, { path: target.path, realPath: target.realPath, name });
@@ -453,13 +556,17 @@ export function createSqlLocalService(deps: SqlLocalServiceDeps) {
       if (persistentReleasing) await persistentReleasing;
       // The process holding the file answers, refusing while its engine is open.
       const owner = holder();
-      if (owner !== null) return call<null>(owner, host => host.call('clearDatabase', [database]));
+      if (owner !== null)
+        return call<null>(owner, (host) => host.call('clearDatabase', [database]));
       try {
         await Promise.all([rm(database, { force: true }), rm(`${database}.wal`, { force: true })]);
         return { ok: true, value: null };
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
-        return { ok: false, error: { message: home ? withoutFolder(message, home, '~') : message } };
+        return {
+          ok: false,
+          error: { message: home ? withoutFolder(message, home, '~') : message },
+        };
       }
     },
 

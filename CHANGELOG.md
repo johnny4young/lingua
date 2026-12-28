@@ -6,6 +6,9 @@ The format follows Keep a Changelog and groups changes by release.
 
 ## [Unreleased]
 
+### Added
+- Local MCP server now supports two off-by-default opt-in capabilities in Settings → Integrations with mandatory one-shot in-app confirmation on every call: `lingua_verify_capsule` (re-runs JavaScript, TypeScript, and Python Pyodide run capsules in isolated no-network renderer sandboxes using pinned pre-approval bytes) and `lingua_run_sql_readonly` (runs bounded single-statement read-only SQL queries against saved connections on an isolated `#mcp` session or an unmounted Local DuckDB session, blocking DuckDB introspection views/functions and surgically scrubbing local path prefixes).
+
 ### Fixed
 - `lingua http run` and the HTTP workspace now redact a secret that has leading or trailing spaces, tabs or line breaks, such as one read from a file, when a server echoes it back without them, and no longer redact a value that is only whitespace. `lingua http run` also redacts a secret inside a captured value whose variable name does not look secret, and reports that capture as `masked: true`.
 - JavaScript and TypeScript notebook cells now show what `console.log` received: an error as its name and message instead of `{}`, `NaN` and `Infinity` instead of `null`, the entries of a `Map` or `Set`, and `undefined`, functions and regular expressions instead of nothing. A line that logs a `BigInt` or an object that contains itself no longer disappears. `console.info`, `console.warn` and `console.table` are kept beside `console.log`, and a logged table renders as a table.

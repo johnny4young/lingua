@@ -1,5 +1,15 @@
 import { createStartupGuard, loadStartupRenderer, startupFailureMessage } from './startup';
-import { app, BrowserWindow, globalShortcut, ipcMain, net, protocol, session, dialog, safeStorage } from 'electron';
+import {
+  app,
+  BrowserWindow,
+  globalShortcut,
+  ipcMain,
+  net,
+  protocol,
+  session,
+  dialog,
+  safeStorage,
+} from 'electron';
 import { typedHandle } from './ipc/typedHandle';
 import path from 'node:path';
 import { extractLinguaDeepLinkUrl, type DeepLinkTarget } from '../shared/deepLinks';
@@ -10,7 +20,10 @@ import {
   markDeepLinkRendererReady,
   primeDeepLinkFromArgv,
 } from './deepLinkState';
-import { createGlobalQuickLauncherController, createQuickLauncherTrigger } from './globalQuickLauncher';
+import {
+  createGlobalQuickLauncherController,
+  createQuickLauncherTrigger,
+} from './globalQuickLauncher';
 import { createQuitDisposalHandler } from './quitDisposal';
 import type { GlobalQuickLauncherConfig } from '../shared/globalQuickLauncher';
 import { bootCrashReporter } from './crashReporter';
@@ -25,12 +38,16 @@ import { createSecretStore, resolveSecretsDir } from './secretStore';
 import { registerSqlDbHandlers } from './ipc/sqlDb';
 import { registerSqlLocalHandlers } from './ipc/sqlLocal';
 import { createCrossSourceStager } from './sqlCrossSource';
-import { createSqlDbService } from './sqlDbService';
+import { createSqlDbService, type SqlDbService } from './sqlDbService';
 import { createConnectionCatalog, resolveConnectionCatalogPath } from './sqlConnectionCatalog';
 import { createSystemSshTargets } from './sqlSsh/sshTargets';
 import { disposeSqlHost, sqlHost } from './sqlHostProcess';
 import { createSqlLocalHost } from './sqlLocalProcess';
-import { createSqlLocalService, nativeSqlEngineAvailable, type SqlLocalService } from './sqlLocal/service';
+import {
+  createSqlLocalService,
+  nativeSqlEngineAvailable,
+  type SqlLocalService,
+} from './sqlLocal/service';
 import { licenseTier } from './licenseTier';
 import { blockedPathFamily } from './ipc/permissions';
 import { registerFormatterHandlers } from './formatters';
@@ -116,7 +133,8 @@ const rendererCrashRecovery = createRendererCrashRecovery({
     }
     let alreadyInSafeMode = false;
     try {
-      alreadyInSafeMode = !win.webContents.isDestroyed() && hasSafeModeQuery(win.webContents.getURL());
+      alreadyInSafeMode =
+        !win.webContents.isDestroyed() && hasSafeModeQuery(win.webContents.getURL());
     } catch {
       alreadyInSafeMode = false;
     }
@@ -141,9 +159,7 @@ const rendererCrashRecovery = createRendererCrashRecovery({
             if (!alreadyInSafeMode) {
               rendererCrashRecovery.reset();
             }
-            void win
-              .loadURL(withSafeModeQuery(resolveRendererDocumentUrl()))
-              .catch(() => {});
+            void win.loadURL(withSafeModeQuery(resolveRendererDocumentUrl())).catch(() => {});
           } else if (action === 'reload') {
             win.webContents.reload();
           } else if (action === 'quit') {
@@ -188,7 +204,7 @@ function ensureMainWindow(): boolean {
   if (!initialized || startup.signal.aborted) return false;
   if (mainWindow && !mainWindow.isDestroyed()) return false;
   const hasNonPopoutWindow = BrowserWindow.getAllWindows().some(
-    win => !utilityPopoutManager.isPopoutWindow(win)
+    (win) => !utilityPopoutManager.isPopoutWindow(win)
   );
   if (hasNonPopoutWindow) return false;
   void startup.run('renderer-load', createWindow);
@@ -212,7 +228,9 @@ const utilityPopoutManager = createUtilityPopoutManager({
 
 const quickLauncherTrigger = createQuickLauncherTrigger({
   isRendererReady: () =>
-    Boolean(mainWindow && !mainWindow.isDestroyed() && mainWindowReady && deepLinkState.rendererReady),
+    Boolean(
+      mainWindow && !mainWindow.isDestroyed() && mainWindowReady && deepLinkState.rendererReady
+    ),
   hasWindow: () => Boolean(mainWindow && !mainWindow.isDestroyed()),
   createWindow: ensureMainWindow,
   focusWindow: focusMainWindow,
@@ -258,7 +276,11 @@ function registerProtocolClient(profile: UserDataProfile) {
 }
 
 let sqlLocalService: SqlLocalService | null = null;
-const disposeSqlLocalService = () => sqlLocalService?.dispose();
+let sqlDbService: SqlDbService | null = null;
+const disposeSqlLocalService = () => {
+  sqlDbService = null;
+  return sqlLocalService?.dispose();
+};
 
 const SHUTDOWN_DISPOSE_DEADLINE_MS = 3_500;
 
@@ -295,7 +317,7 @@ async function disposeMainResources(): Promise<void> {
   try {
     await Promise.race([
       Promise.allSettled(tasks),
-      new Promise<void>(resolve => {
+      new Promise<void>((resolve) => {
         timer = setTimeout(resolve, SHUTDOWN_DISPOSE_DEADLINE_MS);
         timer.unref?.();
       }),
@@ -306,7 +328,7 @@ async function disposeMainResources(): Promise<void> {
 }
 
 const startup = createStartupGuard(
-  failure => {
+  (failure) => {
     forceQuit = true;
     markDeepLinkRendererReady(deepLinkState, false);
     disposeMainResources();
@@ -344,7 +366,7 @@ function migrateRendererStorageOnce(
     signal,
   })
     .then(
-      result => {
+      (result) => {
         storageMigrationNotice = storageMigrationNoticeFor(result);
         if (result.status === 'failed') {
           console.warn(`[lingua] renderer storage migration failed: ${result.marker.error}`);
@@ -397,10 +419,7 @@ const createWindow = async () => {
   // Dirty-close intercept: ask the renderer to check for unsaved tabs. A
   // crashed renderer can never answer `app:force-close`, so the guard lets
   // that window close instead of blocking `app.quit()` / `quitAndInstall()`.
-  installDirtyCloseGuard(
-    window,
-    () => forceQuit || mainWindowCloseApproved || !loaded
-  );
+  installDirtyCloseGuard(window, () => forceQuit || mainWindowCloseApproved || !loaded);
   rendererCrashRecovery.attach(window, {
     shouldAutoReload: () => loaded && !forceQuit,
     // The window itself stays usable; the reloaded renderer reports ready again.
@@ -434,7 +453,7 @@ const createWindow = async () => {
   });
 
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
-  window.webContents.on('will-attach-webview', event => {
+  window.webContents.on('will-attach-webview', (event) => {
     event.preventDefault();
   });
   window.webContents.on('will-navigate', (event, targetUrl) => {
@@ -495,14 +514,19 @@ function registerPrimaryInstance() {
   registerGitHandlers();
   registerProjectTestHandlers();
   registerProjectTerminalHandlers();
-  registerLocalMcpHandlers(() => app.getVersion());
+  registerLocalMcpHandlers({
+    getAppVersion: () => app.getVersion(),
+    getSqlDbService: () => sqlDbService,
+    getSqlLocalService: () => sqlLocalService,
+    getUserDataDir: () => app.getPath('userData'),
+  });
   registerHttpHandlers();
   registerPythonDebuggerHandlers();
   registerGoDebuggerHandlers();
   registerRustDebuggerHandlers();
   registerUtilityPopoutHandlers(utilityPopoutManager);
 
-  ipcMain.on('app:force-close', event => {
+  ipcMain.on('app:force-close', (event) => {
     if (!mainWindow || mainWindow.isDestroyed() || event.sender !== mainWindow.webContents) {
       return;
     }
@@ -515,7 +539,7 @@ function registerPrimaryInstance() {
     app.quit();
   });
 
-  ipcMain.on('app:cancel-close', event => {
+  ipcMain.on('app:cancel-close', (event) => {
     if (!mainWindow || mainWindow.isDestroyed() || event.sender !== mainWindow.webContents) {
       return;
     }
@@ -578,7 +602,7 @@ function registerPrimaryInstance() {
   });
 
   app.once('ready', () => {
-    void startup.run('initialization', async signal => {
+    void startup.run('initialization', async (signal) => {
       // deny-by-default permission posture. Install before any
       // window loads so the very first renderer request is already gated. Only the
       // main-frame clipboard read/write grants in `permissionHandlers` are allowed;
@@ -625,8 +649,12 @@ function registerPrimaryInstance() {
       const secretStore = createSecretStore({ dir: resolveSecretsDir(userDataDir), safeStorage });
       registerSecretHandlers(secretStore);
       const sqlLocalAvailable = nativeSqlEngineAvailable();
-      sqlLocalService = createSqlLocalService({ createHost: createSqlLocalHost, root: path.join(userDataDir, 'sql-local'), available: () => sqlLocalAvailable });
-      const sqlDbService = createSqlDbService({
+      sqlLocalService = createSqlLocalService({
+        createHost: createSqlLocalHost,
+        root: path.join(userDataDir, 'sql-local'),
+        available: () => sqlLocalAvailable,
+      });
+      sqlDbService = createSqlDbService({
         catalog: createConnectionCatalog(resolveConnectionCatalogPath(userDataDir)),
         secrets: secretStore,
         host: sqlHost,
@@ -660,7 +688,7 @@ function registerPrimaryInstance() {
   });
   // Not before-quit: the dirty-tab prompt can still cancel the quit there.
   const handleWillQuit = createQuitDisposalHandler(disposeMainResources, () => app.exit(0));
-  app.on('will-quit', event => {
+  app.on('will-quit', (event) => {
     startup.stop();
     handleWillQuit(event);
   });

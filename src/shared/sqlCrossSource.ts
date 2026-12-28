@@ -13,7 +13,15 @@
 import type { SqlEngineKind } from './sqlConnections';
 import type { LocalCopyColumn } from './sqlCopyToLocal';
 import { quoteSqlIdentifier } from './sqlQuote';
-import { isWriteSqlStatementOn, splitSqlStatements, sqlCodeOnly } from './sqlStatements';
+import {
+  isDuckDbIdentifierChar,
+  isDuckDbIdentifierStart,
+  isDuckDbWhitespace,
+  isWriteSqlStatementOn,
+  matchDollarQuoteTag,
+  splitSqlStatements,
+  sqlCodeOnly,
+} from './sqlStatements';
 
 export const MAX_CROSS_SOURCE_CALLS = 8;
 export const MAX_CROSS_SOURCE_ROWS = 100_000;
@@ -126,13 +134,13 @@ function lexDuckDbSql(sql: string): LexToken[] {
 
   while (i < n) {
     const ch = sql[i]!;
-    if (/\s/.test(ch)) {
+    if (isDuckDbWhitespace(ch)) {
       i += 1;
       continue;
     }
     if (ch === '-' && sql[i + 1] === '-') {
-      const nl = sql.indexOf('\n', i + 2);
-      i = nl < 0 ? n : nl + 1;
+      i += 2;
+      while (i < n && sql[i] !== '\n' && sql[i] !== '\r') i += 1;
       continue;
     }
     if (ch === '/' && sql[i + 1] === '*') {
@@ -187,9 +195,8 @@ function lexDuckDbSql(sql: string): LexToken[] {
       continue;
     }
     if (ch === '$') {
-      const match = /^\$([A-Za-z_][A-Za-z0-9_]*)?\$/.exec(sql.slice(i));
-      if (match) {
-        const tag = match[0];
+      const tag = matchDollarQuoteTag(sql, i, 'duckdb');
+      if (tag) {
         const start = i;
         const bodyStart = i + tag.length;
         const close = sql.indexOf(tag, bodyStart);
@@ -200,10 +207,10 @@ function lexDuckDbSql(sql: string): LexToken[] {
         }
       }
     }
-    if (/[A-Za-z_]/.test(ch)) {
+    if (isDuckDbIdentifierStart(ch)) {
       const start = i;
       i += 1;
-      while (i < n && /[A-Za-z0-9_$]/.test(sql[i]!)) i += 1;
+      while (i < n && isDuckDbIdentifierChar(sql[i])) i += 1;
       tokens.push({ kind: 'word', value: sql.slice(start, i).toUpperCase(), start, end: i });
       continue;
     }
@@ -237,7 +244,7 @@ function isPersistentViewOrMacroDefinition(tokens: ReadonlyArray<LexToken>): boo
 
 /** Fast lexer-accurate check for any `remote(...)` call outside strings, comments, and qualified identifiers. */
 export function containsRemoteTableCall(sql: string): boolean {
-  if (!/\bremote\s*\(/i.test(sql)) return false;
+  if (!/\bremote\b/i.test(sql)) return false;
   const tokens = lexDuckDbSql(sql);
   for (let i = 0; i < tokens.length; i += 1) {
     if (isRemoteCallTokenAt(tokens, i)) return true;
@@ -271,7 +278,7 @@ export function validateRemoteSubquery(subquery: string, engine?: SqlEngineKind)
     return 'remote(connection, query) is read-only; write, DDL, and administrative statements are blocked.';
   }
 
-  const stripped = sqlCodeOnly(single).replace(/^\(+/, '').trimStart();
+  const stripped = sqlCodeOnly(single, engine).replace(/^\(+/, '').trimStart();
   if (!/^(select|with|values|table)\b/i.test(stripped)) {
     return 'remote(connection, query) only allows read-only SELECT or WITH queries.';
   }
@@ -289,7 +296,7 @@ export function validateRemoteSubquery(subquery: string, engine?: SqlEngineKind)
  * Engine-specific subquery validation runs once the target connection's engine is resolved.
  */
 export function extractRemoteTableCalls(sql: string): RemoteTableCall[] {
-  if (!/\bremote\s*\(/i.test(sql)) return [];
+  if (!/\bremote\b/i.test(sql)) return [];
   const tokens = lexDuckDbSql(sql);
   const calls: RemoteTableCall[] = [];
 

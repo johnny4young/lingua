@@ -63,8 +63,21 @@ describe('splitSqlStatements', () => {
     ['SELECT 1 AS é$$; DROP TABLE t; SELECT 1 AS ó$$', 3],
     ['SELECT 1 --note\r; DROP TABLE t', 2],
     ['SELECT $é$ a;b $é$; SELECT 2', 2],
+    ["SELECT \u00A0$$ ' $$; DROP TABLE t; -- '", 2],
+    ["SELECT \u200B$$ ' $$; DROP TABLE t; -- '", 2],
+    ["SELECT \u2060$$ ' $$; DROP TABLE t; -- '", 2],
+    ["SELECT \u3000$$ ' $$; DROP TABLE t; -- '", 2],
+    ["SELECT \uFEFF$$ ' $$; DROP TABLE t; -- '", 2],
+    ["SELECT $\u00A0$ ' $\u00A0$; DROP TABLE t; -- '", 2],
+    ['SELECT 1 AS \u2028$$; DROP TABLE t; SELECT 1 AS \u2028$$', 3],
+    ['SELECT 1 AS a$\u00A0$$; DROP TABLE t; SELECT 1 AS b$\u00A0$$', 3],
+    ["SELECT \u00A0E'\\''; DROP TABLE t; -- '", 2],
   ])('matches DuckDB on %j', (sql, count) => {
     expect(splitSqlStatements(sql)).toHaveLength(count);
+  });
+
+  it('keeps Postgres treating U+00A0 as an identifier character before $$', () => {
+    expect(splitSqlStatements('SELECT 1 AS \u00A0$$; DROP TABLE t; SELECT 1 AS \u00A0$$', 'postgres')).toHaveLength(3);
   });
 });
 

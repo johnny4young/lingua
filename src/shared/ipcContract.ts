@@ -35,7 +35,15 @@ import type {
   ProjectTerminalExitEvent,
   ProjectTerminalStartResult,
 } from './projectTerminal';
-import type { LocalMcpStartResult, LocalMcpState } from './localMcp';
+import type {
+  LocalMcpApprovalCancelledEvent,
+  LocalMcpApprovalRequest,
+  LocalMcpCapabilities,
+  LocalMcpCapsuleVerifyRequest,
+  LocalMcpCapsuleVerifyResponse,
+  LocalMcpStartResult,
+  LocalMcpState,
+} from './localMcp';
 import type { SqlLocalReply } from './sqlLocal';
 import type {
   PythonDebuggerResponse,
@@ -77,10 +85,7 @@ import type {
   TrialStartInput,
   TrialStartResult,
 } from './licenseServerTypes';
-import type {
-  GlobalQuickLauncherConfig,
-  GlobalQuickLauncherState,
-} from './globalQuickLauncher';
+import type { GlobalQuickLauncherConfig, GlobalQuickLauncherState } from './globalQuickLauncher';
 import type {
   ScratchpadPackageMutationResult,
   ScratchpadPackagesState,
@@ -214,7 +219,10 @@ interface IpcInvokeContract {
 
   // ------------------------------------------------------------- formatters
   'format:gofmt': { args: [source: string]; result: FormatIpcResult };
-  'format:rustfmt': { args: [source: string, edition?: RustEditionPreference]; result: FormatIpcResult };
+  'format:rustfmt': {
+    args: [source: string, edition?: RustEditionPreference];
+    result: FormatIpcResult;
+  };
   'format:python': { args: [source: string]; result: FormatIpcResult };
 
   // ------------------------------------------------------ Python debugger
@@ -305,33 +313,65 @@ interface IpcInvokeContract {
   // ------------------------------------------------------ desktop database client
   'sql-db:catalog': { args: []; result: SqlDbCatalogView };
   'sql-db:save': {
-    args: [draft: import('./sqlConnections').SqlConnectionDraft, id: string | undefined, password: string | undefined, sshPassword?: string];
+    args: [
+      draft: import('./sqlConnections').SqlConnectionDraft,
+      id: string | undefined,
+      password: string | undefined,
+      sshPassword?: string,
+    ];
     result: SqlDbSaveResult;
   };
   'sql-db:delete': { args: [id: string]; result: { ok: boolean } };
   'sql-db:open-adhoc': {
-    args: [draft: import('./sqlConnections').SqlConnectionDraft, password: string | undefined, sshPassword?: string];
+    args: [
+      draft: import('./sqlConnections').SqlConnectionDraft,
+      password: string | undefined,
+      sshPassword?: string,
+    ];
     result: SqlDbSaveResult;
   };
-  'sql-db:session-password': { args: [id: string, password: string, kind?: import('./sqlDb').SqlDbSecretKind]; result: { ok: boolean } };
-  'sql-db:trust-host-key': { args: [host: string, port: number, fingerprint: string]; result: { ok: boolean } };
+  'sql-db:session-password': {
+    args: [id: string, password: string, kind?: import('./sqlDb').SqlDbSecretKind];
+    result: { ok: boolean };
+  };
+  'sql-db:trust-host-key': {
+    args: [host: string, port: number, fingerprint: string];
+    result: { ok: boolean };
+  };
   'sql-db:ssh-info': { args: [alias: string]; result: import('./sqlDb').SqlDbSshInfo };
   'sql-db:test': { args: [target: SqlDbTarget]; result: SqlDbTestResult };
   'sql-db:execute': {
     args: [runId: string, connectionId: string, sql: string, options: SqlDbRunOptions];
     result: SqlDbRunResult;
   };
-  'sql-db:fetch': { args: [runId: string, limit: number, maxBytes: number]; result: SqlDbFetchResult };
+  'sql-db:fetch': {
+    args: [runId: string, limit: number, maxBytes: number];
+    result: SqlDbFetchResult;
+  };
   'sql-db:cancel': { args: [runId: string]; result: { cancelled: boolean } };
   'sql-db:close-run': { args: [runId: string]; result: { ok: true } };
   'sql-db:estimate': { args: [connectionId: string, sql: string]; result: number | null };
   'sql-db:pick-file': { args: [kind: SqlDbFileKind]; result: SqlDbPickResult };
-  'sql-db:introspect': { args: [connectionId: string, request: SqlDbIntrospect]; result: SqlDbIntrospectResult };
-  'sql-db:import-file': { args: [source: import('./sqlDb').SqlDbImportSource]; result: import('./sqlDb').SqlDbImportResult };
+  'sql-db:introspect': {
+    args: [connectionId: string, request: SqlDbIntrospect];
+    result: SqlDbIntrospectResult;
+  };
+  'sql-db:import-file': {
+    args: [source: import('./sqlDb').SqlDbImportSource];
+    result: import('./sqlDb').SqlDbImportResult;
+  };
   'sql-db:import-env': { args: [rootId: string]; result: import('./sqlDb').SqlDbImportResult };
-  'sql-db:export': { args: []; result: Awaited<ReturnType<import('./sqlDb').SqlDbBridge['exportCatalog']>> };
+  'sql-db:export': {
+    args: [];
+    result: Awaited<ReturnType<import('./sqlDb').SqlDbBridge['exportCatalog']>>;
+  };
   'sql-db:apply-edits': {
-    args: [connectionId: string, table: import('./sqlDb').SqlDbEditTable, changes: import('./sqlRowEdits').RowEditChanges, confirmName?: string];
+    args: [
+      connectionId: string,
+      table: import('./sqlDb').SqlDbEditTable,
+      changes: import('./sqlRowEdits').RowEditChanges,
+      confirmName?: string,
+    ];
     result: import('./sqlDb').SqlDbApplyResult;
   };
   'sql-db:stage-remote': {
@@ -345,22 +385,49 @@ interface IpcInvokeContract {
 
   // ------------------------------------------------ native Local SQL engine
   'sql-local:status': { args: []; result: import('./sqlLocal').SqlLocalStatus };
-  'sql-local:open': { args: [persist: boolean]; result: SqlLocalReply<import('./sqlLocal').SqlLocalOpened> };
+  'sql-local:open': {
+    args: [persist: boolean];
+    result: SqlLocalReply<import('./sqlLocal').SqlLocalOpened>;
+  };
   'sql-local:connect': { args: [engineId: string]; result: SqlLocalReply<string> };
-  'sql-local:query': { args: [connectionId: string, sql: string]; result: SqlLocalReply<import('./sqlLocal').SqlLocalQueryResult> };
-  'sql-local:stream': { args: [connectionId: string, sql: string]; result: SqlLocalReply<import('./sqlLocal').SqlLocalStreamOpened> };
-  'sql-local:next': { args: [streamId: string]; result: SqlLocalReply<Array<Record<string, unknown>> | null> };
+  'sql-local:query': {
+    args: [connectionId: string, sql: string];
+    result: SqlLocalReply<import('./sqlLocal').SqlLocalQueryResult>;
+  };
+  'sql-local:stream': {
+    args: [connectionId: string, sql: string];
+    result: SqlLocalReply<import('./sqlLocal').SqlLocalStreamOpened>;
+  };
+  'sql-local:next': {
+    args: [streamId: string];
+    result: SqlLocalReply<Array<Record<string, unknown>> | null>;
+  };
   'sql-local:cancel': { args: [connectionId: string]; result: SqlLocalReply<boolean> };
   'sql-local:close-connection': { args: [connectionId: string]; result: SqlLocalReply<null> };
-  'sql-local:register-file': { args: [engineId: string, name: string, bytes: Uint8Array]; result: SqlLocalReply<null> };
-  'sql-local:register-empty-file': { args: [engineId: string, name: string]; result: SqlLocalReply<null> };
+  'sql-local:register-file': {
+    args: [engineId: string, name: string, bytes: Uint8Array];
+    result: SqlLocalReply<null>;
+  };
+  'sql-local:register-empty-file': {
+    args: [engineId: string, name: string];
+    result: SqlLocalReply<null>;
+  };
   'sql-local:drop-file': { args: [engineId: string, name: string]; result: SqlLocalReply<null> };
-  'sql-local:read-file': { args: [engineId: string, name: string]; result: SqlLocalReply<Uint8Array> };
+  'sql-local:read-file': {
+    args: [engineId: string, name: string];
+    result: SqlLocalReply<Uint8Array>;
+  };
   'sql-local:terminate': { args: [engineId: string, force: boolean]; result: SqlLocalReply<null> };
   'sql-local:clear-database': { args: []; result: SqlLocalReply<null> };
   'sql-local:database-bytes': { args: []; result: SqlLocalReply<number | null> };
-  'sql-local:mounted-folder': { args: []; result: import('./sqlLocal').SqlLocalMountedFolder | null };
-  'sql-local:mount-project': { args: [rootId: string]; result: import('./sqlLocal').SqlLocalMountResult };
+  'sql-local:mounted-folder': {
+    args: [];
+    result: import('./sqlLocal').SqlLocalMountedFolder | null;
+  };
+  'sql-local:mount-project': {
+    args: [rootId: string];
+    result: import('./sqlLocal').SqlLocalMountResult;
+  };
   'sql-local:pick-folder': { args: []; result: import('./sqlLocal').SqlLocalMountResult };
   'sql-local:unmount-folder': { args: []; result: { ok: true } };
 
@@ -387,7 +454,12 @@ interface IpcInvokeContract {
     result: ProjectTestDetectionResult;
   };
   'project-tests:run': {
-    args: [rootId: RootId, framework: ProjectTestFramework, runId: string, scope?: ProjectTestScope];
+    args: [
+      rootId: RootId,
+      framework: ProjectTestFramework,
+      runId: string,
+      scope?: ProjectTestScope,
+    ];
     result: ProjectTestRunResult;
   };
   'project-tests:stop': {
@@ -416,10 +488,22 @@ interface IpcInvokeContract {
   // ------------------------------------------------------ local MCP server
   'local-mcp:get-state': { args: []; result: LocalMcpState };
   'local-mcp:start': {
-    args: [rootId: RootId, acknowledgement: { readonly readOnlySourceAccess: true }];
+    args: [
+      rootId: RootId,
+      acknowledgement: { readonly readOnlySourceAccess: true },
+      capabilities?: Partial<LocalMcpCapabilities>,
+    ];
     result: LocalMcpStartResult;
   };
   'local-mcp:stop': { args: []; result: LocalMcpState };
+  'local-mcp:respond-approval': {
+    args: [requestId: string, approved: boolean];
+    result: { readonly ok: boolean };
+  };
+  'local-mcp:capsule-verify-result': {
+    args: [response: LocalMcpCapsuleVerifyResponse];
+    result: { readonly ok: boolean };
+  };
 
   // -------------------------------------------------------------- lsp: rust
   'lsp:resolve-target': { args: [rootId: RootId, uri: string]; result: RelativePath | null };
@@ -548,7 +632,12 @@ interface IpcInvokeContract {
     result: boolean;
   };
   'fs:write-document': {
-    args: [rootId: RootId, relativePath: RelativePath, content: string, expectedHash: string | null];
+    args: [
+      rootId: RootId,
+      relativePath: RelativePath,
+      content: string,
+      expectedHash: string | null,
+    ];
     result: DocumentWriteResult;
   };
   'fs:delete': {
@@ -769,6 +858,10 @@ interface IpcPushContract {
   'project-terminal:data': ProjectTerminalDataEvent;
   'project-terminal:exit': ProjectTerminalExitEvent;
   'local-mcp:state-changed': LocalMcpState;
+  'local-mcp:approval-request': LocalMcpApprovalRequest;
+  'local-mcp:approval-cancelled': LocalMcpApprovalCancelledEvent;
+  'local-mcp:capsule-verify-request': LocalMcpCapsuleVerifyRequest;
+  'local-mcp:capsule-verify-cancel': { readonly runId: string };
   'http:stream-progress': import('./httpWorkspaceSchema').HttpStreamProgress;
   'git:on-head-changed': GitHeadChangePayload;
   'git:on-head-watcher-failed': GitHeadWatcherFailurePayload;
@@ -919,6 +1012,8 @@ export const IPC_INVOKE_CHANNELS = [
   'local-mcp:get-state',
   'local-mcp:start',
   'local-mcp:stop',
+  'local-mcp:respond-approval',
+  'local-mcp:capsule-verify-result',
   'lsp:resolve-target',
   'lsp:rust:start',
   'lsp:rust:restart',
