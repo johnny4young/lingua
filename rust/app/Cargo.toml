@@ -11,7 +11,9 @@ name = "lingua"
 path = "src/main.rs"
 
 [dependencies]
+brotli-decompressor = "5"
 clap = "4"
+flate2 = "1"
 getrandom = "0.2"
 icu_collator = "2"
 num-bigint = "0.4"
@@ -22,6 +24,7 @@ sha1 = "0.10"
 sha2 = "0.10"
 unicode-normalization = "0.1"
 unicode-segmentation = "1"
+ureq = { version = "3", default-features = false, features = ["rustls"] }
 url = "2"
 helpcatalog-rs = { path = "../helpcatalog-rs", default-features = false }
 runcapsule-rs = { path = "../runcapsule-rs", default-features = false }

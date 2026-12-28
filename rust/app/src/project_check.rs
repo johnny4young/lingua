@@ -101,11 +101,11 @@ pub fn looks_secret_value(value: &str) -> bool {
     RE_LOOKS_SECRET_VALUE.is_match(value)
 }
 
-fn is_sensitive_http_header_name(name: &str) -> bool {
+pub fn is_sensitive_http_header_name(name: &str) -> bool {
     RE_SENSITIVE_HEADER.is_match(js_trim(name))
 }
 
-fn is_sensitive_query_param_name(name: &str) -> bool {
+pub fn is_sensitive_query_param_name(name: &str) -> bool {
     let key = js_trim(name);
     sensitivequeryparam_rs::port::is_sensitive_query_param_key(key.to_string()).unwrap_or(false)
         || looks_secret(key)

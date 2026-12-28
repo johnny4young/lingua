@@ -2,6 +2,7 @@ mod cli;
 mod cli_io;
 mod completion_install;
 mod completion_render;
+mod http_client;
 mod js_json;
 mod js_runner;
 mod original;

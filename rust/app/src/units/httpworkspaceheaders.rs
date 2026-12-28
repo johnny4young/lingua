@@ -1,18 +1,18 @@
-//! Glue from the front door to `httpworkspaceheaders-rs`: owns `lingua http`
-//! argument validation, `--help`, and `--env` file preflight in pure Rust,
-//! delegating live HTTP execution to the original.
+//! Glue from the front door to `httpworkspaceheaders-rs` and `http_client`:
+//! owns the entire `lingua http` command surface (argument validation,
+//! `--help`, environment layering, SSRF-guarded HTTP execution, captures,
+//! assertions, secret scrubbing, and batch reporting) in pure Rust.
 
 use std::ffi::OsString;
-use std::io::ErrorKind;
 use std::process::ExitCode;
 
 use clap::ArgMatches;
 
 use crate::cli_io::{
-    OutputOpts, emit_failure, extract_color_flag, finish_stdout, neutralize_control_characters,
-    render_cli_help, render_cli_notice, sniff_output_options,
+    OutputOpts, emit_failure, extract_color_flag, finish_stdout, render_cli_help,
+    sniff_output_options,
 };
-use serde_json::json;
+use crate::http_client::{HttpRunArgs, run_http_run_command};
 
 const HTTP_RUN_ALLOWED_FLAGS: &str = "--env, --var-from-env, --timeout, --max-body, --allow-private-hosts, --json, --quiet, --color, --help";
 
@@ -38,7 +38,7 @@ fn non_empty_inline<'a>(arg: &'a str, flag: &str) -> Result<&'a str, String> {
     Ok(value)
 }
 
-fn parse_env_var_name(raw: &str) -> Result<(), String> {
+fn parse_env_var_name(raw: &str) -> Result<String, String> {
     if raw.contains('=') {
         return Err(
             "--var-from-env takes an environment variable NAME, not NAME=value (keep secrets out of argv)."
@@ -56,10 +56,10 @@ fn parse_env_var_name(raw: &str) -> Result<(), String> {
             "--var-from-env has an invalid variable name \"{raw}\""
         ));
     }
-    Ok(())
+    Ok(raw.to_string())
 }
 
-fn parse_timeout(raw: &str) -> Result<(), String> {
+fn parse_timeout(raw: &str) -> Result<u64, String> {
     if raw.is_empty() || !raw.bytes().all(|b| b.is_ascii_digit()) {
         return Err(format!(
             "--timeout expects integer milliseconds; got \"{raw}\""
@@ -71,20 +71,20 @@ fn parse_timeout(raw: &str) -> Result<(), String> {
     if !(100..=300_000).contains(&ms) {
         return Err("--timeout must be between 100 and 300000 milliseconds".to_string());
     }
-    Ok(())
+    Ok(ms)
 }
 
-fn parse_max_body(raw: &str) -> Result<(), String> {
+fn parse_max_body(raw: &str) -> Result<usize, String> {
     if raw.is_empty() || !raw.bytes().all(|b| b.is_ascii_digit()) {
         return Err(format!("--max-body expects integer bytes; got \"{raw}\""));
     }
-    let Ok(bytes) = raw.parse::<u64>() else {
+    let Ok(bytes) = raw.parse::<usize>() else {
         return Err("--max-body must be between 0 and 4194304 bytes".to_string());
     };
     if bytes > 4 * 1024 * 1024 {
         return Err("--max-body must be between 0 and 4194304 bytes".to_string());
     }
-    Ok(())
+    Ok(bytes)
 }
 
 pub fn run(_command: &str, _matches: &ArgMatches) -> ExitCode {
@@ -144,9 +144,12 @@ pub fn run(_command: &str, _matches: &ArgMatches) -> ExitCode {
     let mut json = false;
     let mut quiet = false;
     let mut help = false;
-    let mut env_file: Option<&str> = None;
-    let mut has_var_from_env = false;
-    let mut positionals: Vec<&str> = Vec::new();
+    let mut allow_private_hosts = false;
+    let mut env_file: Option<String> = None;
+    let mut var_from_env: Vec<String> = Vec::new();
+    let mut timeout_ms: Option<u64> = None;
+    let mut max_body_bytes: Option<usize> = None;
+    let mut positionals: Vec<String> = Vec::new();
 
     let mut i = 1usize;
     while i < rest.len() {
@@ -155,7 +158,7 @@ pub fn run(_command: &str, _matches: &ArgMatches) -> ExitCode {
             "--help" | "-h" => help = true,
             "--json" => json = true,
             "--quiet" => quiet = true,
-            "--allow-private-hosts" => {}
+            "--allow-private-hosts" => allow_private_hosts = true,
             "--env" => {
                 if env_file.is_some() {
                     return emit_failure(
@@ -167,7 +170,7 @@ pub fn run(_command: &str, _matches: &ArgMatches) -> ExitCode {
                     );
                 }
                 match require_flag_value(rest, &mut i, "--env") {
-                    Ok(v) => env_file = Some(v),
+                    Ok(v) => env_file = Some(v.to_string()),
                     Err(detail) => {
                         return emit_failure(
                             fallback_opts,
@@ -190,7 +193,7 @@ pub fn run(_command: &str, _matches: &ArgMatches) -> ExitCode {
                     );
                 }
                 match non_empty_inline(a, "--env") {
-                    Ok(v) => env_file = Some(v),
+                    Ok(v) => env_file = Some(v.to_string()),
                     Err(detail) => {
                         return emit_failure(
                             fallback_opts,
@@ -205,14 +208,14 @@ pub fn run(_command: &str, _matches: &ArgMatches) -> ExitCode {
             "--var-from-env" => match require_flag_value(rest, &mut i, "--var-from-env")
                 .and_then(parse_env_var_name)
             {
-                Ok(()) => has_var_from_env = true,
+                Ok(name) => var_from_env.push(name),
                 Err(detail) => {
                     return emit_failure(fallback_opts, "lingua", 1, "invalid-arguments", &detail);
                 }
             },
             a if a.starts_with("--var-from-env=") => {
                 match non_empty_inline(a, "--var-from-env").and_then(parse_env_var_name) {
-                    Ok(()) => has_var_from_env = true,
+                    Ok(name) => var_from_env.push(name),
                     Err(detail) => {
                         return emit_failure(
                             fallback_opts,
@@ -226,7 +229,7 @@ pub fn run(_command: &str, _matches: &ArgMatches) -> ExitCode {
             }
             "--timeout" => {
                 match require_flag_value(rest, &mut i, "--timeout").and_then(parse_timeout) {
-                    Ok(()) => {}
+                    Ok(ms) => timeout_ms = Some(ms),
                     Err(detail) => {
                         return emit_failure(
                             fallback_opts,
@@ -240,7 +243,7 @@ pub fn run(_command: &str, _matches: &ArgMatches) -> ExitCode {
             }
             a if a.starts_with("--timeout=") => {
                 match non_empty_inline(a, "--timeout").and_then(parse_timeout) {
-                    Ok(()) => {}
+                    Ok(ms) => timeout_ms = Some(ms),
                     Err(detail) => {
                         return emit_failure(
                             fallback_opts,
@@ -254,7 +257,7 @@ pub fn run(_command: &str, _matches: &ArgMatches) -> ExitCode {
             }
             "--max-body" => {
                 match require_flag_value(rest, &mut i, "--max-body").and_then(parse_max_body) {
-                    Ok(()) => {}
+                    Ok(bytes) => max_body_bytes = Some(bytes),
                     Err(detail) => {
                         return emit_failure(
                             fallback_opts,
@@ -268,7 +271,7 @@ pub fn run(_command: &str, _matches: &ArgMatches) -> ExitCode {
             }
             a if a.starts_with("--max-body=") => {
                 match non_empty_inline(a, "--max-body").and_then(parse_max_body) {
-                    Ok(()) => {}
+                    Ok(bytes) => max_body_bytes = Some(bytes),
                     Err(detail) => {
                         return emit_failure(
                             fallback_opts,
@@ -291,7 +294,7 @@ pub fn run(_command: &str, _matches: &ArgMatches) -> ExitCode {
                     ),
                 );
             }
-            a => positionals.push(a),
+            a => positionals.push(a.to_string()),
         }
         i += 1;
     }
@@ -319,74 +322,13 @@ pub fn run(_command: &str, _matches: &ArgMatches) -> ExitCode {
     }
 
     let opts = OutputOpts { json, quiet, color };
-    if let Some(env_path) = env_file
-        && let Err(err) = std::fs::metadata(env_path)
-        && err.kind() == ErrorKind::NotFound
-    {
-        return emit_failure(
-            opts,
-            "lingua http run",
-            1,
-            "environment-read-failed",
-            &format!(
-                "Failed to read --env \"{env_path}\": ENOENT: no such file or directory, open '{env_path}'"
-            ),
-        );
-    }
-
-    // Keep the wired crate linked for upcoming native HTTP request execution.
-    let _ = httpworkspaceheaders_rs::port::is_header_sensitive;
-
-    if env_file.is_none()
-        && !has_var_from_env
-        && positionals
-            .iter()
-            .all(|p| std::fs::metadata(p).is_err_and(|e| e.kind() == ErrorKind::NotFound))
-    {
-        let results: Vec<serde_json::Value> = positionals
-            .iter()
-            .map(|p| {
-                let detail = format!(
-                    "Failed to read \"{p}\": ENOENT: no such file or directory, open '{p}'"
-                );
-                json!({
-                    "path": p,
-                    "ok": false,
-                    "exitCode": 1,
-                    "reason": "file-read-failed",
-                    "detail": detail,
-                })
-            })
-            .collect();
-        if opts.json {
-            let report = json!({
-                "ok": false,
-                "summary": {
-                    "total": results.len(),
-                    "passed": 0,
-                    "failed": results.len(),
-                },
-                "results": results,
-            });
-            let body = serde_json::to_string_pretty(&report).unwrap_or_default();
-            let _ = finish_stdout(&format!("{body}\n"));
-            return ExitCode::from(1);
-        }
-        if !opts.quiet {
-            use std::io::Write;
-            let mut stderr = std::io::stderr().lock();
-            for p in &positionals {
-                let safe_path = neutralize_control_characters(p);
-                let detail = format!(
-                    "Failed to read \"{p}\": ENOENT: no such file or directory, open '{p}'"
-                );
-                let safe_detail = neutralize_control_characters(&detail);
-                let fail_tag = render_cli_notice(opts.color, "FAIL", false);
-                let _ = writeln!(stderr, "{fail_tag} {safe_path}: {safe_detail}");
-            }
-        }
-        return ExitCode::from(1);
-    }
-
-    crate::original::run(&raw_os)
+    run_http_run_command(HttpRunArgs {
+        files: positionals,
+        env_file,
+        var_from_env,
+        timeout_ms,
+        max_body_bytes,
+        allow_private_hosts,
+        opts,
+    })
 }
