@@ -10,7 +10,7 @@
 | Surface | Path | State | Evidence |
 | --- | --- | --- | --- |
 | CLI black-box fixtures | `rust/app-cases/` (`rust/cli-inputs.jsonl`) | done | 416/416 passed (`--sandbox --stderr exact`) |
-| CLI Rust front-door | `rust/app/` | active | 416/416 passed (**30.8% fallback**, 288/416 cases answered natively in Rust) |
+| CLI Rust front-door | `rust/app/` | active | 416/416 passed (**4.1% fallback**, 399/416 cases answered natively in Rust) |
 
 ## Wave 0 — Pure `src/shared/` Leaves
 
@@ -36,6 +36,8 @@
 | `src/shared/utilities/urlComponent.ts` | `rust/urlcomponent-rs` | done | `diff` 530/530 exact; `gate` passed (186 held-out; 2 adapter objects kept in TS) |
 | `src/shared/utilities/qrCapacity.ts` | `rust/qrcapacity-rs` | done | `diff` 434/434 exact; `gate` passed (116 held-out, 100% coverage) |
 | `src/shared/utilities/stringInspect.ts` | `rust/stringinspect-rs` | done | `diff` 438/438 exact; `gate` passed (93 held-out; `stringInspectAdapter` kept in TS) |
+| `src/shared/reproPolicy.ts` | `rust/repropolicy-rs` | done | `diff` 1776/1776 exact; `gate` passed (456 held-out; 4 tuple/object exports kept in TS) |
+| `src/shared/sensitiveQueryParam.ts` | `rust/sensitivequeryparam-rs` | done | `diff` 257/257 exact; `gate` passed (99 held-out, 100% coverage) |
 | `src/shared/httpWorkspaceCaptures.ts` | planned | open | Next Wave 2 HTTP workspace unit |
 
 ## CLI Units & Wired Commands
@@ -43,14 +45,17 @@
 | Unit | Crate | Command(s) | State | Evidence |
 | --- | --- | --- | --- | --- |
 | `src/cli/helpCatalog.ts` | `rust/helpcatalog-rs` | `lingua`, `list`, `completion` | done | `diff` 1/1 exact; `gate` passed; wired into `rust/app` (`RUST_ANYTHING_UNIT_HELPCATALOG=original`) |
-| `src/shared/runCapsule.ts` | `rust/runcapsule-rs` | `capsule` (`validate` + arg validation) | done | Wired into `rust/app` (`RUST_ANYTHING_UNIT_RUNCAPSULE=original`) |
+| `src/shared/runCapsule.ts` | `rust/runcapsule-rs` | `capsule` (`validate` + `replay`/`verify`/`verify-suite` preflight) | done | Wired into `rust/app` (`RUST_ANYTHING_UNIT_RUNCAPSULE=original`) |
 | `src/shared/httpWorkspaceHeaders.ts` | `rust/httpworkspaceheaders-rs` | `http` (arg validation + `--env` preflight) | done | Wired into `rust/app` (`RUST_ANYTHING_UNIT_HTTPWORKSPACEHEADERS=original`) |
-| `src/shared/utilities/urlComponent.ts` | `rust/urlcomponent-rs` | `utility` (15 pure adapters + arg/option validation) | done | Wired into `rust/app` (`RUST_ANYTHING_UNIT_URLCOMPONENT=original`); fallback rate **30.8%** (`128/416`) |
+| `src/shared/utilities/urlComponent.ts` | `rust/urlcomponent-rs` | `utility` (15 pure adapters + arg/option validation) | done | Wired into `rust/app` (`RUST_ANYTHING_UNIT_URLCOMPONENT=original`) |
+| `src/shared/reproPolicy.ts` | `rust/repropolicy-rs` | `repro` (`pack`/`review`/`run` arg validation + ENOENT preflight) | done | Wired into `rust/app` (`RUST_ANYTHING_UNIT_REPROPOLICY=original`) |
+| `src/shared/sensitiveQueryParam.ts` | `rust/sensitivequeryparam-rs` | `project` (`check` arg validation + empty workspace check) | done | Wired into `rust/app` (`RUST_ANYTHING_UNIT_SENSITIVEQUERYPARAM=original`) |
+| `src/shared/envVarScopes.ts` | `rust/envvarscopes-rs` | `run` (arg validation + `--stdin`/`--env`/missing-target/`no-project-entry` preflight) | done | Wired into `rust/app` (`RUST_ANYTHING_UNIT_ENVVARSCOPES=original`); fallback rate **4.1%** (`17/416`) |
 
 ## Subsequent Waves (Planned)
 
-- **Wave 2+**: `src/shared/httpWorkspaceCaptures.ts`, `src/shared/httpWorkspaceAssertions.ts`, `src/shared/capsuleRegressionSuite.ts`, `src/shared/reproPolicy.ts`, `src/shared/reproEnvelope.ts`, `src/shared/utilities/{loremIpsum,uuid,cronPhrase}.ts`.
-- **CLI Commands & Wiring**: Wire `run` (51 cases), `capsule` live (`replay`/`verify`/`verify-suite`, ~37 cases), `repro` (17 cases), `project` (17 cases), `completion install` (~3 cases), and `http` live (~3 cases) into `rust/app`, driving fallback rate from 30.8% -> 0%, then `rust-anything app lift`.
+- **Wave 2+ (closing final 17 fallback cases toward 0% + `app lift`)**: live `run` subprocess execution (3 JS cases), live `capsule replay`/`verify` execution (4 cases), `completion install` (3 cases), non-empty `project check` HTTP/SQL validation (2 cases), and live `http run` (remaining cases), plus `src/shared/reproEnvelope.ts`, `src/shared/reproReceipt.ts`, `src/shared/httpWorkspaceCaptures.ts`, `src/shared/httpWorkspaceAssertions.ts`, `src/shared/capsuleRegressionSuite.ts`.
+- **Lift**: Drive fallback rate from 4.1% -> 0%, clear `rust-anything obligations . --check`, and run `rust-anything app lift .`.
 
 ## Out of Scope for Track 1A
 

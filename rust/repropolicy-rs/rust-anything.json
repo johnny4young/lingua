@@ -1,0 +1,164 @@
+{
+  "schema": "rust-anything/bridge@1",
+  "root": "../..",
+  "unit": "src/shared/reproPolicy.ts",
+  "language": "ts",
+  "kind": "napi",
+  "crate_name": "repropolicy-rs",
+  "exports": [
+    {
+      "name": "isRecord",
+      "file": "src/shared/reproPolicy.ts",
+      "line": 81,
+      "params": [
+        {
+          "name": "value",
+          "ts_type": "unknown",
+          "optional": false,
+          "rest": false
+        }
+      ],
+      "returns": "value is Record<string, unknown>",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false
+    },
+    {
+      "name": "findUnknownKey",
+      "file": "src/shared/reproPolicy.ts",
+      "line": 86,
+      "params": [
+        {
+          "name": "value",
+          "ts_type": "Record<string, unknown>",
+          "optional": false,
+          "rest": false
+        },
+        {
+          "name": "allowed",
+          "ts_type": "readonly string[]",
+          "optional": false,
+          "rest": false
+        }
+      ],
+      "returns": "string | null",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false
+    },
+    {
+      "name": "parseReproPolicy",
+      "file": "src/shared/reproPolicy.ts",
+      "line": 118,
+      "params": [
+        {
+          "name": "raw",
+          "ts_type": "unknown",
+          "optional": false,
+          "rest": false
+        }
+      ],
+      "returns": "(| { readonly ok: true; readonly value: ReproPolicyV1 }\n  | { readonly ok: false; readonly reason: ('invalid-shape' | 'unknown-key' | 'unsupported-value' | 'limit-out-of-range'); readonly detail: string })",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false
+    },
+    {
+      "name": "narrowReproPolicy",
+      "file": "src/shared/reproPolicy.ts",
+      "line": 211,
+      "params": [
+        {
+          "name": "requested",
+          "ts_type": "ReproPolicyV1",
+          "optional": false,
+          "rest": false
+        },
+        {
+          "name": "localCeiling",
+          "ts_type": "ReproPolicyV1",
+          "optional": false,
+          "rest": false
+        }
+      ],
+      "returns": "ReproPolicyV1",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false
+    },
+    {
+      "name": "isReproPolicyWithin",
+      "file": "src/shared/reproPolicy.ts",
+      "line": 242,
+      "params": [
+        {
+          "name": "inner",
+          "ts_type": "ReproPolicyV1",
+          "optional": false,
+          "rest": false
+        },
+        {
+          "name": "outer",
+          "ts_type": "ReproPolicyV1",
+          "optional": false,
+          "rest": false
+        }
+      ],
+      "returns": "boolean",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false
+    },
+    {
+      "name": "computeReproPolicyDigest",
+      "file": "src/shared/reproPolicy.ts",
+      "line": 287,
+      "params": [
+        {
+          "name": "policy",
+          "ts_type": "ReproPolicyV1",
+          "optional": false,
+          "rest": false
+        }
+      ],
+      "returns": "Promise<string>",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false
+    }
+  ],
+  "classes": [],
+  "js_only": [
+    {
+      "name": "requiredReproControls",
+      "file": "src/shared/reproPolicy.ts",
+      "line": 248,
+      "reason": "uses `REPRO_CONTROLS`, a type the bridge cannot see through: a class or library type crosses as a plain JSON object"
+    },
+    {
+      "name": "resolveReproEffectivePolicy",
+      "file": "src/shared/reproPolicy.ts",
+      "line": 330,
+      "reason": "uses `ReproBackendProbe`, which mentions `REPRO_CONTROLS`, a class or library type"
+    },
+    {
+      "name": "computeReproEffectivePolicyDigest",
+      "file": "src/shared/reproPolicy.ts",
+      "line": 356,
+      "reason": "uses `ReproEffectivePolicy`, which mentions `REPRO_CONTROLS`, a class or library type"
+    },
+    {
+      "name": "DEFAULT_REPRO_REQUEST",
+      "file": "src/shared/reproPolicy.ts",
+      "line": 44,
+      "reason": "an object that can hold functions"
+    }
+  ],
+  "end_state": "scaffold"
+}

@@ -4,9 +4,12 @@ use std::process::ExitCode;
 
 use clap::ArgMatches;
 
+mod envvarscopes;
 mod helpcatalog;
 mod httpworkspaceheaders;
+mod repropolicy;
 mod runcapsule;
+mod sensitivequeryparam;
 mod urlcomponent;
 
 /// `RUST_ANYTHING_UNIT_<NAME>=original` sends that unit back to the original.
@@ -24,6 +27,11 @@ pub fn dispatch(command: &str, matches: &ArgMatches) -> Option<ExitCode> {
             Some(httpworkspaceheaders::run(command, matches))
         }
         "utility" if !sent_to_original("URLCOMPONENT") => Some(urlcomponent::run(command, matches)),
+        "repro" if !sent_to_original("REPROPOLICY") => Some(repropolicy::run(command, matches)),
+        "project" if !sent_to_original("SENSITIVEQUERYPARAM") => {
+            Some(sensitivequeryparam::run(command, matches))
+        }
+        "run" if !sent_to_original("ENVVARSCOPES") => Some(envvarscopes::run(command, matches)),
         _ => None,
     }
 }

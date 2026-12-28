@@ -1,0 +1,1504 @@
+{
+  "unit": "src/shared/reproPolicy.ts",
+  "files": 10,
+  "fingerprint": "bcbb557e7e226ef6",
+  "file_sha256": {
+    "src/shared/capsuleRuntime.ts": "0f1737ab7dd9d75767145de3aaa0451d64d67e3a7255da438cba6d520e31282e",
+    "src/shared/capsuleVerification.ts": "2076ee0ff23aecf7a1394898226019ea1b57de0bfdf856638fc6b94db1786a0f",
+    "src/shared/contentHash.ts": "ddfbf9fbcf3879f50eb00a55eff7f7cd0c691836bd54de3d16c61f8c07ea870d",
+    "src/shared/languageFamilies.ts": "df12593fc78b8bb54ace815f0c2c51082adda268aa97b14bdf4cd614c1edcc1f",
+    "src/shared/redaction.ts": "6754e0eee366b18b3142ab1f4035df8cd0a322ade5e9a3ba9c961270fbc460e8",
+    "src/shared/reproPolicy.ts": "f50926329a14c6ea0757df49fe90eb0437cd423c0938bd6920f086bbcca45e04",
+    "src/shared/runCapsule.ts": "e00693a3ffb9df24fa929da7af3870ca0fea565f5a4bd25649cf7622609b934f",
+    "src/shared/runnerLimits.ts": "306f7ed80d76b21187703cf07a715ce6a51802b80c0da5f1c15681b4b1b37196",
+    "src/shared/runtimeModes.ts": "68e5f14c457b194836785731a5fdc2568d0fbb8feba51504edb0b735d62507b8",
+    "src/shared/utf8.ts": "7207ed857aaf906a171b2d48a8e74a1495fe330dd8bf0d265e199a691f0db098"
+  },
+  "closure": 2,
+  "producer": {
+    "version": "6.4.1",
+    "sha256": "2af4480127e9a03addfcf72aac183c8f0a18b9dfa2ba92c65674e00be84943f5",
+    "target": "aarch64-macos"
+  },
+  "loosened": {
+    "float_tolerance": null,
+    "ignore_key_order": false,
+    "messages": false,
+    "no_messages": false
+  },
+  "time_zone": {
+    "TZ": null,
+    "localtime": "America/Bogota"
+  },
+  "locale": {
+    "LC_ALL": null,
+    "LC_CTYPE": null,
+    "LC_MESSAGES": null,
+    "LANG": "en_US.UTF-8"
+  },
+  "cases": 1776,
+  "cases_hash": "1a53154938be6614",
+  "coverage": {
+    "lines": 1561,
+    "reached": 974,
+    "files": [
+      {
+        "file": "src/shared/capsuleRuntime.ts",
+        "lines": 47,
+        "reached": 30,
+        "missed": "28-29, 31-33, 41-52"
+      },
+      {
+        "file": "src/shared/capsuleVerification.ts",
+        "lines": 68,
+        "reached": 25,
+        "missed": "19-38, 43-51, 53-60, 67-72"
+      },
+      {
+        "file": "src/shared/contentHash.ts",
+        "lines": 22,
+        "reached": 17,
+        "missed": "5-6, 10-12"
+      },
+      {
+        "file": "src/shared/languageFamilies.ts",
+        "lines": 70,
+        "reached": 62,
+        "missed": "60-63, 71-74"
+      },
+      {
+        "file": "src/shared/redaction.ts",
+        "lines": 119,
+        "reached": 94,
+        "missed": "72-74, 87-91, 109-125"
+      },
+      {
+        "file": "src/shared/reproPolicy.ts",
+        "lines": 333,
+        "reached": 282,
+        "missed": "249-261, 331-353, 357-371"
+      },
+      {
+        "file": "src/shared/runCapsule.ts",
+        "lines": 676,
+        "reached": 304,
+        "missed": "163-168, 171-173, 202-206, 208-226, 252, 254-258, 260-264, 266-292, 294-298, 300-316, 364-399, 432-671, 685-687"
+      },
+      {
+        "file": "src/shared/runnerLimits.ts",
+        "lines": 38,
+        "reached": 38,
+        "missed": ""
+      },
+      {
+        "file": "src/shared/runtimeModes.ts",
+        "lines": 132,
+        "reached": 84,
+        "missed": "36-37, 41-42, 57-58, 69-70, 78-79, 89-97, 101-103, 113-125, 132-144"
+      },
+      {
+        "file": "src/shared/utf8.ts",
+        "lines": 56,
+        "reached": 38,
+        "missed": "31-36, 48-54, 57-61"
+      }
+    ]
+  },
+  "generated": 1776,
+  "dropped": 0,
+  "inapplicable": 0,
+  "explored": [],
+  "sources": true,
+  "ran": [
+    "src/shared/capsuleRuntime.ts",
+    "src/shared/capsuleVerification.ts",
+    "src/shared/contentHash.ts",
+    "src/shared/languageFamilies.ts",
+    "src/shared/redaction.ts",
+    "src/shared/reproPolicy.ts",
+    "src/shared/runCapsule.ts",
+    "src/shared/runnerLimits.ts",
+    "src/shared/runtimeModes.ts",
+    "src/shared/utf8.ts"
+  ],
+  "reach": {
+    "outcomes": 456,
+    "reached": 82,
+    "unreached": [
+      {
+        "file": "src/shared/contentHash.ts",
+        "line": 4,
+        "column": 8,
+        "condition": "subtle",
+        "never": "false"
+      },
+      {
+        "file": "src/shared/contentHash.ts",
+        "line": 4,
+        "column": 18,
+        "condition": "typeof subtle.digest !== 'function'",
+        "never": "true"
+      },
+      {
+        "file": "src/shared/contentHash.ts",
+        "line": 7,
+        "column": 32,
+        "condition": "ArrayBuffer.isView(bytes)",
+        "never": "false"
+      },
+      {
+        "file": "src/shared/contentHash.ts",
+        "line": 8,
+        "column": 7,
+        "condition": "bytes.buffer instanceof ArrayBuffer",
+        "never": "false"
+      },
+      {
+        "file": "src/shared/reproPolicy.ts",
+        "line": 107,
+        "column": 5,
+        "condition": "Number.isInteger(value)",
+        "never": "false"
+      },
+      {
+        "file": "src/shared/reproPolicy.ts",
+        "line": 106,
+        "column": 5,
+        "condition": "typeof value === 'number'",
+        "never": "false"
+      },
+      {
+        "file": "src/shared/reproPolicy.ts",
+        "line": 251,
+        "column": 7,
+        "condition": "case 'memory-limit'",
+        "never": "run"
+      },
+      {
+        "file": "src/shared/reproPolicy.ts",
+        "line": 253,
+        "column": 7,
+        "condition": "case 'disk-limit'",
+        "never": "run"
+      },
+      {
+        "file": "src/shared/reproPolicy.ts",
+        "line": 255,
+        "column": 7,
+        "condition": "case 'denial-evidence'",
+        "never": "run"
+      },
+      {
+        "file": "src/shared/reproPolicy.ts",
+        "line": 257,
+        "column": 7,
+        "condition": "default",
+        "never": "run"
+      },
+      {
+        "file": "src/shared/runCapsule.ts",
+        "line": 378,
+        "column": 7,
+        "condition": "catch",
+        "never": "run"
+      },
+      {
+        "file": "src/shared/runCapsule.ts",
+        "line": 442,
+        "column": 5,
+        "condition": "catch",
+        "never": "run"
+      }
+    ],
+    "never_evaluated": [
+      {
+        "file": "src/shared/capsuleRuntime.ts",
+        "line": 28,
+        "column": 10,
+        "condition": "mode === 'worker'",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/capsuleRuntime.ts",
+        "line": 32,
+        "column": 10,
+        "condition": "typeof value === 'string'",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/capsuleRuntime.ts",
+        "line": 32,
+        "column": 39,
+        "condition": "(CAPSULE_RUNTIMES as readonly string[]).includes(value)",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/capsuleRuntime.ts",
+        "line": 42,
+        "column": 7,
+        "condition": "isCapsuleRuntime(recorded)",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/capsuleRuntime.ts",
+        "line": 45,
+        "column": 7,
+        "condition": "isJavaScriptFamily(language)",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/capsuleRuntime.ts",
+        "line": 46,
+        "column": 12,
+        "condition": "isRuntimeMode(runtimeMode)",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/capsuleRuntime.ts",
+        "line": 48,
+        "column": 7,
+        "condition": "capsule.environment.platform !== 'web'",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/capsuleRuntime.ts",
+        "line": 49,
+        "column": 7,
+        "condition": "language === 'python'",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/capsuleRuntime.ts",
+        "line": 50,
+        "column": 7,
+        "condition": "language === 'ruby'",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/capsuleVerification.ts",
+        "line": 23,
+        "column": 7,
+        "condition": "capsule.result.status !== 'success'",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/capsuleVerification.ts",
+        "line": 25,
+        "column": 5,
+        "condition": "capsule.privacy.omittedFields.some(field => /^(source|input)...",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/capsuleVerification.ts",
+        "line": 26,
+        "column": 7,
+        "condition": "/^(source|input)(\\.|$)|^result\\.(stdout|stderr|lineResults|r...",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/capsuleVerification.ts",
+        "line": 30,
+        "column": 45,
+        "condition": "capsule.result.richOutputs?.length",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/capsuleVerification.ts",
+        "line": 30,
+        "column": 7,
+        "condition": "capsule.result.lineResults?.length",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/capsuleVerification.ts",
+        "line": 33,
+        "column": 5,
+        "condition": "utf8ByteLength(capsule.result.stdout ?? '') > maxStreamBytes",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/capsuleVerification.ts",
+        "line": 33,
+        "column": 20,
+        "condition": "capsule.result.stdout",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/capsuleVerification.ts",
+        "line": 34,
+        "column": 5,
+        "condition": "utf8ByteLength(capsule.result.stderr ?? '') > maxStreamBytes",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/capsuleVerification.ts",
+        "line": 34,
+        "column": 20,
+        "condition": "capsule.result.stderr",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/capsuleVerification.ts",
+        "line": 48,
+        "column": 19,
+        "condition": "recorded !== undefined",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/capsuleVerification.ts",
+        "line": 48,
+        "column": 45,
+        "condition": "recorded !== runtime",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/capsuleVerification.ts",
+        "line": 49,
+        "column": 21,
+        "condition": "unknown",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/capsuleVerification.ts",
+        "line": 49,
+        "column": 33,
+        "condition": "runtime",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/capsuleVerification.ts",
+        "line": 49,
+        "column": 43,
+        "condition": "WASM_ENGINES.has(runtime)",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/capsuleVerification.ts",
+        "line": 49,
+        "column": 71,
+        "condition": "language === 'python'",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/capsuleVerification.ts",
+        "line": 49,
+        "column": 96,
+        "condition": "language === 'go'",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/capsuleVerification.ts",
+        "line": 50,
+        "column": 10,
+        "condition": "divergent",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/capsuleVerification.ts",
+        "line": 56,
+        "column": 18,
+        "condition": "capsule.result.status === actual.status",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/capsuleVerification.ts",
+        "line": 57,
+        "column": 18,
+        "condition": "(capsule.result.stdout ?? '') === actual.stdout",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/capsuleVerification.ts",
+        "line": 57,
+        "column": 19,
+        "condition": "capsule.result.stdout",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/capsuleVerification.ts",
+        "line": 58,
+        "column": 18,
+        "condition": "(capsule.result.stderr ?? '') === actual.stderr",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/capsuleVerification.ts",
+        "line": 58,
+        "column": 19,
+        "condition": "capsule.result.stderr",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/capsuleVerification.ts",
+        "line": 59,
+        "column": 31,
+        "condition": "stdout",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/capsuleVerification.ts",
+        "line": 59,
+        "column": 21,
+        "condition": "status",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/capsuleVerification.ts",
+        "line": 68,
+        "column": 5,
+        "condition": "capsuleEngineDivergence(capsule) ?? capsuleVerificationBlock...",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/capsuleVerification.ts",
+        "line": 68,
+        "column": 5,
+        "condition": "capsuleEngineDivergence(capsule)",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/capsuleVerification.ts",
+        "line": 70,
+        "column": 6,
+        "condition": "capsule.tab.runtimeMode === 'browser-preview'",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/contentHash.ts",
+        "line": 11,
+        "column": 7,
+        "condition": "bytes instanceof ArrayBuffer",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/languageFamilies.ts",
+        "line": 62,
+        "column": 10,
+        "condition": "typeof language === 'string'",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/languageFamilies.ts",
+        "line": 62,
+        "column": 42,
+        "condition": "JS_FAMILY_LANGUAGES.has(language)",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/languageFamilies.ts",
+        "line": 73,
+        "column": 10,
+        "condition": "typeof language === 'string'",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/languageFamilies.ts",
+        "line": 73,
+        "column": 42,
+        "condition": "WORKER_RUNNER_LANGUAGES.has(language)",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/redaction.ts",
+        "line": 73,
+        "column": 41,
+        "condition": "lower.includes(deny)",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/redaction.ts",
+        "line": 87,
+        "column": 7,
+        "condition": "value === null",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/redaction.ts",
+        "line": 89,
+        "column": 7,
+        "condition": "t === 'string'",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/redaction.ts",
+        "line": 89,
+        "column": 25,
+        "condition": "t === 'number'",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/redaction.ts",
+        "line": 89,
+        "column": 43,
+        "condition": "t === 'boolean'",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/redaction.ts",
+        "line": 114,
+        "column": 9,
+        "condition": "keyLooksSensitive(key)",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/redaction.ts",
+        "line": 118,
+        "column": 9,
+        "condition": "valueLooksSensitive(value)",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/reproPolicy.ts",
+        "line": 252,
+        "column": 16,
+        "condition": "policy.limits.memoryBytes !== null",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/reproPolicy.ts",
+        "line": 254,
+        "column": 16,
+        "condition": "policy.limits.diskBytes !== null",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/reproPolicy.ts",
+        "line": 256,
+        "column": 16,
+        "condition": "policy.evidence.denials === 'required'",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/reproPolicy.ts",
+        "line": 337,
+        "column": 14,
+        "condition": "probe.controls[control]",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/reproPolicy.ts",
+        "line": 338,
+        "column": 15,
+        "condition": "required.has(control)",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/reproPolicy.ts",
+        "line": 341,
+        "column": 23,
+        "condition": "status.required",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/reproPolicy.ts",
+        "line": 341,
+        "column": 42,
+        "condition": "status.support !== 'enforced'",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/reproPolicy.ts",
+        "line": 343,
+        "column": 7,
+        "condition": "missing.length > 0",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/runCapsule.ts",
+        "line": 163,
+        "column": 7,
+        "condition": "bytes < 10_240",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/runCapsule.ts",
+        "line": 164,
+        "column": 7,
+        "condition": "bytes < 102_400",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/runCapsule.ts",
+        "line": 165,
+        "column": 7,
+        "condition": "bytes < 1_048_576",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/runCapsule.ts",
+        "line": 166,
+        "column": 7,
+        "condition": "bytes < 4_194_304",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/runCapsule.ts",
+        "line": 172,
+        "column": 10,
+        "condition": "Boolean(value)",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/runCapsule.ts",
+        "line": 172,
+        "column": 28,
+        "condition": "typeof value === 'object'",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/runCapsule.ts",
+        "line": 205,
+        "column": 21,
+        "condition": "inputArgs.capsuleId",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/runCapsule.ts",
+        "line": 206,
+        "column": 30,
+        "condition": "inputArgs.createdAtMs",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/runCapsule.ts",
+        "line": 218,
+        "column": 12,
+        "condition": "inputArgs.input",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/runCapsule.ts",
+        "line": 255,
+        "column": 7,
+        "condition": "typeof stdout === 'string'",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/runCapsule.ts",
+        "line": 255,
+        "column": 37,
+        "condition": "utf8ByteLength(stdout) > MAX_STREAM_BYTES",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/runCapsule.ts",
+        "line": 261,
+        "column": 7,
+        "condition": "typeof stderr === 'string'",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/runCapsule.ts",
+        "line": 261,
+        "column": 37,
+        "condition": "utf8ByteLength(stderr) > MAX_STREAM_BYTES",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/runCapsule.ts",
+        "line": 274,
+        "column": 7,
+        "condition": "dependencySummary !== undefined",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/runCapsule.ts",
+        "line": 274,
+        "column": 42,
+        "condition": "dependencySummary !== null",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/runCapsule.ts",
+        "line": 277,
+        "column": 8,
+        "condition": "Array.isArray(dependencySummary)",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/runCapsule.ts",
+        "line": 276,
+        "column": 7,
+        "condition": "typeof dependencySummary === 'object'",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/runCapsule.ts",
+        "line": 283,
+        "column": 11,
+        "condition": "dropped.length > 0",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/runCapsule.ts",
+        "line": 296,
+        "column": 9,
+        "condition": "stdout !== undefined",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/runCapsule.ts",
+        "line": 297,
+        "column": 9,
+        "condition": "stderr !== undefined",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/runCapsule.ts",
+        "line": 305,
+        "column": 11,
+        "condition": "dependencySummary !== undefined",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/runCapsule.ts",
+        "line": 370,
+        "column": 32,
+        "condition": "from < toVersion",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/runCapsule.ts",
+        "line": 372,
+        "column": 10,
+        "condition": "migrate",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/runCapsule.ts",
+        "line": 382,
+        "column": 11,
+        "condition": "err instanceof Error",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/runCapsule.ts",
+        "line": 386,
+        "column": 46,
+        "condition": "Array.isArray(next)",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/runCapsule.ts",
+        "line": 386,
+        "column": 10,
+        "condition": "next",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/runCapsule.ts",
+        "line": 386,
+        "column": 18,
+        "condition": "typeof next !== 'object'",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/runCapsule.ts",
+        "line": 390,
+        "column": 9,
+        "condition": "upgraded.version !== from + 1",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/runCapsule.ts",
+        "line": 432,
+        "column": 7,
+        "condition": "typeof json !== 'string'",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/runCapsule.ts",
+        "line": 432,
+        "column": 35,
+        "condition": "json.length === 0",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/runCapsule.ts",
+        "line": 436,
+        "column": 7,
+        "condition": "byteLength > MAX_CAPSULE_BYTES",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/runCapsule.ts",
+        "line": 446,
+        "column": 15,
+        "condition": "err instanceof Error",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/runCapsule.ts",
+        "line": 449,
+        "column": 42,
+        "condition": "Array.isArray(raw)",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/runCapsule.ts",
+        "line": 449,
+        "column": 8,
+        "condition": "raw",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/runCapsule.ts",
+        "line": 449,
+        "column": 15,
+        "condition": "typeof raw !== 'object'",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/runCapsule.ts",
+        "line": 456,
+        "column": 6,
+        "condition": "Number.isInteger(rawVersion)",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/runCapsule.ts",
+        "line": 455,
+        "column": 5,
+        "condition": "typeof rawVersion !== 'number'",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/runCapsule.ts",
+        "line": 457,
+        "column": 5,
+        "condition": "rawVersion < 1",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/runCapsule.ts",
+        "line": 467,
+        "column": 7,
+        "condition": "rawVersion > CURRENT_RUN_CAPSULE_VERSION",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/runCapsule.ts",
+        "line": 478,
+        "column": 7,
+        "condition": "rawVersion < CURRENT_RUN_CAPSULE_VERSION",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/runCapsule.ts",
+        "line": 485,
+        "column": 10,
+        "condition": "migrated.ok",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/runCapsule.ts",
+        "line": 509,
+        "column": 11,
+        "condition": "key in candidate",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/runCapsule.ts",
+        "line": 519,
+        "column": 5,
+        "condition": "typeof candidate.capsuleId !== 'string'",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/runCapsule.ts",
+        "line": 520,
+        "column": 5,
+        "condition": "typeof candidate.createdAt !== 'string'",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/runCapsule.ts",
+        "line": 521,
+        "column": 5,
+        "condition": "typeof candidate.appVersion !== 'string'",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/runCapsule.ts",
+        "line": 530,
+        "column": 8,
+        "condition": "isRecord(candidate.tab)",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/runCapsule.ts",
+        "line": 539,
+        "column": 5,
+        "condition": "typeof tab.name !== 'string'",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/runCapsule.ts",
+        "line": 540,
+        "column": 5,
+        "condition": "typeof tab.language !== 'string'",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/runCapsule.ts",
+        "line": 541,
+        "column": 5,
+        "condition": "typeof tab.runtimeMode !== 'string'",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/runCapsule.ts",
+        "line": 542,
+        "column": 5,
+        "condition": "typeof tab.workflowMode !== 'string'",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/runCapsule.ts",
+        "line": 550,
+        "column": 8,
+        "condition": "isRecord(candidate.source)",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/runCapsule.ts",
+        "line": 558,
+        "column": 7,
+        "condition": "typeof source.content !== 'string'",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/runCapsule.ts",
+        "line": 558,
+        "column": 45,
+        "condition": "typeof source.contentHash !== 'string'",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/runCapsule.ts",
+        "line": 565,
+        "column": 8,
+        "condition": "isRecord(candidate.result)",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/runCapsule.ts",
+        "line": 574,
+        "column": 5,
+        "condition": "result.status === 'success'",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/runCapsule.ts",
+        "line": 575,
+        "column": 5,
+        "condition": "result.status === 'error'",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/runCapsule.ts",
+        "line": 576,
+        "column": 5,
+        "condition": "result.status === 'timeout'",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/runCapsule.ts",
+        "line": 577,
+        "column": 5,
+        "condition": "result.status === 'stopped'",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/runCapsule.ts",
+        "line": 578,
+        "column": 8,
+        "condition": "validStatus",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/runCapsule.ts",
+        "line": 578,
+        "column": 23,
+        "condition": "typeof result.durationMs !== 'number'",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/runCapsule.ts",
+        "line": 592,
+        "column": 43,
+        "condition": "Array.isArray(result.diagnostics)",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/runCapsule.ts",
+        "line": 591,
+        "column": 43,
+        "condition": "Array.isArray(result.richOutputs)",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/runCapsule.ts",
+        "line": 590,
+        "column": 43,
+        "condition": "Array.isArray(result.lineResults)",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/runCapsule.ts",
+        "line": 586,
+        "column": 6,
+        "condition": "result.stdout !== undefined",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/runCapsule.ts",
+        "line": 586,
+        "column": 37,
+        "condition": "typeof result.stdout !== 'string'",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/runCapsule.ts",
+        "line": 587,
+        "column": 6,
+        "condition": "result.stderr !== undefined",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/runCapsule.ts",
+        "line": 587,
+        "column": 37,
+        "condition": "typeof result.stderr !== 'string'",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/runCapsule.ts",
+        "line": 588,
+        "column": 6,
+        "condition": "result.errorMessage !== undefined",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/runCapsule.ts",
+        "line": 589,
+        "column": 7,
+        "condition": "typeof result.errorMessage !== 'string'",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/runCapsule.ts",
+        "line": 590,
+        "column": 6,
+        "condition": "result.lineResults !== undefined",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/runCapsule.ts",
+        "line": 591,
+        "column": 6,
+        "condition": "result.richOutputs !== undefined",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/runCapsule.ts",
+        "line": 592,
+        "column": 6,
+        "condition": "result.diagnostics !== undefined",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/runCapsule.ts",
+        "line": 600,
+        "column": 8,
+        "condition": "isRecord(candidate.environment)",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/runCapsule.ts",
+        "line": 610,
+        "column": 6,
+        "condition": "environment.platform !== 'web'",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/runCapsule.ts",
+        "line": 610,
+        "column": 40,
+        "condition": "environment.platform !== 'desktop'",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/runCapsule.ts",
+        "line": 611,
+        "column": 5,
+        "condition": "typeof environment.runner !== 'string'",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/runCapsule.ts",
+        "line": 612,
+        "column": 6,
+        "condition": "environment.runtime !== undefined",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/runCapsule.ts",
+        "line": 612,
+        "column": 43,
+        "condition": "typeof environment.runtime !== 'string'",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/runCapsule.ts",
+        "line": 613,
+        "column": 6,
+        "condition": "git !== undefined",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/runCapsule.ts",
+        "line": 614,
+        "column": 9,
+        "condition": "isRecord(git)",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/runCapsule.ts",
+        "line": 615,
+        "column": 10,
+        "condition": "git.branch !== undefined",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/runCapsule.ts",
+        "line": 615,
+        "column": 38,
+        "condition": "typeof git.branch !== 'string'",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/runCapsule.ts",
+        "line": 616,
+        "column": 10,
+        "condition": "git.commit !== undefined",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/runCapsule.ts",
+        "line": 616,
+        "column": 38,
+        "condition": "typeof git.commit !== 'string'",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/runCapsule.ts",
+        "line": 624,
+        "column": 8,
+        "condition": "isRecord(candidate.input)",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/runCapsule.ts",
+        "line": 632,
+        "column": 7,
+        "condition": "input.stdin !== undefined",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/runCapsule.ts",
+        "line": 632,
+        "column": 36,
+        "condition": "typeof input.stdin !== 'string'",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/runCapsule.ts",
+        "line": 643,
+        "column": 9,
+        "condition": "input.args.some((arg) => typeof arg !== 'string')",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/runCapsule.ts",
+        "line": 640,
+        "column": 6,
+        "condition": "input.setName !== undefined",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/runCapsule.ts",
+        "line": 640,
+        "column": 37,
+        "condition": "typeof input.setName !== 'string'",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/runCapsule.ts",
+        "line": 641,
+        "column": 6,
+        "condition": "input.args !== undefined",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/runCapsule.ts",
+        "line": 642,
+        "column": 9,
+        "condition": "Array.isArray(input.args)",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/runCapsule.ts",
+        "line": 643,
+        "column": 34,
+        "condition": "typeof arg !== 'string'",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/runCapsule.ts",
+        "line": 651,
+        "column": 8,
+        "condition": "isRecord(candidate.privacy)",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/runCapsule.ts",
+        "line": 662,
+        "column": 5,
+        "condition": "privacy.omittedFields.some((field) => typeof field !== 'stri...",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/runCapsule.ts",
+        "line": 661,
+        "column": 6,
+        "condition": "Array.isArray(privacy.omittedFields)",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/runCapsule.ts",
+        "line": 660,
+        "column": 5,
+        "condition": "typeof privacy.redactionVersion !== 'string'",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/runCapsule.ts",
+        "line": 662,
+        "column": 43,
+        "condition": "typeof field !== 'string'",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/runtimeModes.ts",
+        "line": 36,
+        "column": 10,
+        "condition": "typeof value === 'string'",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/runtimeModes.ts",
+        "line": 36,
+        "column": 39,
+        "condition": "RUNTIME_MODE_SET.has(value)",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/runtimeModes.ts",
+        "line": 41,
+        "column": 30,
+        "condition": "mode === 'browser-preview'",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/runtimeModes.ts",
+        "line": 57,
+        "column": 10,
+        "condition": "mode === undefined",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/runtimeModes.ts",
+        "line": 57,
+        "column": 32,
+        "condition": "mode === 'worker'",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/runtimeModes.ts",
+        "line": 57,
+        "column": 53,
+        "condition": "mode === 'node'",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/runtimeModes.ts",
+        "line": 78,
+        "column": 10,
+        "condition": "languageHasRuntimeModes(language)",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/runtimeModes.ts",
+        "line": 90,
+        "column": 5,
+        "condition": "mode === 'worker'",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/runtimeModes.ts",
+        "line": 91,
+        "column": 5,
+        "condition": "mode === 'browser-preview'",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/runtimeModes.ts",
+        "line": 92,
+        "column": 5,
+        "condition": "mode === 'node'",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/runtimeModes.ts",
+        "line": 94,
+        "column": 5,
+        "condition": "mode === 'deno'",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/runtimeModes.ts",
+        "line": 95,
+        "column": 5,
+        "condition": "mode === 'bun'",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/runtimeModes.ts",
+        "line": 101,
+        "column": 10,
+        "condition": "isRuntimeModeImplemented(mode)",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/runtimeModes.ts",
+        "line": 102,
+        "column": 7,
+        "condition": "webShell",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/runtimeModes.ts",
+        "line": 102,
+        "column": 19,
+        "condition": "mode === 'worker'",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/runtimeModes.ts",
+        "line": 102,
+        "column": 40,
+        "condition": "mode === 'browser-preview'",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/runtimeModes.ts",
+        "line": 116,
+        "column": 8,
+        "condition": "languageHasRuntimeModes(language)",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/runtimeModes.ts",
+        "line": 117,
+        "column": 7,
+        "condition": "isRuntimeMode(value)",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/runtimeModes.ts",
+        "line": 122,
+        "column": 12,
+        "condition": "isRuntimeModeImplemented(mode)",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/runtimeModes.ts",
+        "line": 133,
+        "column": 7,
+        "condition": "implemented.length === 0",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/runtimeModes.ts",
+        "line": 139,
+        "column": 7,
+        "condition": "idx < 0",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/runtimeModes.ts",
+        "line": 142,
+        "column": 7,
+        "condition": "implemented.length === 1",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/utf8.ts",
+        "line": 32,
+        "column": 9,
+        "condition": "budget > 0",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/utf8.ts",
+        "line": 34,
+        "column": 7,
+        "condition": "bytes.byteLength <= budget",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/utf8.ts",
+        "line": 50,
+        "column": 7,
+        "condition": "bytes.byteLength <= budget",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/utf8.ts",
+        "line": 59,
+        "column": 10,
+        "condition": "end > 0",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/utf8.ts",
+        "line": 59,
+        "column": 21,
+        "condition": "(bytes[end]! & 0xc0) === 0x80",
+        "never": "evaluated"
+      }
+    ],
+    "tried": 4800,
+    "kept": 34
+  },
+  "runtime": {
+    "program": "node",
+    "version": "v26.15.1",
+    "v8": "14.6.202.34-node.59",
+    "icu": "78.3",
+    "unicode": "17.0",
+    "tz": "2026e",
+    "cldr": "48.0",
+    "intl_locale": "en-US"
+  },
+  "invocation": {
+    "args": [
+      "record",
+      "rust/repropolicy-rs",
+      "--inputs",
+      "rust/repropolicy-rs/inputs.jsonl"
+    ],
+    "cwd": "../.."
+  }
+}

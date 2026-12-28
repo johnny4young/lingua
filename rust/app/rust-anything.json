@@ -49,6 +49,33 @@
         "utility"
       ],
       "switch": "RUST_ANYTHING_UNIT_URLCOMPONENT"
+    },
+    {
+      "name": "repropolicy",
+      "crate": "repropolicy-rs",
+      "path": "../repropolicy-rs",
+      "commands": [
+        "repro"
+      ],
+      "switch": "RUST_ANYTHING_UNIT_REPROPOLICY"
+    },
+    {
+      "name": "sensitivequeryparam",
+      "crate": "sensitivequeryparam-rs",
+      "path": "../sensitivequeryparam-rs",
+      "commands": [
+        "project"
+      ],
+      "switch": "RUST_ANYTHING_UNIT_SENSITIVEQUERYPARAM"
+    },
+    {
+      "name": "envvarscopes",
+      "crate": "envvarscopes-rs",
+      "path": "../envvarscopes-rs",
+      "commands": [
+        "run"
+      ],
+      "switch": "RUST_ANYTHING_UNIT_ENVVARSCOPES"
     }
   ]
 }

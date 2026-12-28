@@ -1,16 +1,16 @@
 # Port map: lingua
 
-16 of 211 units have a Rust port; no original changed since it was recorded.
+18 of 211 units have a Rust port; no original changed since it was recorded.
 
 | Stage | Done | Progress |
 | --- | ---: | --- |
-| Ported | 16 of 211 units | `██░░░░░░░░░░░░░░░░░░` 8% |
-| Recorded | 16 of 16 ports | `████████████████████` 100% |
-| Matching the original | 16 of 16 ports | `████████████████████` 100% |
-| Gate passed | 16 of 16 ports | `████████████████████` 100% |
-| Switched on | 0 of 16 ports | `░░░░░░░░░░░░░░░░░░░░` 0% |
+| Ported | 18 of 211 units | `██░░░░░░░░░░░░░░░░░░` 9% |
+| Recorded | 18 of 18 ports | `████████████████████` 100% |
+| Matching the original | 18 of 18 ports | `████████████████████` 100% |
+| Gate passed | 18 of 18 ports | `████████████████████` 100% |
+| Switched on | 0 of 18 ports | `░░░░░░░░░░░░░░░░░░░░` 0% |
 
-**Next:** `src/cli/helpCatalog.ts` (gate passed): switch it on with `rust-anything enable rust/helpcatalog-rs`. 15 more ports have a next step in the table below.
+**Next:** `src/cli/helpCatalog.ts` (gate passed): switch it on with `rust-anything enable rust/helpcatalog-rs`. 17 more ports have a next step in the table below.
 
 ## Ports
 
@@ -25,8 +25,10 @@
 | [`src/shared/httpWorkspaceQuery.ts`](../src/shared/httpWorkspaceQuery.ts) | [`rust/httpworkspacequery-rs`](../rust/httpworkspacequery-rs) | gate passed | 804 | 804/804 | passed | switch it on with `rust-anything enable rust/httpworkspacequery-rs` |
 | [`src/shared/networkPolicy.ts`](../src/shared/networkPolicy.ts) | [`rust/networkpolicy-rs`](../rust/networkpolicy-rs) | gate passed | 288 | 288/288 | passed | switch it on with `rust-anything enable rust/networkpolicy-rs` |
 | [`src/shared/redaction.ts`](../src/shared/redaction.ts) | [`rust/redaction-rs`](../rust/redaction-rs) | gate passed | 678 | 678/678 | passed | switch it on with `rust-anything enable rust/redaction-rs` |
+| [`src/shared/reproPolicy.ts`](../src/shared/reproPolicy.ts) | [`rust/repropolicy-rs`](../rust/repropolicy-rs) | gate passed | 1776 | 1776/1776 | passed | switch it on with `rust-anything enable rust/repropolicy-rs` |
 | [`src/shared/runCapsule.ts`](../src/shared/runCapsule.ts) | [`rust/runcapsule-rs`](../rust/runcapsule-rs) | gate passed | 758 | 758/758 | passed | switch it on with `rust-anything enable rust/runcapsule-rs` |
 | [`src/shared/rustEdition.ts`](../src/shared/rustEdition.ts) | [`rust/rustedition-rs`](../rust/rustedition-rs) | gate passed | 252 | 252/252 | passed | switch it on with `rust-anything enable rust/rustedition-rs` |
+| [`src/shared/sensitiveQueryParam.ts`](../src/shared/sensitiveQueryParam.ts) | [`rust/sensitivequeryparam-rs`](../rust/sensitivequeryparam-rs) | gate passed | 257 | 257/257 | passed | switch it on with `rust-anything enable rust/sensitivequeryparam-rs` |
 | [`src/shared/utf8.ts`](../src/shared/utf8.ts) | [`rust/utf8-rs`](../rust/utf8-rs) | gate passed | 931 | 931/931 | passed | switch it on with `rust-anything enable rust/utf8-rs` |
 | [`src/shared/utilities/qrCapacity.ts`](../src/shared/utilities/qrCapacity.ts) | [`rust/qrcapacity-rs`](../rust/qrcapacity-rs) | gate passed | 434 | 434/434 | passed | switch it on with `rust-anything enable rust/qrcapacity-rs` |
 | [`src/shared/utilities/stringInspect.ts`](../src/shared/utilities/stringInspect.ts) | [`rust/stringinspect-rs`](../rust/stringinspect-rs) | gate passed | 438 | 438/438 | passed | switch it on with `rust-anything enable rust/stringinspect-rs` |
@@ -37,9 +39,12 @@
 
 | Glue | Runs |
 | --- | --- |
+| `rust/app/src/units/envvarscopes.rs` | Rust, handing some cases to the original |
 | `rust/app/src/units/helpcatalog.rs` | Rust, handing some cases to the original |
 | `rust/app/src/units/httpworkspaceheaders.rs` | Rust, handing some cases to the original |
+| `rust/app/src/units/repropolicy.rs` | Rust, handing some cases to the original |
 | `rust/app/src/units/runcapsule.rs` | Rust, handing some cases to the original |
+| `rust/app/src/units/sensitivequeryparam.rs` | Rust, handing some cases to the original |
 | `rust/app/src/units/urlcomponent.rs` | Rust, handing some cases to the original |
 
 ## Not ported yet
@@ -85,7 +90,6 @@ In the order `analyze` suggests.
 | [`src/shared/lspNavigation.ts`](../src/shared/lspNavigation.ts) | ready | 53 | 2 | 100 |
 | [`src/shared/notebookDocument.ts`](../src/shared/notebookDocument.ts) | ready | 90 | 2 | 89 |
 | [`src/shared/projectTests.ts`](../src/shared/projectTests.ts) | ready | 111 | 5 | 95 |
-| [`src/shared/reproPolicy.ts`](../src/shared/reproPolicy.ts) | ready | 304 | 9 | 90 |
 | [`src/shared/richOutputBudget.ts`](../src/shared/richOutputBudget.ts) | ready | 53 | 2 | 100 |
 | [`update-server/src/github.ts`](../update-server/src/github.ts) | ready | 113 | 4 | 94 |
 | [`src/shared/httpWorkspacePersistence.ts`](../src/shared/httpWorkspacePersistence.ts) | ready | 444 | 3 | 84 |
@@ -127,7 +131,6 @@ In the order `analyze` suggests.
 | [`src/shared/recipeLanguages.ts`](../src/shared/recipeLanguages.ts) | caution | 11 | 1 | 100 |
 | [`src/shared/runnerLimits.ts`](../src/shared/runnerLimits.ts) | ready | 7 | 0 | 100 |
 | [`src/shared/secretVault.ts`](../src/shared/secretVault.ts) | ready | 44 | 4 | 81 |
-| [`src/shared/sensitiveQueryParam.ts`](../src/shared/sensitiveQueryParam.ts) | ready | 7 | 1 | 100 |
 | [`src/shared/sqlDb.ts`](../src/shared/sqlDb.ts) | ready | 238 | 2 | 81 |
 | [`src/shared/sqlMountedPaths.ts`](../src/shared/sqlMountedPaths.ts) | ready | 445 | 1 | 67 |
 | [`src/shared/sqlQuote.ts`](../src/shared/sqlQuote.ts) | caution | 10 | 2 | 100 |
@@ -244,7 +247,7 @@ In the order `analyze` suggests.
 | [`src/shared/curlParser.ts`](../src/shared/curlParser.ts) | caution | 710 | 1 | 27 |
 | [`website/scripts/`](../website/scripts/) | caution | 1462 | 0 | 0 |
 
-18 of these units have no port on purpose (3 blocked, 15 kept in the original), so 177 units are left to port:
+18 of these units have no port on purpose (3 blocked, 15 kept in the original), so 175 units are left to port:
 
 - `website/src/pages/`: keep, UI code: keep in the original language
 - `website/src/components/`: keep, UI code: keep in the original language
@@ -329,7 +332,7 @@ In the order `analyze` suggests.
 - **In Rust:** `validateEnvVarKey`, `sanitizeScope`, `mergeEnvScopes`, `traceEnvScopes`
 - **Kept in the original:** -
 - **Switched on:** no
-- **Last change:** none
+- **Last change:** 2026-12-28: wired to run, gate SKIPPED, replay 416/416
 
 ### `src/shared/httpSensitiveHeaders.ts` in `rust/httpsensitiveheaders-rs`
 
@@ -411,6 +414,22 @@ In the order `analyze` suggests.
 - **Switched on:** no
 - **Last change:** none
 
+### `src/shared/reproPolicy.ts` in `rust/repropolicy-rs`
+
+- **Status:** gate passed
+- **Next step:** switch it on with `rust-anything enable rust/repropolicy-rs`
+- **Source:** [`src/shared/reproPolicy.ts`](../src/shared/reproPolicy.ts)
+- **Crate:** [`rust/repropolicy-rs`](../rust/repropolicy-rs), TypeScript/JavaScript (`napi`): [`src/port.rs`](../rust/repropolicy-rs/src/port.rs), [`cases.jsonl`](../rust/repropolicy-rs/cases.jsonl), [`rust-anything.json`](../rust/repropolicy-rs/rust-anything.json)
+- **Recording:** 1776 cases, 758.8 KB
+- **Original:** unchanged
+- **Last diff:** 1776/1776 cases match, 2026-12-28
+- **Last gate:** passed, 1776/1776 cases match, 2026-12-28
+- **Speed:** not measured (`rust-anything report` measures it)
+- **In Rust:** `isRecord`, `findUnknownKey`, `parseReproPolicy`, `narrowReproPolicy`, `isReproPolicyWithin`, `computeReproPolicyDigest`
+- **Kept in the original:** `requiredReproControls`, `resolveReproEffectivePolicy`, `computeReproEffectivePolicyDigest`, `DEFAULT_REPRO_REQUEST`
+- **Switched on:** no
+- **Last change:** 2026-12-28: wired to repro, gate SKIPPED, replay 416/416
+
 ### `src/shared/runCapsule.ts` in `rust/runcapsule-rs`
 
 - **Status:** gate passed
@@ -442,6 +461,22 @@ In the order `analyze` suggests.
 - **Kept in the original:** `sanitizeRustEditionPreference`, `resolveRustEdition`
 - **Switched on:** no
 - **Last change:** none
+
+### `src/shared/sensitiveQueryParam.ts` in `rust/sensitivequeryparam-rs`
+
+- **Status:** gate passed
+- **Next step:** switch it on with `rust-anything enable rust/sensitivequeryparam-rs`
+- **Source:** [`src/shared/sensitiveQueryParam.ts`](../src/shared/sensitiveQueryParam.ts)
+- **Crate:** [`rust/sensitivequeryparam-rs`](../rust/sensitivequeryparam-rs), TypeScript/JavaScript (`napi`): [`src/port.rs`](../rust/sensitivequeryparam-rs/src/port.rs), [`cases.jsonl`](../rust/sensitivequeryparam-rs/cases.jsonl), [`rust-anything.json`](../rust/sensitivequeryparam-rs/rust-anything.json)
+- **Recording:** 257 cases, 24.0 KB
+- **Original:** unchanged
+- **Last diff:** 257/257 cases match, 2026-12-28
+- **Last gate:** passed, 257/257 cases match, 2026-12-28
+- **Speed:** not measured (`rust-anything report` measures it)
+- **In Rust:** `isSensitiveQueryParamKey`
+- **Kept in the original:** -
+- **Switched on:** no
+- **Last change:** 2026-12-28: wired to project, gate SKIPPED, replay 416/416
 
 ### `src/shared/utf8.ts` in `rust/utf8-rs`
 

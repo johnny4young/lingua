@@ -2,7 +2,29 @@
 //! used by every wired command unit in `rust/app`.
 
 use std::io::{ErrorKind, IsTerminal, Write};
+use std::path::{Component, Path, PathBuf};
 use std::process::ExitCode;
+
+/// Lexical equivalent of Node's `path.resolve(raw)` without hitting the OS.
+pub fn resolve_node_path(raw: &str) -> Result<PathBuf, std::io::Error> {
+    let p = Path::new(raw);
+    let combined = if p.is_absolute() {
+        p.to_path_buf()
+    } else {
+        std::env::current_dir()?.join(p)
+    };
+    let mut normalized = PathBuf::new();
+    for comp in combined.components() {
+        match comp {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                normalized.pop();
+            }
+            other => normalized.push(other.as_os_str()),
+        }
+    }
+    Ok(normalized)
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum ColorMode {
@@ -267,12 +289,30 @@ pub fn emit_failure(
     reason: &str,
     detail: &str,
 ) -> ExitCode {
+    emit_failure_with_extra(opts, label, exit_code, reason, detail, &[])
+}
+
+pub fn emit_failure_with_extra(
+    opts: OutputOpts,
+    label: &str,
+    exit_code: u8,
+    reason: &str,
+    detail: &str,
+    extra: &[(&str, &str)],
+) -> ExitCode {
     if opts.json {
-        let body = format!(
-            "{{\"ok\":false,\"reason\":{},\"detail\":{}}}\n",
-            json_escape(reason),
-            json_escape(detail)
-        );
+        let mut body = String::from("{\"ok\":false");
+        for (k, v) in extra {
+            body.push(',');
+            body.push_str(&json_escape(k));
+            body.push(':');
+            body.push_str(&json_escape(v));
+        }
+        body.push_str(",\"reason\":");
+        body.push_str(&json_escape(reason));
+        body.push_str(",\"detail\":");
+        body.push_str(&json_escape(detail));
+        body.push_str("}\n");
         return match write_stdout_raw(&body) {
             Err(ErrorKind::BrokenPipe) => ExitCode::SUCCESS,
             _ => ExitCode::from(exit_code),
