@@ -1,0 +1,393 @@
+{
+  "unit": "src/shared/utilities/cronPhrase.ts",
+  "files": 1,
+  "fingerprint": "50395a26203f335f",
+  "file_sha256": {
+    "src/shared/utilities/cronPhrase.ts": "1a06d8ea93c547e08e0a615e393aa9e35885413cd1a0af7f05389d24afcae11a"
+  },
+  "closure": 2,
+  "producer": {
+    "version": "6.4.1",
+    "sha256": "2af4480127e9a03addfcf72aac183c8f0a18b9dfa2ba92c65674e00be84943f5",
+    "target": "aarch64-macos"
+  },
+  "loosened": {
+    "float_tolerance": null,
+    "ignore_key_order": false,
+    "messages": false,
+    "no_messages": false
+  },
+  "time_zone": {
+    "TZ": null,
+    "localtime": "America/Bogota"
+  },
+  "locale": {
+    "LC_ALL": null,
+    "LC_CTYPE": null,
+    "LC_MESSAGES": null,
+    "LANG": "en_US.UTF-8"
+  },
+  "cases": 590,
+  "cases_hash": "9368af9e2a3c032d",
+  "coverage": {
+    "lines": 831,
+    "reached": 821,
+    "files": [
+      {
+        "file": "src/shared/utilities/cronPhrase.ts",
+        "lines": 831,
+        "reached": 821,
+        "missed": "460, 738-740, 759, 802-806"
+      }
+    ]
+  },
+  "generated": 590,
+  "dropped": 0,
+  "inapplicable": 0,
+  "explored": [],
+  "sources": true,
+  "ran": [
+    "src/shared/utilities/cronPhrase.ts"
+  ],
+  "reach": {
+    "outcomes": 340,
+    "reached": 294,
+    "unreached": [
+      {
+        "file": "src/shared/utilities/cronPhrase.ts",
+        "line": 240,
+        "column": 9,
+        "condition": "match[0].length === 0",
+        "never": "true"
+      },
+      {
+        "file": "src/shared/utilities/cronPhrase.ts",
+        "line": 246,
+        "column": 8,
+        "condition": "Number.isInteger(hour)",
+        "never": "false"
+      },
+      {
+        "file": "src/shared/utilities/cronPhrase.ts",
+        "line": 255,
+        "column": 10,
+        "condition": "hour >= 0",
+        "never": "false"
+      },
+      {
+        "file": "src/shared/utilities/cronPhrase.ts",
+        "line": 270,
+        "column": 9,
+        "condition": "start === null",
+        "never": "true"
+      },
+      {
+        "file": "src/shared/utilities/cronPhrase.ts",
+        "line": 300,
+        "column": 26,
+        "condition": "minute < 0",
+        "never": "true"
+      },
+      {
+        "file": "src/shared/utilities/cronPhrase.ts",
+        "line": 324,
+        "column": 11,
+        "condition": "state.spans.some(([s, e]) => m.index >= s && m.index < e)",
+        "never": "true"
+      },
+      {
+        "file": "src/shared/utilities/cronPhrase.ts",
+        "line": 324,
+        "column": 40,
+        "condition": "m.index >= s",
+        "never": "true"
+      },
+      {
+        "file": "src/shared/utilities/cronPhrase.ts",
+        "line": 379,
+        "column": 10,
+        "condition": "Number.isInteger(step)",
+        "never": "false"
+      },
+      {
+        "file": "src/shared/utilities/cronPhrase.ts",
+        "line": 385,
+        "column": 60,
+        "condition": "state.interval.step !== step",
+        "never": "false"
+      },
+      {
+        "file": "src/shared/utilities/cronPhrase.ts",
+        "line": 468,
+        "column": 9,
+        "condition": "day === null",
+        "never": "true"
+      },
+      {
+        "file": "src/shared/utilities/cronPhrase.ts",
+        "line": 470,
+        "column": 9,
+        "condition": "nth === undefined",
+        "never": "true"
+      },
+      {
+        "file": "src/shared/utilities/cronPhrase.ts",
+        "line": 478,
+        "column": 9,
+        "condition": "from === null",
+        "never": "true"
+      },
+      {
+        "file": "src/shared/utilities/cronPhrase.ts",
+        "line": 478,
+        "column": 26,
+        "condition": "to === null",
+        "never": "true"
+      },
+      {
+        "file": "src/shared/utilities/cronPhrase.ts",
+        "line": 478,
+        "column": 41,
+        "condition": "from === to",
+        "never": "true"
+      },
+      {
+        "file": "src/shared/utilities/cronPhrase.ts",
+        "line": 485,
+        "column": 40,
+        "condition": "m.index >= s",
+        "never": "false"
+      },
+      {
+        "file": "src/shared/utilities/cronPhrase.ts",
+        "line": 509,
+        "column": 11,
+        "condition": "state.spans.some(([s, e]) => m.index >= s && m.index < e)",
+        "never": "true"
+      },
+      {
+        "file": "src/shared/utilities/cronPhrase.ts",
+        "line": 509,
+        "column": 40,
+        "condition": "m.index >= s",
+        "never": "true"
+      },
+      {
+        "file": "src/shared/utilities/cronPhrase.ts",
+        "line": 532,
+        "column": 9,
+        "condition": "state.spans.some(([s, e]) => m.index >= s && m.index < e)",
+        "never": "true"
+      },
+      {
+        "file": "src/shared/utilities/cronPhrase.ts",
+        "line": 532,
+        "column": 54,
+        "condition": "m.index < e",
+        "never": "true"
+      },
+      {
+        "file": "src/shared/utilities/cronPhrase.ts",
+        "line": 534,
+        "column": 10,
+        "condition": "Number.isInteger(day)",
+        "never": "false"
+      },
+      {
+        "file": "src/shared/utilities/cronPhrase.ts",
+        "line": 534,
+        "column": 46,
+        "condition": "day > 31",
+        "never": "true"
+      },
+      {
+        "file": "src/shared/utilities/cronPhrase.ts",
+        "line": 543,
+        "column": 11,
+        "condition": "state.spans.some(([s, e]) => m.index >= s && m.index < e)",
+        "never": "true"
+      },
+      {
+        "file": "src/shared/utilities/cronPhrase.ts",
+        "line": 543,
+        "column": 56,
+        "condition": "m.index < e",
+        "never": "true"
+      },
+      {
+        "file": "src/shared/utilities/cronPhrase.ts",
+        "line": 547,
+        "column": 21,
+        "condition": "/(?:st|nd|rd|th)/.test(m[0])",
+        "never": "false"
+      },
+      {
+        "file": "src/shared/utilities/cronPhrase.ts",
+        "line": 549,
+        "column": 12,
+        "condition": "Number.isInteger(day)",
+        "never": "false"
+      },
+      {
+        "file": "src/shared/utilities/cronPhrase.ts",
+        "line": 549,
+        "column": 48,
+        "condition": "day > 31",
+        "never": "true"
+      },
+      {
+        "file": "src/shared/utilities/cronPhrase.ts",
+        "line": 560,
+        "column": 11,
+        "condition": "state.spans.some(([s, e]) => m.index >= s && m.index < e)",
+        "never": "true"
+      },
+      {
+        "file": "src/shared/utilities/cronPhrase.ts",
+        "line": 560,
+        "column": 40,
+        "condition": "m.index >= s",
+        "never": "false"
+      },
+      {
+        "file": "src/shared/utilities/cronPhrase.ts",
+        "line": 560,
+        "column": 56,
+        "condition": "m.index < e",
+        "never": "true"
+      },
+      {
+        "file": "src/shared/utilities/cronPhrase.ts",
+        "line": 561,
+        "column": 12,
+        "condition": "state.months.includes(value)",
+        "never": "true"
+      },
+      {
+        "file": "src/shared/utilities/cronPhrase.ts",
+        "line": 585,
+        "column": 12,
+        "condition": "from < to",
+        "never": "false"
+      },
+      {
+        "file": "src/shared/utilities/cronPhrase.ts",
+        "line": 659,
+        "column": 5,
+        "condition": "state.months.length > 0",
+        "never": "true"
+      },
+      {
+        "file": "src/shared/utilities/cronPhrase.ts",
+        "line": 713,
+        "column": 11,
+        "condition": "dom === '*'",
+        "never": "false"
+      },
+      {
+        "file": "src/shared/utilities/cronPhrase.ts",
+        "line": 737,
+        "column": 13,
+        "condition": "state.times.length > 0",
+        "never": "true"
+      },
+      {
+        "file": "src/shared/utilities/cronPhrase.ts",
+        "line": 752,
+        "column": 13,
+        "condition": "state.times.length === 0",
+        "never": "false"
+      },
+      {
+        "file": "src/shared/utilities/cronPhrase.ts",
+        "line": 758,
+        "column": 13,
+        "condition": "interval.step === 1",
+        "never": "true"
+      },
+      {
+        "file": "src/shared/utilities/cronPhrase.ts",
+        "line": 772,
+        "column": 42,
+        "condition": "state.hourRange",
+        "never": "true"
+      },
+      {
+        "file": "src/shared/utilities/cronPhrase.ts",
+        "line": 793,
+        "column": 13,
+        "condition": "month === '*'",
+        "never": "false"
+      },
+      {
+        "file": "src/shared/utilities/cronPhrase.ts",
+        "line": 797,
+        "column": 13,
+        "condition": "dom === '*'",
+        "never": "false"
+      },
+      {
+        "file": "src/shared/utilities/cronPhrase.ts",
+        "line": 801,
+        "column": 13,
+        "condition": "interval.step > 1",
+        "never": "true"
+      },
+      {
+        "file": "src/shared/utilities/cronPhrase.ts",
+        "line": 807,
+        "column": 13,
+        "condition": "state.times.length === 0",
+        "never": "false"
+      },
+      {
+        "file": "src/shared/utilities/cronPhrase.ts",
+        "line": 862,
+        "column": 5,
+        "condition": "month === '*'",
+        "never": "false"
+      }
+    ],
+    "never_evaluated": [
+      {
+        "file": "src/shared/utilities/cronPhrase.ts",
+        "line": 324,
+        "column": 56,
+        "condition": "m.index < e",
+        "never": "evaluated"
+      },
+      {
+        "file": "src/shared/utilities/cronPhrase.ts",
+        "line": 509,
+        "column": 56,
+        "condition": "m.index < e",
+        "never": "evaluated"
+      }
+    ],
+    "tried": 6000,
+    "kept": 84
+  },
+  "runtime": {
+    "program": "node",
+    "version": "v26.15.1",
+    "v8": "14.6.202.34-node.59",
+    "icu": "78.3",
+    "unicode": "17.0",
+    "tz": "2026e",
+    "cldr": "48.0",
+    "intl_locale": "en-US"
+  },
+  "invocation": {
+    "args": [
+      "record",
+      "rust/cronphrase-rs",
+      "--from-tests",
+      "--",
+      "pnpm",
+      "vitest",
+      "run",
+      "tests/utils/cronPhrase.test.ts"
+    ],
+    "cwd": "../.."
+  }
+}

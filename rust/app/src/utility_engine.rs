@@ -24,7 +24,7 @@ pub enum UtilityOutcome {
     },
 }
 
-fn is_js_whitespace(ch: char) -> bool {
+pub(crate) fn is_js_whitespace(ch: char) -> bool {
     matches!(
         ch as u32,
         0x0009..=0x000D
@@ -41,30 +41,13 @@ fn is_js_whitespace(ch: char) -> bool {
     )
 }
 
-fn js_trim(input: &str) -> &str {
+pub(crate) fn js_trim(input: &str) -> &str {
     input.trim_matches(is_js_whitespace)
 }
 
-/// Returns true when the adapter + CLI options can run natively in Rust without
-/// falling back to Node. Checked *before* reading stdin so non-native adapters
-/// never drain a one-shot pipe or FIFO.
-pub fn is_native_utility(id: &str, cli_options: &[(&str, &str)]) -> bool {
-    match id {
-        "json-format" | "json-minify" | "base64-encode" | "base64-decode" | "url-encode"
-        | "url-decode" | "url-parse" | "hash" | "string-case" | "slugify" | "number-base"
-        | "html-entity-encode" | "html-entity-decode" | "text-stats" => true,
-        "line-sort" => {
-            // `numeric=true` delegates to V8 `localeCompare('en', { numeric: true })`.
-            let mut numeric = false;
-            for &(k, v) in cli_options {
-                if k == "numeric" {
-                    numeric = matches!(v, "true" | "1" | "yes");
-                }
-            }
-            !numeric
-        }
-        _ => false,
-    }
+/// All 24 `lingua utility` adapters run natively in Rust with zero fallback.
+pub fn is_native_utility(_id: &str, _cli_options: &[(&str, &str)]) -> bool {
+    true
 }
 
 fn parse_bool_option(key: &str, raw: &str) -> Result<bool, OptionError> {
@@ -128,11 +111,34 @@ pub enum ParsedUtilityOptions {
         desc: bool,
         case_insensitive: bool,
         unique: bool,
+        numeric: bool,
     },
     NumberBase {
         from: Option<u32>,
         to: u32,
         prefix_output: bool,
+    },
+    DiffText {
+        baseline: String,
+        json_mode: bool,
+    },
+    Uuid {
+        format: &'static str,
+        count: String,
+        hyphens: bool,
+    },
+    LoremIpsum {
+        unit: &'static str,
+        count: String,
+        start_with_classic: bool,
+    },
+    CronPhrase {
+        annotate: bool,
+    },
+    RegexReplace {
+        pattern: String,
+        flags: String,
+        replacement: String,
     },
 }
 
@@ -142,7 +148,8 @@ pub fn parse_native_options(
 ) -> Result<ParsedUtilityOptions, OptionError> {
     match id {
         "json-minify" | "base64-encode" | "base64-decode" | "url-encode" | "url-decode"
-        | "url-parse" | "html-entity-encode" | "html-entity-decode" | "text-stats" => {
+        | "url-parse" | "html-entity-encode" | "html-entity-decode" | "text-stats"
+        | "jwt-decode" | "timestamp" | "color-convert" | "string-inspect" => {
             validate_and_collect_options(id, &[], cli_options)?;
             Ok(ParsedUtilityOptions::Empty)
         }
@@ -225,10 +232,111 @@ pub fn parse_native_options(
                 Some(raw) => parse_bool_option("unique", raw)?,
                 None => false,
             };
+            let numeric = match opts.get("numeric").copied() {
+                Some(raw) => parse_bool_option("numeric", raw)?,
+                None => false,
+            };
             Ok(ParsedUtilityOptions::LineSort {
                 desc,
                 case_insensitive,
                 unique,
+                numeric,
+            })
+        }
+        "diff-text" => {
+            let opts = validate_and_collect_options(
+                id,
+                &[("baseline", OptKind::Str), ("mode", OptKind::Str)],
+                cli_options,
+            )?;
+            let baseline = opts.get("baseline").copied().unwrap_or("").to_string();
+            let json_mode = match opts.get("mode").copied().unwrap_or("unified") {
+                "unified" => false,
+                "json" => true,
+                _ => return Err(OptionError::InvalidOptions),
+            };
+            Ok(ParsedUtilityOptions::DiffText {
+                baseline,
+                json_mode,
+            })
+        }
+        "uuid" => {
+            let opts = validate_and_collect_options(
+                id,
+                &[
+                    ("format", OptKind::Str),
+                    ("count", OptKind::Str),
+                    ("hyphens", OptKind::Bool),
+                ],
+                cli_options,
+            )?;
+            let format = match opts.get("format").copied().unwrap_or("v4") {
+                "v4" => "v4",
+                "v7" => "v7",
+                "ulid" => "ulid",
+                _ => return Err(OptionError::InvalidOptions),
+            };
+            let count = opts.get("count").copied().unwrap_or("3").to_string();
+            let hyphens = match opts.get("hyphens").copied() {
+                Some(raw) => parse_bool_option("hyphens", raw)?,
+                None => true,
+            };
+            Ok(ParsedUtilityOptions::Uuid {
+                format,
+                count,
+                hyphens,
+            })
+        }
+        "lorem-ipsum" => {
+            let opts = validate_and_collect_options(
+                id,
+                &[
+                    ("unit", OptKind::Str),
+                    ("count", OptKind::Str),
+                    ("startWithClassic", OptKind::Bool),
+                ],
+                cli_options,
+            )?;
+            let unit = match opts.get("unit").copied().unwrap_or("paragraphs") {
+                "words" => "words",
+                "sentences" => "sentences",
+                "paragraphs" => "paragraphs",
+                _ => return Err(OptionError::InvalidOptions),
+            };
+            let count = opts.get("count").copied().unwrap_or("3").to_string();
+            let start_with_classic = match opts.get("startWithClassic").copied() {
+                Some(raw) => parse_bool_option("startWithClassic", raw)?,
+                None => true,
+            };
+            Ok(ParsedUtilityOptions::LoremIpsum {
+                unit,
+                count,
+                start_with_classic,
+            })
+        }
+        "cron-phrase" => {
+            let opts =
+                validate_and_collect_options(id, &[("annotate", OptKind::Bool)], cli_options)?;
+            let annotate = match opts.get("annotate").copied() {
+                Some(raw) => parse_bool_option("annotate", raw)?,
+                None => false,
+            };
+            Ok(ParsedUtilityOptions::CronPhrase { annotate })
+        }
+        "regex-replace" => {
+            let opts = validate_and_collect_options(
+                id,
+                &[
+                    ("pattern", OptKind::Str),
+                    ("flags", OptKind::Str),
+                    ("replacement", OptKind::Str),
+                ],
+                cli_options,
+            )?;
+            Ok(ParsedUtilityOptions::RegexReplace {
+                pattern: opts.get("pattern").copied().unwrap_or("").to_string(),
+                flags: opts.get("flags").copied().unwrap_or("g").to_string(),
+                replacement: opts.get("replacement").copied().unwrap_or("").to_string(),
             })
         }
         "number-base" => {
@@ -369,8 +477,15 @@ pub fn execute_native_utility(
                 desc,
                 case_insensitive,
                 unique,
+                numeric,
             },
-        ) => UtilityOutcome::Ok(run_line_sort(input, *desc, *case_insensitive, *unique)),
+        ) => UtilityOutcome::Ok(run_line_sort(
+            input,
+            *desc,
+            *case_insensitive,
+            *unique,
+            *numeric,
+        )),
         (
             "number-base",
             ParsedUtilityOptions::NumberBase {
@@ -386,6 +501,52 @@ pub fn execute_native_utility(
             UtilityOutcome::OkUtf16(decode_html_entities_utf16(input))
         }
         ("text-stats", ParsedUtilityOptions::Empty) => UtilityOutcome::Ok(run_text_stats(input)),
+        (
+            "diff-text",
+            ParsedUtilityOptions::DiffText {
+                baseline,
+                json_mode,
+            },
+        ) => crate::utility_adapters_extra::run_diff_text(input, baseline, *json_mode),
+        ("jwt-decode", ParsedUtilityOptions::Empty) => {
+            crate::utility_adapters_extra::run_jwt_decode(input)
+        }
+        ("timestamp", ParsedUtilityOptions::Empty) => {
+            crate::utility_adapters_extra::run_timestamp(input)
+        }
+        ("color-convert", ParsedUtilityOptions::Empty) => {
+            crate::utility_adapters_extra::run_color_convert(input)
+        }
+        (
+            "uuid",
+            ParsedUtilityOptions::Uuid {
+                format,
+                count,
+                hyphens,
+            },
+        ) => crate::utility_adapters_extra::run_uuid(format, count, *hyphens),
+        (
+            "lorem-ipsum",
+            ParsedUtilityOptions::LoremIpsum {
+                unit,
+                count,
+                start_with_classic,
+            },
+        ) => crate::utility_adapters_extra::run_lorem_ipsum(unit, count, *start_with_classic),
+        ("string-inspect", ParsedUtilityOptions::Empty) => {
+            crate::utility_adapters_extra::run_string_inspect(input)
+        }
+        ("cron-phrase", ParsedUtilityOptions::CronPhrase { annotate }) => {
+            crate::utility_adapters_extra::run_cron_phrase(input, *annotate)
+        }
+        (
+            "regex-replace",
+            ParsedUtilityOptions::RegexReplace {
+                pattern,
+                flags,
+                replacement,
+            },
+        ) => crate::utility_adapters_extra::run_regex_replace(input, pattern, flags, replacement),
         _ => UtilityOutcome::Err {
             reason: "execution-error",
             detail: format!("unsupported native utility \"{id}\""),
@@ -437,7 +598,7 @@ fn b64_val(b: u8) -> Option<u8> {
 }
 
 /// WHATWG forgiving-base64 decode (matching Node's `atob` after whitespace stripping).
-fn base64_decode_forgiving(input: &str) -> Result<Vec<u8>, &'static str> {
+pub(crate) fn base64_decode_forgiving(input: &str) -> Result<Vec<u8>, &'static str> {
     let bytes = input.as_bytes();
     let trimmed = if bytes.len().is_multiple_of(4) {
         if let Some(s) = bytes.strip_suffix(b"==") {
@@ -680,7 +841,13 @@ fn run_slugify(input: &str, sep: char, lowercase: bool) -> String {
     out.trim_matches(|c| c == '-' || c == '_').to_string()
 }
 
-fn run_line_sort(input: &str, desc: bool, case_insensitive: bool, unique: bool) -> String {
+fn run_line_sort(
+    input: &str,
+    desc: bool,
+    case_insensitive: bool,
+    unique: bool,
+    numeric: bool,
+) -> String {
     let mut normalized = String::with_capacity(input.len());
     let mut chars = input.chars().peekable();
     while let Some(ch) = chars.next() {
@@ -715,7 +882,11 @@ fn run_line_sort(input: &str, desc: bool, case_insensitive: bool, unique: bool) 
 
     let mut keyed: Vec<(&str, String)> = lines.into_iter().map(|l| (l, key_of(l))).collect();
     keyed.sort_by(|(_, ka), (_, kb)| {
-        let cmp = ka.encode_utf16().cmp(kb.encode_utf16());
+        let cmp = if numeric {
+            crate::utility_adapters_extra::compare_en_numeric(ka, kb)
+        } else {
+            ka.encode_utf16().cmp(kb.encode_utf16())
+        };
         if desc { cmp.reverse() } else { cmp }
     });
 

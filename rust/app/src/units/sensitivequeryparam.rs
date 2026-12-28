@@ -1,6 +1,6 @@
-//! Glue from the front door to `sensitivequeryparam-rs`: owns `lingua project`
-//! argument validation, `--help`, directory access checks, and empty-workspace
-//! reporting in pure Rust, delegating non-empty `.lingua/` validation to the original.
+//! Glue from the front door to `sensitivequeryparam-rs` + `project_check`: owns
+//! `lingua project check` completely in pure Rust (HTTP schema diagnostics,
+//! degraded block reporting, HTTP & SQL secret-literal detection, JSON & human output).
 
 use std::ffi::OsString;
 use std::io::ErrorKind;
@@ -14,9 +14,23 @@ use crate::cli_io::{
     neutralize_control_characters, render_cli_help, render_cli_notice, render_cli_success,
     resolve_node_path, sniff_output_options,
 };
+use crate::project_check::{
+    detect_project_http_secret_literals, detect_project_sql_secret_literals, is_valid_project_sql,
+    parse_project_http_request_with_diagnostics,
+};
 
 const PROJECT_CHECK_ALLOWED_FLAGS: &str = "--json, --quiet, --color, --help";
-const MAX_SQL_QUERY_BYTES: usize = 256 * 1024;
+
+fn format_fs_error(op: &str, path: &Path, err: &std::io::Error) -> String {
+    let p = path.display();
+    match err.kind() {
+        ErrorKind::NotFound => format!("ENOENT: no such file or directory, {op} '{p}'"),
+        ErrorKind::PermissionDenied => format!("EACCES: permission denied, {op} '{p}'"),
+        ErrorKind::NotADirectory => format!("ENOTDIR: not a directory, {op} '{p}'"),
+        ErrorKind::IsADirectory => format!("EISDIR: illegal operation on a directory, {op}"),
+        _ => err.to_string(),
+    }
+}
 
 fn list_matching_artifacts(
     root: &Path,
@@ -34,7 +48,6 @@ fn list_matching_artifacts(
         let entry = entry_res?;
         let name = entry.file_name();
         let Some(name_str) = name.to_str() else {
-            // Delegate non-UTF-8 entries to Node rather than skipping them silently.
             return Err(std::io::Error::new(
                 ErrorKind::InvalidData,
                 "non-utf8 filename",
@@ -52,97 +65,23 @@ fn list_matching_artifacts(
             continue;
         }
         if ft.is_symlink() {
-            // Mirror `listArtifactFiles`: skip symlinks to directories, keep broken symlinks.
             match std::fs::metadata(entry.path()) {
                 Ok(meta) if meta.is_dir() => {}
                 _ => matched.push(name_str.to_string()),
             }
         }
     }
-    // Match JS `localeCompare` ordering for ASCII names (`a`, `b`, `B`, `C`).
-    matched.sort_by(|a, b| {
-        a.to_ascii_lowercase()
-            .cmp(&b.to_ascii_lowercase())
-            .then_with(|| b.cmp(a))
-    });
+    matched.sort_by(|a, b| crate::utility_adapters_extra::compare_en_locale(a, b));
     Ok(matched)
 }
 
-fn is_js_ws(ch: char) -> bool {
-    matches!(
-        ch as u32,
-        0x0009..=0x000D
-            | 0x0020
-            | 0x00A0
-            | 0x1680
-            | 0x2000..=0x200A
-            | 0x2028
-            | 0x2029
-            | 0x202F
-            | 0x205F
-            | 0x3000
-            | 0xFEFF
-    )
-}
-
-fn may_contain_secret_literal(raw: &str) -> bool {
-    let lower = raw.to_ascii_lowercase();
-    const MARKERS: &[&str] = &[
-        "bearer ",
-        "eyj",
-        "password",
-        "passwd",
-        "secret",
-        "token",
-        "apikey",
-        "api_key",
-        "api-key",
-        "credential",
-        "authorization",
-        "cookie",
-        "ghp_",
-        "sk-",
-        "://",
-        "identified by",
-        "access_key",
-        "private_key",
-    ];
-    MARKERS.iter().any(|m| lower.contains(m))
-}
-
-/// Conservative SQL guard: delegate any SQL containing quoted strings, dollar
-/// quotes, assignments, function calls, or secret-like words to Node so
-/// `redactSqlSecretsOnAnyEngine` never misses a `secret-literal` warning.
-fn sql_requires_full_secret_scan(raw: &str) -> bool {
-    raw.contains('\'')
-        || raw.contains('"')
-        || raw.contains('$')
-        || raw.contains('=')
-        || raw.contains('(')
-        || may_contain_secret_literal(raw)
-}
-
-fn is_valid_project_sql(raw: &str) -> bool {
-    let normalized = raw.replace("\r\n", "\n").replace('\r', "\n");
-    let lines: Vec<&str> = normalized.split('\n').collect();
-    let mut idx = 0usize;
-    if lines
-        .first()
-        .is_some_and(|l| l.trim_matches(is_js_ws) == "-- lingua-sql-v1")
-    {
-        idx = 1;
-        while idx < lines.len() {
-            let line = lines[idx];
-            if line.starts_with("-- name:") || line.starts_with("-- folder:") {
-                idx += 1;
-                continue;
-            }
-            break;
-        }
-    }
-    let sql = lines[idx..].join("\n");
-    let trimmed = sql.trim_matches(is_js_ws);
-    !trimmed.is_empty() && trimmed.len() <= MAX_SQL_QUERY_BYTES
+struct FileReport {
+    path: String,
+    kind: &'static str,
+    status: &'static str,
+    error: Option<String>,
+    dropped: Option<Vec<&'static str>>,
+    warnings: Vec<String>,
 }
 
 pub fn run(_command: &str, _matches: &ArgMatches) -> ExitCode {
@@ -270,29 +209,52 @@ pub fn run(_command: &str, _matches: &ArgMatches) -> ExitCode {
                 );
             }
         }
-        Err(err) if err.kind() == ErrorKind::NotFound => {
+        Err(err) => {
             return emit_failure(
                 opts,
                 "lingua project check",
                 1,
                 "directory-unreadable",
                 &format!(
-                    "Failed to access \"{display_dir}\": ENOENT: no such file or directory, stat '{root_str}'"
+                    "Failed to access \"{display_dir}\": {}",
+                    format_fs_error("stat", &root_dir, &err)
                 ),
             );
         }
-        Err(_) => return crate::original::run(&raw_os),
     }
 
-    let Ok(http_files) = list_matching_artifacts(&root_dir, ".lingua/http", ".json") else {
-        return crate::original::run(&raw_os);
+    let http_files = match list_matching_artifacts(&root_dir, ".lingua/http", ".json") {
+        Ok(list) => list,
+        Err(err) if err.kind() == ErrorKind::InvalidData => return crate::original::run(&raw_os),
+        Err(err) => {
+            return emit_failure(
+                opts,
+                "lingua project check",
+                1,
+                "directory-unreadable",
+                &format!(
+                    "Failed to scan .lingua/ folders: {}",
+                    format_fs_error("scandir", &root_dir.join(".lingua/http"), &err)
+                ),
+            );
+        }
     };
-    let Ok(sql_files) = list_matching_artifacts(&root_dir, ".lingua/sql", ".sql") else {
-        return crate::original::run(&raw_os);
+    let sql_files = match list_matching_artifacts(&root_dir, ".lingua/sql", ".sql") {
+        Ok(list) => list,
+        Err(err) if err.kind() == ErrorKind::InvalidData => return crate::original::run(&raw_os),
+        Err(err) => {
+            return emit_failure(
+                opts,
+                "lingua project check",
+                1,
+                "directory-unreadable",
+                &format!(
+                    "Failed to scan .lingua/ folders: {}",
+                    format_fs_error("scandir", &root_dir.join(".lingua/sql"), &err)
+                ),
+            );
+        }
     };
-
-    // Keep the wired crate linked for upcoming native project-artifact scanning.
-    let _ = sensitivequeryparam_rs::port::is_sensitive_query_param_key;
 
     if http_files.is_empty() && sql_files.is_empty() {
         if opts.json {
@@ -308,62 +270,118 @@ pub fn run(_command: &str, _matches: &ArgMatches) -> ExitCode {
         return ExitCode::SUCCESS;
     }
 
-    // Handle unambiguous invalid HTTP JSON and clean SQL files natively; delegate
-    // valid HTTP JSON schemas or potential secret literals to the original.
-    struct FileReport {
-        path: String,
-        kind: &'static str,
-        status: &'static str,
-        error: Option<&'static str>,
-    }
-
     let mut reports: Vec<FileReport> = Vec::with_capacity(http_files.len() + sql_files.len());
     for name in &http_files {
+        let rel_path = format!(".lingua/http/{name}");
         let abs = root_dir.join(".lingua/http").join(name);
-        let Ok(raw) = std::fs::read_to_string(&abs) else {
-            return crate::original::run(&raw_os);
+        let raw = match std::fs::read(&abs) {
+            Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
+            Err(err) => {
+                reports.push(FileReport {
+                    path: rel_path,
+                    kind: "http",
+                    status: "invalid",
+                    error: Some(format!(
+                        "Failed to read file: {}",
+                        format_fs_error("open", &abs, &err)
+                    )),
+                    dropped: None,
+                    warnings: Vec::new(),
+                });
+                continue;
+            }
         };
-        if may_contain_secret_literal(&raw) {
-            return crate::original::run(&raw_os);
-        }
-        if crate::js_json::check_json_syntax_v8(&raw).is_ok() {
-            return crate::original::run(&raw_os);
-        }
-        reports.push(FileReport {
-            path: format!(".lingua/http/{name}"),
-            kind: "http",
-            status: "invalid",
-            error: Some("Invalid JSON syntax"),
-        });
-    }
-    for name in &sql_files {
-        let abs = root_dir.join(".lingua/sql").join(name);
-        let Ok(raw) = std::fs::read_to_string(&abs) else {
-            return crate::original::run(&raw_os);
-        };
-        if sql_requires_full_secret_scan(&raw) {
-            return crate::original::run(&raw_os);
-        }
-        if is_valid_project_sql(&raw) {
+        let diag = parse_project_http_request_with_diagnostics(&raw);
+        let warnings = detect_project_http_secret_literals(&raw);
+        if !diag.valid_request {
             reports.push(FileReport {
-                path: format!(".lingua/sql/{name}"),
-                kind: "sql",
-                status: "ok",
-                error: None,
+                path: rel_path,
+                kind: "http",
+                status: "invalid",
+                error: Some(
+                    diag.error
+                        .unwrap_or("Invalid HTTP request definition")
+                        .to_string(),
+                ),
+                dropped: None,
+                warnings,
+            });
+        } else if !diag.dropped.is_empty() {
+            let err_msg = format!(
+                "Invalid optional fields would be dropped on import: {}",
+                diag.dropped.join(", ")
+            );
+            reports.push(FileReport {
+                path: rel_path,
+                kind: "http",
+                status: "degraded",
+                error: Some(err_msg),
+                dropped: Some(diag.dropped),
+                warnings,
             });
         } else {
             reports.push(FileReport {
-                path: format!(".lingua/sql/{name}"),
+                path: rel_path,
+                kind: "http",
+                status: "ok",
+                error: None,
+                dropped: None,
+                warnings,
+            });
+        }
+    }
+
+    for name in &sql_files {
+        let rel_path = format!(".lingua/sql/{name}");
+        let abs = root_dir.join(".lingua/sql").join(name);
+        let raw = match std::fs::read(&abs) {
+            Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
+            Err(err) => {
+                reports.push(FileReport {
+                    path: rel_path,
+                    kind: "sql",
+                    status: "invalid",
+                    error: Some(format!(
+                        "Failed to read file: {}",
+                        format_fs_error("open", &abs, &err)
+                    )),
+                    dropped: None,
+                    warnings: Vec::new(),
+                });
+                continue;
+            }
+        };
+        let valid = is_valid_project_sql(&raw);
+        let warnings: Vec<String> = detect_project_sql_secret_literals(&raw)
+            .into_iter()
+            .map(str::to_string)
+            .collect();
+        if !valid {
+            reports.push(FileReport {
+                path: rel_path,
                 kind: "sql",
                 status: "invalid",
-                error: Some("SQL file contains no query statement"),
+                error: Some("SQL file contains no query statement".to_string()),
+                dropped: None,
+                warnings,
+            });
+        } else {
+            reports.push(FileReport {
+                path: rel_path,
+                kind: "sql",
+                status: "ok",
+                error: None,
+                dropped: None,
+                warnings,
             });
         }
     }
 
     let ok_count = reports.iter().filter(|r| r.status == "ok").count();
+    let degraded_count = reports.iter().filter(|r| r.status == "degraded").count();
     let invalid_count = reports.iter().filter(|r| r.status == "invalid").count();
-    let all_ok = invalid_count == 0;
+    let warning_count: usize = reports.iter().map(|r| r.warnings.len()).sum();
+    let all_ok = invalid_count == 0 && degraded_count == 0;
 
     if opts.json {
         let files_json: Vec<serde_json::Value> = reports
@@ -373,10 +391,23 @@ pub fn run(_command: &str, _matches: &ArgMatches) -> ExitCode {
                 m.insert("path".to_string(), serde_json::json!(r.path));
                 m.insert("kind".to_string(), serde_json::json!(r.kind));
                 m.insert("status".to_string(), serde_json::json!(r.status));
-                if let Some(err) = r.error {
+                if let Some(dropped) = &r.dropped {
+                    m.insert("dropped".to_string(), serde_json::json!(dropped));
+                }
+                if let Some(err) = &r.error {
                     m.insert("error".to_string(), serde_json::json!(err));
                 }
-                m.insert("warnings".to_string(), serde_json::json!([]));
+                let warn_arr: Vec<serde_json::Value> = r
+                    .warnings
+                    .iter()
+                    .map(|detail| {
+                        serde_json::json!({
+                            "code": "secret-literal",
+                            "detail": detail,
+                        })
+                    })
+                    .collect();
+                m.insert("warnings".to_string(), serde_json::Value::Array(warn_arr));
                 serde_json::Value::Object(m)
             })
             .collect();
@@ -386,9 +417,9 @@ pub fn run(_command: &str, _matches: &ArgMatches) -> ExitCode {
             "summary": {
                 "total": reports.len(),
                 "ok": ok_count,
-                "degraded": 0,
+                "degraded": degraded_count,
                 "invalid": invalid_count,
-                "warnings": 0,
+                "warnings": warning_count,
             },
             "files": files_json,
         });
@@ -415,14 +446,23 @@ pub fn run(_command: &str, _matches: &ArgMatches) -> ExitCode {
                 let tag = render_cli_notice(opts.color, &padded, false);
                 let safe_err = r
                     .error
+                    .as_deref()
                     .map(|e| format!(": {}", neutralize_control_characters(e)))
                     .unwrap_or_default();
                 let _ = writeln!(stderr, "{tag} {safe_path}{safe_err}");
             }
+            for detail in &r.warnings {
+                let warn_tag = render_cli_notice(opts.color, "warn[secret-literal]", false);
+                let _ = writeln!(
+                    stderr,
+                    "  {warn_tag} {}",
+                    neutralize_control_characters(detail)
+                );
+            }
         }
         let _ = writeln!(
             stdout,
-            "Checked {} file(s): {ok_count} ok, 0 degraded, {invalid_count} invalid, 0 warning(s).",
+            "Checked {} file(s): {ok_count} ok, {degraded_count} degraded, {invalid_count} invalid, {warning_count} warning(s).",
             reports.len()
         );
     }

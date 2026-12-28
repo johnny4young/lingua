@@ -1,16 +1,16 @@
 # Port map: lingua
 
-18 of 211 units have a Rust port; no original changed since it was recorded.
+19 of 212 units have a Rust port; no original changed since it was recorded.
 
 | Stage | Done | Progress |
 | --- | ---: | --- |
-| Ported | 18 of 211 units | `██░░░░░░░░░░░░░░░░░░` 9% |
-| Recorded | 18 of 18 ports | `████████████████████` 100% |
-| Matching the original | 18 of 18 ports | `████████████████████` 100% |
-| Gate passed | 18 of 18 ports | `████████████████████` 100% |
-| Switched on | 0 of 18 ports | `░░░░░░░░░░░░░░░░░░░░` 0% |
+| Ported | 19 of 212 units | `██░░░░░░░░░░░░░░░░░░` 9% |
+| Recorded | 19 of 19 ports | `████████████████████` 100% |
+| Matching the original | 19 of 19 ports | `████████████████████` 100% |
+| Gate passed | 19 of 19 ports | `████████████████████` 100% |
+| Switched on | 0 of 19 ports | `░░░░░░░░░░░░░░░░░░░░` 0% |
 
-**Next:** `src/cli/helpCatalog.ts` (gate passed): switch it on with `rust-anything enable rust/helpcatalog-rs`. 17 more ports have a next step in the table below.
+**Next:** `src/cli/helpCatalog.ts` (gate passed): switch it on with `rust-anything enable rust/helpcatalog-rs`. 18 more ports have a next step in the table below.
 
 ## Ports
 
@@ -30,6 +30,7 @@
 | [`src/shared/rustEdition.ts`](../src/shared/rustEdition.ts) | [`rust/rustedition-rs`](../rust/rustedition-rs) | gate passed | 252 | 252/252 | passed | switch it on with `rust-anything enable rust/rustedition-rs` |
 | [`src/shared/sensitiveQueryParam.ts`](../src/shared/sensitiveQueryParam.ts) | [`rust/sensitivequeryparam-rs`](../rust/sensitivequeryparam-rs) | gate passed | 257 | 257/257 | passed | switch it on with `rust-anything enable rust/sensitivequeryparam-rs` |
 | [`src/shared/utf8.ts`](../src/shared/utf8.ts) | [`rust/utf8-rs`](../rust/utf8-rs) | gate passed | 931 | 931/931 | passed | switch it on with `rust-anything enable rust/utf8-rs` |
+| [`src/shared/utilities/cronPhrase.ts`](../src/shared/utilities/cronPhrase.ts) | [`rust/cronphrase-rs`](../rust/cronphrase-rs) | gate passed | 590 | 590/590 | passed | switch it on with `rust-anything enable rust/cronphrase-rs` |
 | [`src/shared/utilities/qrCapacity.ts`](../src/shared/utilities/qrCapacity.ts) | [`rust/qrcapacity-rs`](../rust/qrcapacity-rs) | gate passed | 434 | 434/434 | passed | switch it on with `rust-anything enable rust/qrcapacity-rs` |
 | [`src/shared/utilities/stringInspect.ts`](../src/shared/utilities/stringInspect.ts) | [`rust/stringinspect-rs`](../rust/stringinspect-rs) | gate passed | 438 | 438/438 | passed | switch it on with `rust-anything enable rust/stringinspect-rs` |
 | [`src/shared/utilities/urlComponent.ts`](../src/shared/utilities/urlComponent.ts) | [`rust/urlcomponent-rs`](../rust/urlcomponent-rs) | gate passed | 530 | 530/530 | passed | switch it on with `rust-anything enable rust/urlcomponent-rs` |
@@ -490,6 +491,22 @@ In the order `analyze` suggests.
 - **Last gate:** passed, 931/931 cases match, 2026-12-28
 - **Speed:** not measured (`rust-anything report` measures it)
 - **In Rust:** `utf8ByteLength`, `truncateUtf8`, `truncateUtf8WithMarker`
+- **Kept in the original:** -
+- **Switched on:** no
+- **Last change:** none
+
+### `src/shared/utilities/cronPhrase.ts` in `rust/cronphrase-rs`
+
+- **Status:** gate passed
+- **Next step:** switch it on with `rust-anything enable rust/cronphrase-rs`
+- **Source:** [`src/shared/utilities/cronPhrase.ts`](../src/shared/utilities/cronPhrase.ts)
+- **Crate:** [`rust/cronphrase-rs`](../rust/cronphrase-rs), TypeScript/JavaScript (`napi`): [`src/port.rs`](../rust/cronphrase-rs/src/port.rs), [`cases.jsonl`](../rust/cronphrase-rs/cases.jsonl), [`rust-anything.json`](../rust/cronphrase-rs/rust-anything.json)
+- **Recording:** 590 cases, 122.0 KB
+- **Original:** unchanged
+- **Last diff:** 590/590 cases match, 2026-12-28
+- **Last gate:** passed, 590/590 cases match, 2026-12-28
+- **Speed:** not measured (`rust-anything report` measures it)
+- **In Rust:** `phraseToCron`
 - **Kept in the original:** -
 - **Switched on:** no
 - **Last change:** none

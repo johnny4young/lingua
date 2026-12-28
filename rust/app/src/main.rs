@@ -5,7 +5,10 @@ mod completion_render;
 mod js_json;
 mod js_runner;
 mod original;
+mod project_check;
+mod sql_redact;
 mod units;
+mod utility_adapters_extra;
 mod utility_catalog;
 mod utility_engine;
 

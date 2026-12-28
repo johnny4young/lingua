@@ -13,7 +13,7 @@ use serde_json::{Map, Value};
 
 use crate::cli_io::json_escape;
 
-enum JsVal {
+pub enum JsVal {
     Null,
     Bool(bool),
     Num(f64),
@@ -556,6 +556,14 @@ fn stringify_js_val(root: &JsVal, spaces: usize) -> String {
         }
     }
     out
+}
+
+pub fn parse_js_json(input: &str) -> Result<JsVal, String> {
+    JsonParser::new(input).parse()
+}
+
+pub fn format_js_val(val: &JsVal, spaces: usize) -> String {
+    stringify_js_val(val, spaces)
 }
 
 pub fn parse_and_format_js_json(input: &str, spaces: usize) -> Result<String, String> {
