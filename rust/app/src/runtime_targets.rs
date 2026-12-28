@@ -12,7 +12,7 @@ use std::process::Command;
 
 use serde_json::Value;
 
-use crate::cli_io::resolve_node_path;
+use crate::cli::cli_io::resolve_node_path;
 
 pub const MAX_REGRESSION_SUITE_BYTES: usize = 4 * 1024 * 1024;
 const MAX_REGRESSION_CASES: usize = 20;
@@ -130,8 +130,8 @@ pub fn is_executable_file(path: &Path) -> bool {
         let Ok(c_path) = CString::new(path.as_os_str().as_bytes()) else {
             return false;
         };
-        // SAFETY: `c_path` is a NUL-terminated path passed to POSIX `access(2)`.
         #[expect(unsafe_code, reason = "POSIX access(X_OK) executable check")]
+        // SAFETY: `c_path` is a NUL-terminated path passed to POSIX `access(2)`.
         unsafe {
             libc::access(c_path.as_ptr(), libc::X_OK) == 0
         }
@@ -581,7 +581,7 @@ fn plan_project(
             message: format!("Could not parse {}: {err}", pkg_json.display()),
         })?;
         // Use V8-compatible JSON syntax check to produce matching parse error details.
-        if let Err(detail) = crate::js_json::check_json_syntax_v8(&raw) {
+        if let Err(detail) = crate::cli::js_json::check_json_syntax_v8(&raw) {
             return Err(ExecutionTargetError {
                 reason: "invalid-project-manifest",
                 message: format!("Could not parse {}: {detail}", pkg_json.display()),
@@ -1756,7 +1756,7 @@ pub fn parse_capsule_regression_suite(
         if !entry_keys_ok
             || !valid_case_id(id)
             || ids.contains(id)
-            || crate::utility_engine::js_trim(name).is_empty()
+            || crate::cli::utility_engine::js_trim(name).is_empty()
             || name.encode_utf16().count() > 200
             || !is_regression_target(target)
         {

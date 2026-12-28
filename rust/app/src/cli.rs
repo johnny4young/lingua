@@ -1,3 +1,32 @@
+#[path = "capsule_parse.rs"]
+pub(crate) mod capsule_parse;
+#[path = "cli_io.rs"]
+pub(crate) mod cli_io;
+#[path = "completion_install.rs"]
+pub(crate) mod completion_install;
+#[path = "completion_render.rs"]
+pub(crate) mod completion_render;
+#[path = "http_client.rs"]
+pub(crate) mod http_client;
+#[path = "js_json.rs"]
+pub(crate) mod js_json;
+#[path = "js_runner.rs"]
+pub(crate) mod js_runner;
+#[path = "project_check.rs"]
+pub(crate) mod project_check;
+#[path = "repro_engine.rs"]
+pub(crate) mod repro_engine;
+#[path = "runtime_targets.rs"]
+pub(crate) mod runtime_targets;
+#[path = "sql_redact.rs"]
+pub(crate) mod sql_redact;
+#[path = "utility_adapters_extra.rs"]
+pub(crate) mod utility_adapters_extra;
+#[path = "utility_catalog.rs"]
+pub(crate) mod utility_catalog;
+#[path = "utility_engine.rs"]
+pub(crate) mod utility_engine;
+
 use std::ffi::OsString;
 
 use clap::{Arg, ArgAction, Command, value_parser};
@@ -20,8 +49,7 @@ fn passthrough_subcommand(name: &'static str) -> Command {
         .arg(rest())
 }
 
-/// Routes argv to a command. Anything this parser rejects runs the original, so it never
-/// has to match every way the original accepts its arguments.
+/// Routes argv to a command. Anything this parser rejects falls through to the root dispatcher.
 pub fn command() -> Command {
     Command::new(ROOT)
         .disable_help_flag(true)

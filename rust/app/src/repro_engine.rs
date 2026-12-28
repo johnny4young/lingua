@@ -21,18 +21,18 @@ use serde_json::{Map, Number, Value, json};
 use sha2::{Digest, Sha256};
 use unicode_normalization::UnicodeNormalization;
 
-use crate::cli_io::{
+use crate::cli::capsule_parse::{ParseOutcome, load_capsule, parse_run_capsule};
+use crate::cli::cli_io::{
     OutputOpts, emit_failure, emit_failure_with_json_extra, finish_stdout,
     neutralize_control_characters, render_cli_notice, resolve_node_path, write_stdout_raw,
 };
-use crate::js_runner::{JsExecResult, build_cli_runtime_env, execute_cli_plan};
-use crate::project_check::looks_secret;
-use crate::runtime_targets::{
+use crate::cli::js_runner::{JsExecResult, build_cli_runtime_env, execute_cli_plan};
+use crate::cli::project_check::looks_secret;
+use crate::cli::runtime_targets::{
     CliExecutionPlan, CliExecutionStep, StepKind, find_executable_on_path_in_cwd,
 };
-use crate::units::runcapsule::{ParseOutcome, load_capsule, parse_run_capsule};
-use crate::utility_adapters_extra::parse_js_date_string;
-use crate::utility_engine::js_trim;
+use crate::cli::utility_adapters_extra::parse_js_date_string;
+use crate::cli::utility_engine::js_trim;
 
 const CLI_VERSION: &str = env!("LINGUA_CLI_VERSION");
 const DEFAULT_NODE_MAJOR: &str = env!("LINGUA_DEFAULT_NODE_MAJOR");
@@ -1077,7 +1077,7 @@ fn parse_repro_envelope(raw_json: &str) -> Result<ReproEnvelope, Reject> {
     if raw_json.len() > MAX_REPRO_ENVELOPE_BYTES {
         return Err(reject_plain("artifact-too-large"));
     }
-    if let Err(detail) = crate::js_json::check_json_syntax_v8(raw_json) {
+    if let Err(detail) = crate::cli::js_json::check_json_syntax_v8(raw_json) {
         return Err(reject("invalid-json", detail));
     }
     let raw: Value =
@@ -1415,7 +1415,7 @@ fn seatbelt_ambient_grants() -> Vec<String> {
 
 #[cfg(target_os = "macos")]
 fn probe_containment() -> Option<BackendProbe> {
-    if !crate::runtime_targets::is_executable_file(Path::new(SANDBOX_EXEC)) {
+    if !crate::cli::runtime_targets::is_executable_file(Path::new(SANDBOX_EXEC)) {
         return None;
     }
     let (ok, _) = run_timed_capture(

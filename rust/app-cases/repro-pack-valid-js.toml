@@ -1,0 +1,5 @@
+bin.name = "lingua"
+args = ["repro", "pack", "cap.json", "--entry", "main.mjs", "--file", "lib/sum.mjs", "--node", "20", "--color=never"]
+status.code = 0
+fs.sandbox = true
+fs.base = "repro-pack-valid-js.in"

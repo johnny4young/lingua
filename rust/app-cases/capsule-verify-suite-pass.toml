@@ -1,0 +1,5 @@
+bin.name = "lingua"
+args = ["capsule", "verify-suite", "suite.json", "--color=never"]
+status.code = 1
+fs.sandbox = true
+fs.base = "capsule-verify-suite-pass.in"

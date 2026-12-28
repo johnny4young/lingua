@@ -28,16 +28,16 @@ use ureq::unversioned::transport::{
 };
 use url::{Host, Url};
 
-use crate::cli_io::{
+use crate::cli::cli_io::{
     OutputOpts, emit_failure, neutralize_control_characters, render_cli_notice, render_cli_success,
     write_stdout_raw,
 };
-use crate::js_json::{JsVal, parse_js_json};
-use crate::project_check::{
+use crate::cli::js_json::{JsVal, parse_js_json};
+use crate::cli::project_check::{
     is_sensitive_http_header_name, is_sensitive_query_param_name, looks_secret, looks_secret_value,
     parse_project_http_request_with_diagnostics,
 };
-use crate::utility_engine::js_trim;
+use crate::cli::utility_engine::js_trim;
 
 pub const DEFAULT_HTTP_RUN_MAX_BODY_BYTES: usize = 64 * 1024;
 const MAX_REQUEST_BODY_BYTES: usize = 1_048_576;

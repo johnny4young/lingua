@@ -1,0 +1,5 @@
+bin.name = "lingua"
+args = ["repro", "run", "env.json", "--approve", "0000000000000000000000000000000000000000000000000000000000000000", "--color=never"]
+status.code = 1
+fs.sandbox = true
+fs.base = "repro-run-invalid-approval.in"

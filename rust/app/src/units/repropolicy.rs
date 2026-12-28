@@ -2,16 +2,15 @@
 //! the entire `lingua repro` command surface (`pack`, `review`, `run`) in
 //! pure Rust with zero Node fallback.
 
-use std::ffi::OsString;
 use std::process::ExitCode;
 
 use clap::ArgMatches;
 
-use crate::cli_io::{
+use crate::cli::cli_io::{
     OutputOpts, emit_failure, extract_color_flag, finish_stdout, render_cli_help,
     sniff_output_options,
 };
-use crate::repro_engine::{
+use crate::cli::repro_engine::{
     ReproPackArgs, ReproReviewArgs, ReproRunArgs, run_repro_pack_command, run_repro_review_command,
     run_repro_run_command,
 };
@@ -52,14 +51,10 @@ fn parse_node_major(raw: &str) -> Result<u64, String> {
 }
 
 pub fn run(_command: &str, _matches: &ArgMatches) -> ExitCode {
-    let raw_os: Vec<OsString> = std::env::args_os().skip(1).collect();
-    let Some(argv) = raw_os
-        .iter()
-        .map(|s| s.to_str().map(str::to_string))
-        .collect::<Option<Vec<String>>>()
-    else {
-        return crate::original::run(&raw_os);
-    };
+    let argv: Vec<String> = std::env::args_os()
+        .skip(1)
+        .map(|s| s.to_string_lossy().into_owned())
+        .collect();
 
     let fallback_opts = sniff_output_options(&argv);
     let (args, color) = match extract_color_flag(&argv) {
@@ -69,7 +64,14 @@ pub fn run(_command: &str, _matches: &ArgMatches) -> ExitCode {
         }
     };
     if args.first().map(String::as_str) != Some("repro") {
-        return crate::original::run(&raw_os);
+        let first = args.first().map(String::as_str).unwrap_or("");
+        return emit_failure(
+            fallback_opts,
+            "lingua",
+            1,
+            "invalid-arguments",
+            &format!("Unknown command \"{first}\". Run \"lingua --help\" for usage."),
+        );
     }
 
     let rest = &args[1..];

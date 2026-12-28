@@ -1,0 +1,5 @@
+bin.name = "lingua"
+args = ["http", "run", "ftp.json", "--color=never"]
+status.code = 2
+fs.sandbox = true
+fs.base = "http-run-ftp-scheme-rejected.in"

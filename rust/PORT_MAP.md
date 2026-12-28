@@ -6,47 +6,47 @@
 | --- | ---: | --- |
 | Ported | 19 of 212 units | `██░░░░░░░░░░░░░░░░░░` 9% |
 | Recorded | 19 of 19 ports | `████████████████████` 100% |
-| Matching the original | 19 of 19 ports | `████████████████████` 100% |
-| Gate passed | 19 of 19 ports | `████████████████████` 100% |
+| Matching the original | 8 of 19 ports | `████████░░░░░░░░░░░░` 42% |
+| Gate passed | 8 of 19 ports | `████████░░░░░░░░░░░░` 42% |
 | Switched on | 0 of 19 ports | `░░░░░░░░░░░░░░░░░░░░` 0% |
 
-**Next:** `src/cli/helpCatalog.ts` (gate passed): switch it on with `rust-anything enable rust/helpcatalog-rs`. 18 more ports have a next step in the table below.
+**Next:** `src/cli/helpCatalog.ts` (recorded): diff it with `rust-anything diff rust/helpcatalog-rs`. 18 more ports have a next step in the table below.
 
 ## Ports
 
 | Unit | Crate | Status | Cases | Last diff | Last gate | Next step |
 | --- | --- | --- | ---: | ---: | --- | --- |
-| [`src/cli/helpCatalog.ts`](../src/cli/helpCatalog.ts) | [`rust/helpcatalog-rs`](../rust/helpcatalog-rs) | gate passed | 1 | 1/1 | passed | switch it on with `rust-anything enable rust/helpcatalog-rs` |
-| [`src/shared/capsuleVerification.ts`](../src/shared/capsuleVerification.ts) | [`rust/capsuleverification-rs`](../rust/capsuleverification-rs) | gate passed | 411 | 411/411 | passed | switch it on with `rust-anything enable rust/capsuleverification-rs` |
+| [`src/cli/helpCatalog.ts`](../src/cli/helpCatalog.ts) | [`rust/helpcatalog-rs`](../rust/helpcatalog-rs) | recorded | 1 | 1/1 (previous port) | passed (previous port) | diff it with `rust-anything diff rust/helpcatalog-rs` |
+| [`src/shared/capsuleVerification.ts`](../src/shared/capsuleVerification.ts) | [`rust/capsuleverification-rs`](../rust/capsuleverification-rs) | recorded | 411 | 411/411 (previous port) | passed (previous port) | diff it with `rust-anything diff rust/capsuleverification-rs` |
 | [`src/shared/contentHash.ts`](../src/shared/contentHash.ts) | [`rust/contenthash-rs`](../rust/contenthash-rs) | gate passed | 230 | 230/230 | passed | switch it on with `rust-anything enable rust/contenthash-rs` |
-| [`src/shared/envVarScopes.ts`](../src/shared/envVarScopes.ts) | [`rust/envvarscopes-rs`](../rust/envvarscopes-rs) | gate passed | 929 | 929/929 | passed | switch it on with `rust-anything enable rust/envvarscopes-rs` |
+| [`src/shared/envVarScopes.ts`](../src/shared/envVarScopes.ts) | [`rust/envvarscopes-rs`](../rust/envvarscopes-rs) | recorded | 929 | 929/929 (previous port) | passed (previous port) | diff it with `rust-anything diff rust/envvarscopes-rs` |
 | [`src/shared/httpSensitiveHeaders.ts`](../src/shared/httpSensitiveHeaders.ts) | [`rust/httpsensitiveheaders-rs`](../rust/httpsensitiveheaders-rs) | gate passed | 50 | 50/50 | passed | switch it on with `rust-anything enable rust/httpsensitiveheaders-rs` |
-| [`src/shared/httpWorkspaceHeaders.ts`](../src/shared/httpWorkspaceHeaders.ts) | [`rust/httpworkspaceheaders-rs`](../rust/httpworkspaceheaders-rs) | gate passed | 1468 | 1468/1468 | passed | switch it on with `rust-anything enable rust/httpworkspaceheaders-rs` |
+| [`src/shared/httpWorkspaceHeaders.ts`](../src/shared/httpWorkspaceHeaders.ts) | [`rust/httpworkspaceheaders-rs`](../rust/httpworkspaceheaders-rs) | recorded | 1468 | 1468/1468 (previous port) | passed (previous port) | diff it with `rust-anything diff rust/httpworkspaceheaders-rs` |
 | [`src/shared/httpWorkspaceQuery.ts`](../src/shared/httpWorkspaceQuery.ts) | [`rust/httpworkspacequery-rs`](../rust/httpworkspacequery-rs) | gate passed | 804 | 804/804 | passed | switch it on with `rust-anything enable rust/httpworkspacequery-rs` |
 | [`src/shared/networkPolicy.ts`](../src/shared/networkPolicy.ts) | [`rust/networkpolicy-rs`](../rust/networkpolicy-rs) | gate passed | 288 | 288/288 | passed | switch it on with `rust-anything enable rust/networkpolicy-rs` |
 | [`src/shared/redaction.ts`](../src/shared/redaction.ts) | [`rust/redaction-rs`](../rust/redaction-rs) | gate passed | 678 | 678/678 | passed | switch it on with `rust-anything enable rust/redaction-rs` |
-| [`src/shared/reproPolicy.ts`](../src/shared/reproPolicy.ts) | [`rust/repropolicy-rs`](../rust/repropolicy-rs) | gate passed | 1776 | 1776/1776 | passed | switch it on with `rust-anything enable rust/repropolicy-rs` |
-| [`src/shared/runCapsule.ts`](../src/shared/runCapsule.ts) | [`rust/runcapsule-rs`](../rust/runcapsule-rs) | gate passed | 758 | 758/758 | passed | switch it on with `rust-anything enable rust/runcapsule-rs` |
-| [`src/shared/rustEdition.ts`](../src/shared/rustEdition.ts) | [`rust/rustedition-rs`](../rust/rustedition-rs) | gate passed | 252 | 252/252 | passed | switch it on with `rust-anything enable rust/rustedition-rs` |
-| [`src/shared/sensitiveQueryParam.ts`](../src/shared/sensitiveQueryParam.ts) | [`rust/sensitivequeryparam-rs`](../rust/sensitivequeryparam-rs) | gate passed | 257 | 257/257 | passed | switch it on with `rust-anything enable rust/sensitivequeryparam-rs` |
+| [`src/shared/reproPolicy.ts`](../src/shared/reproPolicy.ts) | [`rust/repropolicy-rs`](../rust/repropolicy-rs) | recorded | 1776 | 1776/1776 (previous port) | passed (previous port) | diff it with `rust-anything diff rust/repropolicy-rs` |
+| [`src/shared/runCapsule.ts`](../src/shared/runCapsule.ts) | [`rust/runcapsule-rs`](../rust/runcapsule-rs) | recorded | 758 | 758/758 (previous port) | passed (previous port) | diff it with `rust-anything diff rust/runcapsule-rs` |
+| [`src/shared/rustEdition.ts`](../src/shared/rustEdition.ts) | [`rust/rustedition-rs`](../rust/rustedition-rs) | recorded | 252 | 252/252 (previous port) | passed (previous port) | diff it with `rust-anything diff rust/rustedition-rs` |
+| [`src/shared/sensitiveQueryParam.ts`](../src/shared/sensitiveQueryParam.ts) | [`rust/sensitivequeryparam-rs`](../rust/sensitivequeryparam-rs) | recorded | 257 | 257/257 (previous port) | passed (previous port) | diff it with `rust-anything diff rust/sensitivequeryparam-rs` |
 | [`src/shared/utf8.ts`](../src/shared/utf8.ts) | [`rust/utf8-rs`](../rust/utf8-rs) | gate passed | 931 | 931/931 | passed | switch it on with `rust-anything enable rust/utf8-rs` |
-| [`src/shared/utilities/cronPhrase.ts`](../src/shared/utilities/cronPhrase.ts) | [`rust/cronphrase-rs`](../rust/cronphrase-rs) | gate passed | 590 | 590/590 | passed | switch it on with `rust-anything enable rust/cronphrase-rs` |
+| [`src/shared/utilities/cronPhrase.ts`](../src/shared/utilities/cronPhrase.ts) | [`rust/cronphrase-rs`](../rust/cronphrase-rs) | recorded | 590 | 590/590 (previous port) | passed (previous port) | diff it with `rust-anything diff rust/cronphrase-rs` |
 | [`src/shared/utilities/qrCapacity.ts`](../src/shared/utilities/qrCapacity.ts) | [`rust/qrcapacity-rs`](../rust/qrcapacity-rs) | gate passed | 434 | 434/434 | passed | switch it on with `rust-anything enable rust/qrcapacity-rs` |
 | [`src/shared/utilities/stringInspect.ts`](../src/shared/utilities/stringInspect.ts) | [`rust/stringinspect-rs`](../rust/stringinspect-rs) | gate passed | 438 | 438/438 | passed | switch it on with `rust-anything enable rust/stringinspect-rs` |
-| [`src/shared/utilities/urlComponent.ts`](../src/shared/utilities/urlComponent.ts) | [`rust/urlcomponent-rs`](../rust/urlcomponent-rs) | gate passed | 530 | 530/530 | passed | switch it on with `rust-anything enable rust/urlcomponent-rs` |
-| [`src/shared/windowsCmdShim.ts`](../src/shared/windowsCmdShim.ts) | [`rust/windowscmdshim-rs`](../rust/windowscmdshim-rs) | gate passed | 609 | 609/609 | passed | switch it on with `rust-anything enable rust/windowscmdshim-rs` |
+| [`src/shared/utilities/urlComponent.ts`](../src/shared/utilities/urlComponent.ts) | [`rust/urlcomponent-rs`](../rust/urlcomponent-rs) | recorded | 530 | 530/530 (previous port) | passed (previous port) | diff it with `rust-anything diff rust/urlcomponent-rs` |
+| [`src/shared/windowsCmdShim.ts`](../src/shared/windowsCmdShim.ts) | [`rust/windowscmdshim-rs`](../rust/windowscmdshim-rs) | recorded | 609 | 609/609 (previous port) | passed (previous port) | diff it with `rust-anything diff rust/windowscmdshim-rs` |
 
 ## Whole app
 
 | Glue | Runs |
 | --- | --- |
-| `rust/app/src/units/envvarscopes.rs` | Rust, handing some cases to the original |
-| `rust/app/src/units/helpcatalog.rs` | Rust, handing some cases to the original |
-| `rust/app/src/units/httpworkspaceheaders.rs` | Rust, handing some cases to the original |
-| `rust/app/src/units/repropolicy.rs` | Rust, handing some cases to the original |
-| `rust/app/src/units/runcapsule.rs` | Rust, handing some cases to the original |
-| `rust/app/src/units/sensitivequeryparam.rs` | Rust, handing some cases to the original |
-| `rust/app/src/units/urlcomponent.rs` | Rust, handing some cases to the original |
+| `rust/app/src/units/envvarscopes.rs` | Rust only |
+| `rust/app/src/units/helpcatalog.rs` | Rust only |
+| `rust/app/src/units/httpworkspaceheaders.rs` | Rust only |
+| `rust/app/src/units/repropolicy.rs` | Rust only |
+| `rust/app/src/units/runcapsule.rs` | Rust only |
+| `rust/app/src/units/sensitivequeryparam.rs` | Rust only |
+| `rust/app/src/units/urlcomponent.rs` | Rust only |
 
 ## Not ported yet
 
@@ -273,14 +273,14 @@ In the order `analyze` suggests.
 
 ### `src/cli/helpCatalog.ts` in `rust/helpcatalog-rs`
 
-- **Status:** gate passed
-- **Next step:** switch it on with `rust-anything enable rust/helpcatalog-rs`
+- **Status:** recorded
+- **Next step:** diff it with `rust-anything diff rust/helpcatalog-rs`
 - **Source:** [`src/cli/helpCatalog.ts`](../src/cli/helpCatalog.ts)
 - **Crate:** [`rust/helpcatalog-rs`](../rust/helpcatalog-rs), TypeScript/JavaScript (`napi`): [`src/port.rs`](../rust/helpcatalog-rs/src/port.rs), [`cases.jsonl`](../rust/helpcatalog-rs/cases.jsonl), [`rust-anything.json`](../rust/helpcatalog-rs/rust-anything.json)
 - **Recording:** 1 case, 5.4 KB
 - **Original:** unchanged
-- **Last diff:** 1/1 case matches, 2026-12-28
-- **Last gate:** passed, 1/1 case matches, 2026-12-28
+- **Last diff:** 1/1 case matches, 2026-12-28 (previous port)
+- **Last gate:** passed, 1/1 case matches, 2026-12-28 (previous port)
 - **Speed:** not measured (`rust-anything report` measures it)
 - **In Rust:** `renderCliHelpText`
 - **Kept in the original:** -
@@ -289,14 +289,14 @@ In the order `analyze` suggests.
 
 ### `src/shared/capsuleVerification.ts` in `rust/capsuleverification-rs`
 
-- **Status:** gate passed
-- **Next step:** switch it on with `rust-anything enable rust/capsuleverification-rs`
+- **Status:** recorded
+- **Next step:** diff it with `rust-anything diff rust/capsuleverification-rs`
 - **Source:** [`src/shared/capsuleVerification.ts`](../src/shared/capsuleVerification.ts)
 - **Crate:** [`rust/capsuleverification-rs`](../rust/capsuleverification-rs), TypeScript/JavaScript (`napi`): [`src/port.rs`](../rust/capsuleverification-rs/src/port.rs), [`cases.jsonl`](../rust/capsuleverification-rs/cases.jsonl), [`rust-anything.json`](../rust/capsuleverification-rs/rust-anything.json)
 - **Recording:** 411 cases, 302.8 KB
 - **Original:** unchanged
-- **Last diff:** 411/411 cases match, 2026-12-28
-- **Last gate:** passed, 411/411 cases match, 2026-12-28
+- **Last diff:** 411/411 cases match, 2026-12-28 (previous port)
+- **Last gate:** passed, 411/411 cases match, 2026-12-28 (previous port)
 - **Speed:** not measured (`rust-anything report` measures it)
 - **In Rust:** `compareCapsuleStreams`, `capsuleStrictVerificationRefusal`
 - **Kept in the original:** -
@@ -321,14 +321,14 @@ In the order `analyze` suggests.
 
 ### `src/shared/envVarScopes.ts` in `rust/envvarscopes-rs`
 
-- **Status:** gate passed
-- **Next step:** switch it on with `rust-anything enable rust/envvarscopes-rs`
+- **Status:** recorded
+- **Next step:** diff it with `rust-anything diff rust/envvarscopes-rs`
 - **Source:** [`src/shared/envVarScopes.ts`](../src/shared/envVarScopes.ts)
 - **Crate:** [`rust/envvarscopes-rs`](../rust/envvarscopes-rs), TypeScript/JavaScript (`napi`): [`src/port.rs`](../rust/envvarscopes-rs/src/port.rs), [`cases.jsonl`](../rust/envvarscopes-rs/cases.jsonl), [`rust-anything.json`](../rust/envvarscopes-rs/rust-anything.json)
 - **Recording:** 929 cases, 376.5 KB
 - **Original:** unchanged
-- **Last diff:** 929/929 cases match, 2026-12-28
-- **Last gate:** passed, 929/929 cases match, 2026-12-28
+- **Last diff:** 929/929 cases match, 2026-12-28 (previous port)
+- **Last gate:** passed, 929/929 cases match, 2026-12-28 (previous port)
 - **Speed:** not measured (`rust-anything report` measures it)
 - **In Rust:** `validateEnvVarKey`, `sanitizeScope`, `mergeEnvScopes`, `traceEnvScopes`
 - **Kept in the original:** -
@@ -353,14 +353,14 @@ In the order `analyze` suggests.
 
 ### `src/shared/httpWorkspaceHeaders.ts` in `rust/httpworkspaceheaders-rs`
 
-- **Status:** gate passed
-- **Next step:** switch it on with `rust-anything enable rust/httpworkspaceheaders-rs`
+- **Status:** recorded
+- **Next step:** diff it with `rust-anything diff rust/httpworkspaceheaders-rs`
 - **Source:** [`src/shared/httpWorkspaceHeaders.ts`](../src/shared/httpWorkspaceHeaders.ts)
 - **Crate:** [`rust/httpworkspaceheaders-rs`](../rust/httpworkspaceheaders-rs), TypeScript/JavaScript (`napi`): [`src/port.rs`](../rust/httpworkspaceheaders-rs/src/port.rs), [`cases.jsonl`](../rust/httpworkspaceheaders-rs/cases.jsonl), [`rust-anything.json`](../rust/httpworkspaceheaders-rs/rust-anything.json)
 - **Recording:** 1468 cases, 242.4 KB
 - **Original:** unchanged
-- **Last diff:** 1468/1468 cases match, 2026-12-28
-- **Last gate:** passed, 1468/1468 cases match, 2026-12-28
+- **Last diff:** 1468/1468 cases match, 2026-12-28 (previous port)
+- **Last gate:** passed, 1468/1468 cases match, 2026-12-28 (previous port)
 - **Speed:** not measured (`rust-anything report` measures it)
 - **In Rust:** `isHeaderSensitive`, `redactResponseHeaders`, `buildAuthHeader`, `authInjectedHeaderName`
 - **Kept in the original:** `composeRequestHeaders`
@@ -417,14 +417,14 @@ In the order `analyze` suggests.
 
 ### `src/shared/reproPolicy.ts` in `rust/repropolicy-rs`
 
-- **Status:** gate passed
-- **Next step:** switch it on with `rust-anything enable rust/repropolicy-rs`
+- **Status:** recorded
+- **Next step:** diff it with `rust-anything diff rust/repropolicy-rs`
 - **Source:** [`src/shared/reproPolicy.ts`](../src/shared/reproPolicy.ts)
 - **Crate:** [`rust/repropolicy-rs`](../rust/repropolicy-rs), TypeScript/JavaScript (`napi`): [`src/port.rs`](../rust/repropolicy-rs/src/port.rs), [`cases.jsonl`](../rust/repropolicy-rs/cases.jsonl), [`rust-anything.json`](../rust/repropolicy-rs/rust-anything.json)
 - **Recording:** 1776 cases, 758.8 KB
 - **Original:** unchanged
-- **Last diff:** 1776/1776 cases match, 2026-12-28
-- **Last gate:** passed, 1776/1776 cases match, 2026-12-28
+- **Last diff:** 1776/1776 cases match, 2026-12-28 (previous port)
+- **Last gate:** passed, 1776/1776 cases match, 2026-12-28 (previous port)
 - **Speed:** not measured (`rust-anything report` measures it)
 - **In Rust:** `isRecord`, `findUnknownKey`, `parseReproPolicy`, `narrowReproPolicy`, `isReproPolicyWithin`, `computeReproPolicyDigest`
 - **Kept in the original:** `requiredReproControls`, `resolveReproEffectivePolicy`, `computeReproEffectivePolicyDigest`, `DEFAULT_REPRO_REQUEST`
@@ -433,14 +433,14 @@ In the order `analyze` suggests.
 
 ### `src/shared/runCapsule.ts` in `rust/runcapsule-rs`
 
-- **Status:** gate passed
-- **Next step:** switch it on with `rust-anything enable rust/runcapsule-rs`
+- **Status:** recorded
+- **Next step:** diff it with `rust-anything diff rust/runcapsule-rs`
 - **Source:** [`src/shared/runCapsule.ts`](../src/shared/runCapsule.ts)
 - **Crate:** [`rust/runcapsule-rs`](../rust/runcapsule-rs), TypeScript/JavaScript (`napi`): [`src/port.rs`](../rust/runcapsule-rs/src/port.rs), [`cases.jsonl`](../rust/runcapsule-rs/cases.jsonl), [`rust-anything.json`](../rust/runcapsule-rs/rust-anything.json)
 - **Recording:** 758 cases, 4.7 MB
 - **Original:** unchanged
-- **Last diff:** 758/758 cases match, 2026-12-28
-- **Last gate:** passed, 758/758 cases match, 2026-12-28
+- **Last diff:** 758/758 cases match, 2026-12-28 (previous port)
+- **Last gate:** passed, 758/758 cases match, 2026-12-28 (previous port)
 - **Speed:** not measured (`rust-anything report` measures it)
 - **In Rust:** `bucketCapsuleSize`, `sanitizeRunCapsule`, `summarizeRunCapsule`
 - **Kept in the original:** `buildRunCapsule`, `applyCapsuleMigrations`, `parseRunCapsule`, `utf8ByteLength`, `computeContentHash`
@@ -449,14 +449,14 @@ In the order `analyze` suggests.
 
 ### `src/shared/rustEdition.ts` in `rust/rustedition-rs`
 
-- **Status:** gate passed
-- **Next step:** switch it on with `rust-anything enable rust/rustedition-rs`
+- **Status:** recorded
+- **Next step:** diff it with `rust-anything diff rust/rustedition-rs`
 - **Source:** [`src/shared/rustEdition.ts`](../src/shared/rustEdition.ts)
 - **Crate:** [`rust/rustedition-rs`](../rust/rustedition-rs), TypeScript/JavaScript (`napi`): [`src/port.rs`](../rust/rustedition-rs/src/port.rs), [`cases.jsonl`](../rust/rustedition-rs/cases.jsonl), [`rust-anything.json`](../rust/rustedition-rs/rust-anything.json)
 - **Recording:** 252 cases, 22.1 KB
 - **Original:** unchanged
-- **Last diff:** 252/252 cases match, 2026-12-28
-- **Last gate:** passed, 252/252 cases match, 2026-12-28
+- **Last diff:** 252/252 cases match, 2026-12-28 (previous port)
+- **Last gate:** passed, 252/252 cases match, 2026-12-28 (previous port)
 - **Speed:** not measured (`rust-anything report` measures it)
 - **In Rust:** `rustEditionFromProbe`
 - **Kept in the original:** `sanitizeRustEditionPreference`, `resolveRustEdition`
@@ -465,14 +465,14 @@ In the order `analyze` suggests.
 
 ### `src/shared/sensitiveQueryParam.ts` in `rust/sensitivequeryparam-rs`
 
-- **Status:** gate passed
-- **Next step:** switch it on with `rust-anything enable rust/sensitivequeryparam-rs`
+- **Status:** recorded
+- **Next step:** diff it with `rust-anything diff rust/sensitivequeryparam-rs`
 - **Source:** [`src/shared/sensitiveQueryParam.ts`](../src/shared/sensitiveQueryParam.ts)
 - **Crate:** [`rust/sensitivequeryparam-rs`](../rust/sensitivequeryparam-rs), TypeScript/JavaScript (`napi`): [`src/port.rs`](../rust/sensitivequeryparam-rs/src/port.rs), [`cases.jsonl`](../rust/sensitivequeryparam-rs/cases.jsonl), [`rust-anything.json`](../rust/sensitivequeryparam-rs/rust-anything.json)
 - **Recording:** 257 cases, 24.0 KB
 - **Original:** unchanged
-- **Last diff:** 257/257 cases match, 2026-12-28
-- **Last gate:** passed, 257/257 cases match, 2026-12-28
+- **Last diff:** 257/257 cases match, 2026-12-28 (previous port)
+- **Last gate:** passed, 257/257 cases match, 2026-12-28 (previous port)
 - **Speed:** not measured (`rust-anything report` measures it)
 - **In Rust:** `isSensitiveQueryParamKey`
 - **Kept in the original:** -
@@ -497,14 +497,14 @@ In the order `analyze` suggests.
 
 ### `src/shared/utilities/cronPhrase.ts` in `rust/cronphrase-rs`
 
-- **Status:** gate passed
-- **Next step:** switch it on with `rust-anything enable rust/cronphrase-rs`
+- **Status:** recorded
+- **Next step:** diff it with `rust-anything diff rust/cronphrase-rs`
 - **Source:** [`src/shared/utilities/cronPhrase.ts`](../src/shared/utilities/cronPhrase.ts)
 - **Crate:** [`rust/cronphrase-rs`](../rust/cronphrase-rs), TypeScript/JavaScript (`napi`): [`src/port.rs`](../rust/cronphrase-rs/src/port.rs), [`cases.jsonl`](../rust/cronphrase-rs/cases.jsonl), [`rust-anything.json`](../rust/cronphrase-rs/rust-anything.json)
 - **Recording:** 590 cases, 122.0 KB
 - **Original:** unchanged
-- **Last diff:** 590/590 cases match, 2026-12-28
-- **Last gate:** passed, 590/590 cases match, 2026-12-28
+- **Last diff:** 590/590 cases match, 2026-12-28 (previous port)
+- **Last gate:** passed, 590/590 cases match, 2026-12-28 (previous port)
 - **Speed:** not measured (`rust-anything report` measures it)
 - **In Rust:** `phraseToCron`
 - **Kept in the original:** -
@@ -545,14 +545,14 @@ In the order `analyze` suggests.
 
 ### `src/shared/utilities/urlComponent.ts` in `rust/urlcomponent-rs`
 
-- **Status:** gate passed
-- **Next step:** switch it on with `rust-anything enable rust/urlcomponent-rs`
+- **Status:** recorded
+- **Next step:** diff it with `rust-anything diff rust/urlcomponent-rs`
 - **Source:** [`src/shared/utilities/urlComponent.ts`](../src/shared/utilities/urlComponent.ts)
 - **Crate:** [`rust/urlcomponent-rs`](../rust/urlcomponent-rs), TypeScript/JavaScript (`napi`): [`src/port.rs`](../rust/urlcomponent-rs/src/port.rs), [`cases.jsonl`](../rust/urlcomponent-rs/cases.jsonl), [`rust-anything.json`](../rust/urlcomponent-rs/rust-anything.json)
 - **Recording:** 530 cases, 56.6 KB
 - **Original:** unchanged
-- **Last diff:** 530/530 cases match, 2026-12-28
-- **Last gate:** passed, 530/530 cases match, 2026-12-28
+- **Last diff:** 530/530 cases match, 2026-12-28 (previous port)
+- **Last gate:** passed, 530/530 cases match, 2026-12-28 (previous port)
 - **Speed:** not measured (`rust-anything report` measures it)
 - **In Rust:** `encodeUrlComponent`, `decodeUrlComponentSafe`
 - **Kept in the original:** `urlEncodeAdapter`, `urlDecodeAdapter`
@@ -561,14 +561,14 @@ In the order `analyze` suggests.
 
 ### `src/shared/windowsCmdShim.ts` in `rust/windowscmdshim-rs`
 
-- **Status:** gate passed
-- **Next step:** switch it on with `rust-anything enable rust/windowscmdshim-rs`
+- **Status:** recorded
+- **Next step:** diff it with `rust-anything diff rust/windowscmdshim-rs`
 - **Source:** [`src/shared/windowsCmdShim.ts`](../src/shared/windowsCmdShim.ts)
 - **Crate:** [`rust/windowscmdshim-rs`](../rust/windowscmdshim-rs), TypeScript/JavaScript (`napi`): [`src/port.rs`](../rust/windowscmdshim-rs/src/port.rs), [`cases.jsonl`](../rust/windowscmdshim-rs/cases.jsonl), [`rust-anything.json`](../rust/windowscmdshim-rs/rust-anything.json)
 - **Recording:** 609 cases, 76.5 KB
 - **Original:** unchanged
-- **Last diff:** 609/609 cases match, 2026-12-28
-- **Last gate:** passed, 609/609 cases match, 2026-12-28
+- **Last diff:** 609/609 cases match, 2026-12-28 (previous port)
+- **Last gate:** passed, 609/609 cases match, 2026-12-28 (previous port)
 - **Speed:** not measured (`rust-anything report` measures it)
 - **In Rust:** `isCmdShimSafeArgument`, `cmdShimVerbatimArgs`
 - **Kept in the original:** -

@@ -2,19 +2,18 @@
 //! `lingua project check` completely in pure Rust (HTTP schema diagnostics,
 //! degraded block reporting, HTTP & SQL secret-literal detection, JSON & human output).
 
-use std::ffi::OsString;
 use std::io::ErrorKind;
 use std::path::Path;
 use std::process::ExitCode;
 
 use clap::ArgMatches;
 
-use crate::cli_io::{
+use crate::cli::cli_io::{
     OutputOpts, emit_failure, extract_color_flag, finish_stdout, json_escape,
     neutralize_control_characters, render_cli_help, render_cli_notice, render_cli_success,
     resolve_node_path, sniff_output_options,
 };
-use crate::project_check::{
+use crate::cli::project_check::{
     detect_project_http_secret_literals, detect_project_sql_secret_literals, is_valid_project_sql,
     parse_project_http_request_with_diagnostics,
 };
@@ -47,12 +46,7 @@ fn list_matching_artifacts(
     for entry_res in entries {
         let entry = entry_res?;
         let name = entry.file_name();
-        let Some(name_str) = name.to_str() else {
-            return Err(std::io::Error::new(
-                ErrorKind::InvalidData,
-                "non-utf8 filename",
-            ));
-        };
+        let name_str = name.to_string_lossy();
         if !name_str.to_ascii_lowercase().ends_with(ext) {
             continue;
         }
@@ -61,17 +55,17 @@ fn list_matching_artifacts(
             continue;
         }
         if ft.is_file() {
-            matched.push(name_str.to_string());
+            matched.push(name_str.into_owned());
             continue;
         }
         if ft.is_symlink() {
             match std::fs::metadata(entry.path()) {
                 Ok(meta) if meta.is_dir() => {}
-                _ => matched.push(name_str.to_string()),
+                _ => matched.push(name_str.into_owned()),
             }
         }
     }
-    matched.sort_by(|a, b| crate::utility_adapters_extra::compare_en_locale(a, b));
+    matched.sort_by(|a, b| crate::cli::utility_adapters_extra::compare_en_locale(a, b));
     Ok(matched)
 }
 
@@ -85,14 +79,10 @@ struct FileReport {
 }
 
 pub fn run(_command: &str, _matches: &ArgMatches) -> ExitCode {
-    let raw_os: Vec<OsString> = std::env::args_os().skip(1).collect();
-    let Some(argv) = raw_os
-        .iter()
-        .map(|s| s.to_str().map(str::to_string))
-        .collect::<Option<Vec<String>>>()
-    else {
-        return crate::original::run(&raw_os);
-    };
+    let argv: Vec<String> = std::env::args_os()
+        .skip(1)
+        .map(|s| s.to_string_lossy().into_owned())
+        .collect();
 
     let fallback_opts = sniff_output_options(&argv);
     let (args, color) = match extract_color_flag(&argv) {
@@ -102,7 +92,14 @@ pub fn run(_command: &str, _matches: &ArgMatches) -> ExitCode {
         }
     };
     if args.first().map(String::as_str) != Some("project") {
-        return crate::original::run(&raw_os);
+        let first = args.first().map(String::as_str).unwrap_or("");
+        return emit_failure(
+            fallback_opts,
+            "lingua",
+            1,
+            "invalid-arguments",
+            &format!("Unknown command \"{first}\". Run \"lingua --help\" for usage."),
+        );
     }
 
     let rest = &args[1..];
@@ -190,12 +187,20 @@ pub fn run(_command: &str, _matches: &ArgMatches) -> ExitCode {
 
     let opts = OutputOpts { json, quiet, color };
     let display_dir = positionals.first().copied().unwrap_or(".");
-    let Ok(root_dir) = resolve_node_path(display_dir) else {
-        return crate::original::run(&raw_os);
+    let root_dir = match resolve_node_path(display_dir) {
+        Ok(dir) => dir,
+        Err(err) => {
+            return emit_failure(
+                opts,
+                "lingua project check",
+                1,
+                "directory-unreadable",
+                &format!("Failed to access \"{display_dir}\": {err}"),
+            );
+        }
     };
-    let Some(root_str) = root_dir.to_str() else {
-        return crate::original::run(&raw_os);
-    };
+    let root_owned = root_dir.to_string_lossy().into_owned();
+    let root_str = root_owned.as_str();
 
     match std::fs::metadata(&root_dir) {
         Ok(meta) => {
@@ -225,7 +230,6 @@ pub fn run(_command: &str, _matches: &ArgMatches) -> ExitCode {
 
     let http_files = match list_matching_artifacts(&root_dir, ".lingua/http", ".json") {
         Ok(list) => list,
-        Err(err) if err.kind() == ErrorKind::InvalidData => return crate::original::run(&raw_os),
         Err(err) => {
             return emit_failure(
                 opts,
@@ -241,7 +245,6 @@ pub fn run(_command: &str, _matches: &ArgMatches) -> ExitCode {
     };
     let sql_files = match list_matching_artifacts(&root_dir, ".lingua/sql", ".sql") {
         Ok(list) => list,
-        Err(err) if err.kind() == ErrorKind::InvalidData => return crate::original::run(&raw_os),
         Err(err) => {
             return emit_failure(
                 opts,

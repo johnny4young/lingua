@@ -4,8 +4,10 @@ use std::path::Path;
 fn main() {
     let pkg_path = Path::new("../../package.json");
     println!("cargo:rerun-if-changed={}", pkg_path.display());
-    let text = fs::read_to_string(pkg_path).expect("read repo package.json for CLI version");
-    let version = extract_version(&text).expect("find top-level version in package.json");
+    let version = fs::read_to_string(pkg_path)
+        .ok()
+        .and_then(|text| extract_version(&text).map(str::to_string))
+        .unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_string());
     println!("cargo:rustc-env=LINGUA_CLI_VERSION={version}");
 
     let nvmrc_path = Path::new("../../.nvmrc");

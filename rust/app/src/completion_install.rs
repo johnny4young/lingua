@@ -5,8 +5,8 @@ use std::io::{BufRead, ErrorKind, IsTerminal, Write};
 use std::path::{Component, Path, PathBuf};
 use std::process::ExitCode;
 
-use crate::cli_io::{ColorMode, OutputOpts, emit_failure, write_stdout_raw};
-use crate::completion_render::render_completion;
+use crate::cli::cli_io::{ColorMode, OutputOpts, emit_failure, write_stdout_raw};
+use crate::cli::completion_render::render_completion;
 
 const ZSH_BLOCK_START: &str = "# >>> lingua completion >>>";
 const ZSH_BLOCK_END: &str = "# <<< lingua completion <<<";

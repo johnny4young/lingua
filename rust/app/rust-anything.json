@@ -77,5 +77,6 @@
       ],
       "switch": "RUST_ANYTHING_UNIT_ENVVARSCOPES"
     }
-  ]
+  ],
+  "lifted": true
 }

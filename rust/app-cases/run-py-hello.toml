@@ -1,0 +1,5 @@
+bin.name = "lingua"
+args = ["run", "hello.py"]
+status.code = 0
+fs.sandbox = true
+fs.base = "run-py-hello.in"

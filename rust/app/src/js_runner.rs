@@ -14,8 +14,8 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Map, Value, json};
 
-use crate::cli_io::{OutputOpts, emit_failure, write_stdout_raw};
-use crate::runtime_targets::{
+use crate::cli::cli_io::{OutputOpts, emit_failure, write_stdout_raw};
+use crate::cli::runtime_targets::{
     CliExecutionPlan, CliExecutionStep, StepKind, find_executable_on_path_in_cwd,
 };
 
@@ -194,7 +194,7 @@ fn resolve_host_node() -> Option<PathBuf> {
         } else {
             dir.join(bin_name)
         };
-        if crate::runtime_targets::is_executable_file(&candidate) {
+        if crate::cli::runtime_targets::is_executable_file(&candidate) {
             return Some(candidate);
         }
     }

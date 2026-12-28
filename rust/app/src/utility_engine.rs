@@ -8,7 +8,7 @@ use sha1::Sha1;
 use sha2::{Digest, Sha256, Sha384, Sha512};
 use unicode_normalization::UnicodeNormalization;
 
-use crate::js_json::{parse_and_format_js_json, stringify_js};
+use crate::cli::js_json::{parse_and_format_js_json, stringify_js};
 
 pub enum OptionError {
     Malformed(String),
@@ -43,11 +43,6 @@ pub(crate) fn is_js_whitespace(ch: char) -> bool {
 
 pub(crate) fn js_trim(input: &str) -> &str {
     input.trim_matches(is_js_whitespace)
-}
-
-/// All 24 `lingua utility` adapters run natively in Rust with zero fallback.
-pub fn is_native_utility(_id: &str, _cli_options: &[(&str, &str)]) -> bool {
-    true
 }
 
 fn parse_bool_option(key: &str, raw: &str) -> Result<bool, OptionError> {
@@ -507,15 +502,15 @@ pub fn execute_native_utility(
                 baseline,
                 json_mode,
             },
-        ) => crate::utility_adapters_extra::run_diff_text(input, baseline, *json_mode),
+        ) => crate::cli::utility_adapters_extra::run_diff_text(input, baseline, *json_mode),
         ("jwt-decode", ParsedUtilityOptions::Empty) => {
-            crate::utility_adapters_extra::run_jwt_decode(input)
+            crate::cli::utility_adapters_extra::run_jwt_decode(input)
         }
         ("timestamp", ParsedUtilityOptions::Empty) => {
-            crate::utility_adapters_extra::run_timestamp(input)
+            crate::cli::utility_adapters_extra::run_timestamp(input)
         }
         ("color-convert", ParsedUtilityOptions::Empty) => {
-            crate::utility_adapters_extra::run_color_convert(input)
+            crate::cli::utility_adapters_extra::run_color_convert(input)
         }
         (
             "uuid",
@@ -524,7 +519,7 @@ pub fn execute_native_utility(
                 count,
                 hyphens,
             },
-        ) => crate::utility_adapters_extra::run_uuid(format, count, *hyphens),
+        ) => crate::cli::utility_adapters_extra::run_uuid(format, count, *hyphens),
         (
             "lorem-ipsum",
             ParsedUtilityOptions::LoremIpsum {
@@ -532,12 +527,12 @@ pub fn execute_native_utility(
                 count,
                 start_with_classic,
             },
-        ) => crate::utility_adapters_extra::run_lorem_ipsum(unit, count, *start_with_classic),
+        ) => crate::cli::utility_adapters_extra::run_lorem_ipsum(unit, count, *start_with_classic),
         ("string-inspect", ParsedUtilityOptions::Empty) => {
-            crate::utility_adapters_extra::run_string_inspect(input)
+            crate::cli::utility_adapters_extra::run_string_inspect(input)
         }
         ("cron-phrase", ParsedUtilityOptions::CronPhrase { annotate }) => {
-            crate::utility_adapters_extra::run_cron_phrase(input, *annotate)
+            crate::cli::utility_adapters_extra::run_cron_phrase(input, *annotate)
         }
         (
             "regex-replace",
@@ -546,7 +541,12 @@ pub fn execute_native_utility(
                 flags,
                 replacement,
             },
-        ) => crate::utility_adapters_extra::run_regex_replace(input, pattern, flags, replacement),
+        ) => crate::cli::utility_adapters_extra::run_regex_replace(
+            input,
+            pattern,
+            flags,
+            replacement,
+        ),
         _ => UtilityOutcome::Err {
             reason: "execution-error",
             detail: format!("unsupported native utility \"{id}\""),
@@ -883,7 +883,7 @@ fn run_line_sort(
     let mut keyed: Vec<(&str, String)> = lines.into_iter().map(|l| (l, key_of(l))).collect();
     keyed.sort_by(|(_, ka), (_, kb)| {
         let cmp = if numeric {
-            crate::utility_adapters_extra::compare_en_numeric(ka, kb)
+            crate::cli::utility_adapters_extra::compare_en_numeric(ka, kb)
         } else {
             ka.encode_utf16().cmp(kb.encode_utf16())
         };

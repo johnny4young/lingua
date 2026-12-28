@@ -9,8 +9,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde_json::Value;
 use unicode_segmentation::UnicodeSegmentation;
 
-use crate::js_json::{JsVal, format_js_val, parse_js_json};
-use crate::utility_engine::{UtilityOutcome, base64_decode_forgiving, js_trim};
+use crate::cli::js_json::{JsVal, format_js_val, parse_js_json};
+use crate::cli::utility_engine::{UtilityOutcome, base64_decode_forgiving, js_trim};
 
 const DIFF_MAX_INPUT_CHARS: usize = 8 * 1024;
 const DIFF_MAX_DP_CELLS: usize = 1_000_000;
@@ -388,8 +388,8 @@ fn local_civil_to_utc_ms(
         query_days * 86_400 + i64::from(hour) * 3_600 + i64::from(min) * 60 + i64::from(sec);
 
     let call_mktime = |y: i64, m: u32, d: u32, h: u32, mn: u32, s: u32| -> libc::time_t {
-        // SAFETY: `tm` is zeroed and passed exclusively to `libc::mktime`.
         #[expect(unsafe_code, reason = "query local timezone offset via libc::mktime")]
+        // SAFETY: `tm` is zeroed and passed exclusively to `libc::mktime`.
         unsafe {
             let mut tm: libc::tm = std::mem::zeroed();
             tm.tm_year = (y - 1900) as libc::c_int;

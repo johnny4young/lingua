@@ -1,0 +1,1 @@
+{"schemaVersion": 1, "kind": "lingua-http-request", "name": "SSRF", "method": "GET", "url": "http://169.254.169.254/latest/meta-data/", "headers": []}

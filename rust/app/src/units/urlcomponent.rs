@@ -1,8 +1,7 @@
 //! Glue from the front door to `urlcomponent-rs` and the native utility engine:
-//! owns `lingua utility` argument parsing, validation, and deterministic pure
-//! utility adapters in Rust, delegating non-native adapters to the original.
+//! owns `lingua utility` argument parsing, validation, and all 24 utility
+//! adapters in pure Rust.
 
-use std::ffi::OsString;
 use std::io::{ErrorKind, IsTerminal, Read};
 use std::process::ExitCode;
 use std::sync::mpsc::{self, RecvTimeoutError};
@@ -10,13 +9,13 @@ use std::time::Duration;
 
 use clap::ArgMatches;
 
-use crate::cli_io::{
+use crate::cli::cli_io::{
     OutputOpts, emit_failure, extract_color_flag, finish_stdout, json_escape, render_cli_help,
     sniff_output_options,
 };
-use crate::utility_catalog::{UTILITIES, sorted_utility_ids};
-use crate::utility_engine::{
-    OptionError, UtilityOutcome, execute_native_utility, is_native_utility, parse_native_options,
+use crate::cli::utility_catalog::{UTILITIES, sorted_utility_ids};
+use crate::cli::utility_engine::{
+    OptionError, UtilityOutcome, execute_native_utility, parse_native_options,
 };
 
 const UTILITY_ALLOWED_FLAGS: &str = "--input, --option, --json, --quiet, --color, --help";
@@ -117,14 +116,10 @@ fn read_stdin_bounded() -> Result<Option<String>, String> {
 }
 
 pub fn run(_command: &str, _matches: &ArgMatches) -> ExitCode {
-    let raw_os: Vec<OsString> = std::env::args_os().skip(1).collect();
-    let Some(argv) = raw_os
-        .iter()
-        .map(|s| s.to_str().map(str::to_string))
-        .collect::<Option<Vec<String>>>()
-    else {
-        return crate::original::run(&raw_os);
-    };
+    let argv: Vec<String> = std::env::args_os()
+        .skip(1)
+        .map(|s| s.to_string_lossy().into_owned())
+        .collect();
 
     let fallback_opts = sniff_output_options(&argv);
     let (args, color) = match extract_color_flag(&argv) {
@@ -134,7 +129,14 @@ pub fn run(_command: &str, _matches: &ArgMatches) -> ExitCode {
         }
     };
     if args.first().map(String::as_str) != Some("utility") {
-        return crate::original::run(&raw_os);
+        let first = args.first().map(String::as_str).unwrap_or("");
+        return emit_failure(
+            fallback_opts,
+            "lingua",
+            1,
+            "invalid-arguments",
+            &format!("Unknown command \"{first}\". Run \"lingua --help\" for usage."),
+        );
     }
 
     let rest = &args[1..];
@@ -265,28 +267,7 @@ pub fn run(_command: &str, _matches: &ArgMatches) -> ExitCode {
         );
     }
 
-    // 2. Non-native adapters: check missing --input via metadata only so one-shot
-    // pipes/FIFOs are never drained before delegating to the original.
-    if !is_native_utility(utility_id, &cli_options) {
-        if let Some(path) = input_path
-            && let Err(err) = std::fs::metadata(path)
-            && err.kind() == ErrorKind::NotFound
-        {
-            return emit_failure(
-                opts,
-                "lingua utility",
-                1,
-                "input-read-failed",
-                &format!(
-                    "Failed to read --input \"{path}\": {}",
-                    format_fs_open_error(path, &err)
-                ),
-            );
-        }
-        return crate::original::run(&raw_os);
-    }
-
-    // 3. Read input from --input or piped stdin.
+    // 2. Read input from --input or piped stdin.
     let input = if let Some(path) = input_path {
         match std::fs::read(path) {
             Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
@@ -361,7 +342,7 @@ pub fn run(_command: &str, _matches: &ArgMatches) -> ExitCode {
         UtilityOutcome::OkUtf16(units) => {
             if json {
                 let mut body = String::from("{\"ok\":true,\"value\":");
-                crate::js_json::quote_utf16_json_string(&units, &mut body);
+                crate::cli::js_json::quote_utf16_json_string(&units, &mut body);
                 body.push_str("}\n");
                 finish_stdout(&body)
             } else {

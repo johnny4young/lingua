@@ -1,0 +1,5 @@
+bin.name = "lingua"
+args = ["capsule", "verify-suite", "suite.json", "--root", ".", "--color=never"]
+status.code = 1
+fs.sandbox = true
+fs.base = "capsule-verify-suite-root-flag.in"

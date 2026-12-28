@@ -1,23 +1,21 @@
 # Track 1A Handoff
 
-- **Skill to load next**: `rust-anything` skill (`whole-app.md`, `SKILL.md`, and `languages/typescript.md`).
+- **Skill**: `rust-anything` (`whole-app.md`, `SKILL.md`).
 - **Branch**: `feat/rust-cli-track-1a` (branched from `origin/main`).
-- **Where the port stands**:
-  - Black-box CLI fixtures recorded in [`rust/app-cases/`](./app-cases/) (`416/416` passing on both `node dist/cli/lingua.cjs` and `rust/app/target/release/lingua`).
-  - Front door wired in [`rust/app/`](./app/) with **fallback rate `0.0%` (`0/416`)** — **416/416 (100%)** recorded CLI black-box cases run natively in pure Rust across all 8 top-level commands (cold startup 2.5–3.3 ms vs 56.7–64.6 ms in Node, 17x–25x faster):
-    - `lingua`, `list`, `completion` (including `completion install`) via `helpcatalog-rs` (`RUST_ANYTHING_UNIT_HELPCATALOG=original`).
-    - `capsule` (`validate`, `replay`, `verify`, `verify-suite` 100% native across `js`, `ts`, `py`, `go`, `rs`, `rb`, `lua`, captured & `--target` containment, strict verification refusals, and 5-minute suite budgets) via `runcapsule-rs` (`RUST_ANYTHING_UNIT_RUNCAPSULE=original`).
-    - `http` (100% native `http run` client: `--env`, `--var-from-env`, single-pass `{{var}}` interpolation, SSRF guard with IPv4/IPv6 classification and per-hop DNS pinning via `ureq 3`, manual redirects with Fetch method/body downgrade and cross-origin sensitive header stripping, `gzip`/`deflate`/`br` decompression preserving `content-encoding`/`content-length`, wire reason-phrase capture, captures, assertions, SSE 1,000-event cap, secret scrubbing, and batch exit-code precedence) via `httpworkspaceheaders-rs` (`RUST_ANYTHING_UNIT_HTTPWORKSPACEHEADERS=original`).
-    - `utility` (all 24 adapters + `line-sort numeric=true` + arg/option validation + 30 s bounded stdin, with `cron-phrase` backed by `cronphrase-rs` and `line-sort numeric=true` backed by ICU4X `icu_collator`) via `urlcomponent-rs` (`RUST_ANYTHING_UNIT_URLCOMPONENT=original`).
-    - `repro` (100% native `pack`, `review`, `run`: envelope build/parse with strict UTF-8 BOM preservation, symlink containment, NFC & case-folded collision checks, secret detection, content/policy/effective digests, constant-time approval check, private `0700` `O_EXCL` staging + read-back hash + `0444` lock + permission-restoring cleanup, macOS Seatbelt `sandbox-exec` probe/profile/launch, 4-axis receipt/verdict, and exit codes `0`/`1`/`2`/`3`/`5`/`6`) via `repropolicy-rs` (`RUST_ANYTHING_UNIT_REPROPOLICY=original`).
-    - `project` (`check` 100% native: full HTTP schema validation, degraded-block diagnostics, HTTP secret-literal detection, and multi-engine SQL secret-literal detection across Postgres/DuckDB/MySQL/ClickHouse/SQL Server/SQLite) via `sensitivequeryparam-rs` (`RUST_ANYTHING_UNIT_SENSITIVEQUERYPARAM=original`).
-    - `run` (100% native multi-language runner across `js`, `ts`, `py`, `go`, `rs`, `rb`, `lua` and conventional project roots `package.json`/`go.mod`/`Cargo.toml`, linked with `rustedition-rs` and `windowscmdshim-rs`, with UTF-8 boundary 1 MiB output capping, process-group `SIGTERM`->`SIGKILL` timeout, detached-descendant pipe grace, and `SIGINT`/`SIGTERM`/`SIGHUP` forwarding) via `envvarscopes-rs` (`RUST_ANYTHING_UNIT_ENVVARSCOPES=original`).
-  - 19 gated Rust crates total: 8 Wave-0 leaves (`utf8-rs`, `windowscmdshim-rs`, `rustedition-rs`, `redaction-rs`, `httpsensitiveheaders-rs`, `contenthash-rs`, `envvarscopes-rs`, `networkpolicy-rs`), 10 Wave-1/2 shared & utility units (`runcapsule-rs`, `httpworkspacequery-rs`, `httpworkspaceheaders-rs`, `capsuleverification-rs`, `urlcomponent-rs`, `qrcapacity-rs`, `stringinspect-rs`, `repropolicy-rs`, `sensitivequeryparam-rs`, `cronphrase-rs`), and 1 CLI unit (`helpcatalog-rs`).
+- **Where the port stands**: **Track 1A complete (lifted to standalone pure-Rust CLI binary)**.
+  - Standalone release binary: `rust/app/target/release/lingua` (8.9 MB LTO, `version = "2.8.0"`, `FSL-1.1-MIT`, zero Node fallback: `original.rs` and kill switches removed).
+  - Black-box CLI fixtures: [`rust/app-cases/`](./app-cases/) (**444/444** passing against the pure-Rust LTO release binary with `dist/cli` hidden, and wired into `cargo test` via [`rust/app/tests/app_cases.rs`](./app/tests/app_cases.rs)).
+  - Cold-start speed (median of 10 runs): **3.9 ms** vs 57.0 ms Node on `--version` (**14.5×**), **3.9 ms** vs 56.6 ms on `list utilities` (**14.5×**), **4.0 ms** vs 67.4 ms on `utility json-format` (**17.0×**).
+  - Obligations registry: `rust-anything obligations . --check` reports **0 blockers** (19 bound in [`obligations-bindings.toml`](./obligations-bindings.toml), 502 waived and 6 families attested in [`obligations-decisions.toml`](./obligations-decisions.toml) / [`DECISIONS.md`](./DECISIONS.md) ADR-006..ADR-014).
+  - Lift note (ADR-015): `rust-anything app lift .` passed every crate check, `rust/app` `fmt`/`clippy`/`cargo test`/`unsafe`, and 444/444 hidden-`dist` replay, blocking writeback solely on its static literal-only `Command::new` rule (`no original`) for Lingua's three multi-language toolchain runner calls; the verified lift output was applied directly with user approval.
+  - 11 wired crates converted to pure Rust libraries (`capsuleverification-rs`, `cronphrase-rs`, `envvarscopes-rs`, `helpcatalog-rs`, `httpworkspaceheaders-rs`, `repropolicy-rs`, `runcapsule-rs`, `rustedition-rs`, `sensitivequeryparam-rs`, `urlcomponent-rs`, `windowscmdshim-rs`); 8 additional gated Wave-0/1 crates remain intact under `rust/`.
+  - License compliance: 20/20 manifests declare `license-file = "../../LICENSE"` (`FSL-1.1-MIT`); 202 unique third-party Cargo crates audited with 0 disallowed/unknown licenses.
 - **Key references**:
   - Plan & unit states: [`MAP.md`](./MAP.md)
   - Generated crate state: [`PORT_MAP.md`](./PORT_MAP.md)
   - Architecture decisions: [`DECISIONS.md`](./DECISIONS.md)
   - Domain glossary: [`GLOSSARY.md`](./GLOSSARY.md)
   - Last CLI replay report: [`app-cases/replay-report.md`](./app-cases/replay-report.md)
-  - Obligations scope: [`obligations-source.toml`](./obligations-source.toml)
-- **Next step**: Final lift phase (Cierre): record expanded black-box CLI fixtures covering Blocks A–D in `rust/app-cases/`, narrow `rust/obligations-source.toml` to the CLI scope, review `rust-anything obligations . --check` blockers with the user for explicit approval, and run `rust-anything app lift .`.
+- **Next steps (user decision)**:
+  - Keep `src/cli/` as reference while deciding cutover/packaging (Homebrew formula, npm optional binaries, GitHub release targets in CI, and running `rust-anything app replay . --build <bin>` in CI alongside `cargo test`).
+  - Optional post-lift cleanup/reshape pass (e.g., removing unused `mimalloc`/`serde` deps from the 11 pure library manifests, or wiring cross-target CI builds).

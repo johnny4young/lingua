@@ -3,7 +3,6 @@
 //! (`js`, `ts`, `py`, `go`, `rs`, `rb`, `lua`) and conventional project roots
 //! (`package.json`, `go.mod`, `Cargo.toml`, and conventional entry files).
 
-use std::ffi::OsString;
 use std::io::{ErrorKind, IsTerminal, Read};
 use std::process::ExitCode;
 use std::sync::mpsc::{self, RecvTimeoutError};
@@ -11,14 +10,14 @@ use std::time::{Duration, Instant};
 
 use clap::ArgMatches;
 
-use crate::cli_io::{
+use crate::cli::cli_io::{
     OutputOpts, emit_failure, extract_color_flag, finish_stdout, render_cli_help,
     sniff_output_options,
 };
-use crate::js_runner::{
+use crate::cli::js_runner::{
     DEFAULT_CLI_RUN_TIMEOUT_MS, build_cli_runtime_env, emit_execution, execute_cli_plan,
 };
-use crate::runtime_targets::resolve_execution_target;
+use crate::cli::runtime_targets::resolve_execution_target;
 
 const RUN_ALLOWED_FLAGS: &str = "--stdin, --timeout, --env, --json, --quiet, --color, --help, --";
 const MAX_CLI_STDIN_BYTES: usize = 16 * 1024 * 1024;
@@ -151,14 +150,10 @@ fn read_stdin_within(timeout_ms: u64) -> StdinReadOutcome {
 }
 
 pub fn run(_command: &str, _matches: &ArgMatches) -> ExitCode {
-    let raw_os: Vec<OsString> = std::env::args_os().skip(1).collect();
-    let Some(argv) = raw_os
-        .iter()
-        .map(|s| s.to_str().map(str::to_string))
-        .collect::<Option<Vec<String>>>()
-    else {
-        return crate::original::run(&raw_os);
-    };
+    let argv: Vec<String> = std::env::args_os()
+        .skip(1)
+        .map(|s| s.to_string_lossy().into_owned())
+        .collect();
 
     let fallback_opts = sniff_output_options(&argv);
     let (args, color) = match extract_color_flag(&argv) {
@@ -168,7 +163,14 @@ pub fn run(_command: &str, _matches: &ArgMatches) -> ExitCode {
         }
     };
     if args.first().map(String::as_str) != Some("run") {
-        return crate::original::run(&raw_os);
+        let first = args.first().map(String::as_str).unwrap_or("");
+        return emit_failure(
+            fallback_opts,
+            "lingua",
+            1,
+            "invalid-arguments",
+            &format!("Unknown command \"{first}\". Run \"lingua --help\" for usage."),
+        );
     }
 
     let rest = &args[1..];

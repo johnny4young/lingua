@@ -1,0 +1,17 @@
+{
+  "ok": false,
+  "summary": {
+    "total": 1,
+    "passed": 0,
+    "failed": 1
+  },
+  "results": [
+    {
+      "path": "deg.json",
+      "ok": false,
+      "exitCode": 1,
+      "reason": "degraded-http-request",
+      "detail": "HTTP request \"deg.json\" has invalid optional fields: assertions."
+    }
+  ]
+}

@@ -1,0 +1,1 @@
+FAIL req.json: Unresolved variables: baseUrl, API_TOKEN. Supply them with --env or --var-from-env.

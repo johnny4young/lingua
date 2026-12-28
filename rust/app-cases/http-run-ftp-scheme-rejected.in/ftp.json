@@ -1,0 +1,1 @@
+{"schemaVersion": 1, "kind": "lingua-http-request", "name": "FTP", "method": "GET", "url": "ftp://example.com/file", "headers": []}

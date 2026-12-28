@@ -1,18 +1,17 @@
 //! Glue from the front door to `helpcatalog-rs`: owns `lingua` (root help,
-//! version, unknown commands), `lingua list utilities`, and `lingua completion
-//! <bash|zsh|fish>` in pure Rust, delegating `completion install` to the original.
+//! version, unknown commands), `lingua list utilities`, and `lingua completion`
+//! (`bash|zsh|fish|install`) in pure Rust.
 
-use std::ffi::OsString;
 use std::process::ExitCode;
 
 use clap::ArgMatches;
 
-use crate::cli_io::{
+use crate::cli::cli_io::{
     ColorMode, OutputOpts, emit_failure, extract_color_flag, finish_stdout, render_cli_help,
     sniff_output_options,
 };
-use crate::completion_render::render_completion;
-use crate::utility_catalog::{render_list_utilities_json, render_list_utilities_text};
+use crate::cli::completion_render::render_completion;
+use crate::cli::utility_catalog::{render_list_utilities_json, render_list_utilities_text};
 
 const CLI_VERSION: &str = env!("LINGUA_CLI_VERSION");
 
@@ -161,7 +160,7 @@ fn run_completion(rest: &[String], color: ColorMode, fallback_opts: OutputOpts) 
         return emit_help(color, fallback_opts);
     }
     if installing {
-        return crate::completion_install::run_completion_install(yes, dry_run, color);
+        return crate::cli::completion_install::run_completion_install(yes, dry_run, color);
     }
     let Some(script) = shell.and_then(render_completion) else {
         return emit_failure(
@@ -176,14 +175,10 @@ fn run_completion(rest: &[String], color: ColorMode, fallback_opts: OutputOpts) 
 }
 
 pub fn run(_command: &str, _matches: &ArgMatches) -> ExitCode {
-    let raw_os: Vec<OsString> = std::env::args_os().skip(1).collect();
-    let Some(argv) = raw_os
-        .iter()
-        .map(|s| s.to_str().map(str::to_string))
-        .collect::<Option<Vec<String>>>()
-    else {
-        return crate::original::run(&raw_os);
-    };
+    let argv: Vec<String> = std::env::args_os()
+        .skip(1)
+        .map(|s| s.to_string_lossy().into_owned())
+        .collect();
 
     let fallback_opts = sniff_output_options(&argv);
     let (args, color) = match extract_color_flag(&argv) {
@@ -223,11 +218,10 @@ pub fn run(_command: &str, _matches: &ArgMatches) -> ExitCode {
         return emit_help(color, fallback_opts);
     }
 
-    if TOP_LEVEL_COMMANDS.contains(&first) {
-        if let Some(code) = crate::units::dispatch(first, _matches) {
-            return code;
-        }
-        return crate::original::run(&raw_os);
+    if TOP_LEVEL_COMMANDS.contains(&first)
+        && let Some(code) = crate::units::dispatch(first, _matches)
+    {
+        return code;
     }
 
     emit_failure(

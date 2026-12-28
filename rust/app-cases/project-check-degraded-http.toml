@@ -1,0 +1,5 @@
+bin.name = "lingua"
+args = ["project", "check", ".", "--json"]
+status.code = 1
+fs.sandbox = true
+fs.base = "project-check-degraded-http.in"

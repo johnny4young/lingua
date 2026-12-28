@@ -1,6 +1,6 @@
 //! Deterministic shell completion generators mirroring `src/cli/completion.ts`.
 
-use crate::utility_catalog::sorted_utility_ids;
+use crate::cli::utility_catalog::sorted_utility_ids;
 
 const COMMAND_WORDS: &str = "utility run project http capsule repro list completion";
 const COMMAND_PATTERN: &str = "utility|run|project|http|capsule|repro|list|completion";

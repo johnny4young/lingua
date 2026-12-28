@@ -3,16 +3,15 @@
 //! `--help`, environment layering, SSRF-guarded HTTP execution, captures,
 //! assertions, secret scrubbing, and batch reporting) in pure Rust.
 
-use std::ffi::OsString;
 use std::process::ExitCode;
 
 use clap::ArgMatches;
 
-use crate::cli_io::{
+use crate::cli::cli_io::{
     OutputOpts, emit_failure, extract_color_flag, finish_stdout, render_cli_help,
     sniff_output_options,
 };
-use crate::http_client::{HttpRunArgs, run_http_run_command};
+use crate::cli::http_client::{HttpRunArgs, run_http_run_command};
 
 const HTTP_RUN_ALLOWED_FLAGS: &str = "--env, --var-from-env, --timeout, --max-body, --allow-private-hosts, --json, --quiet, --color, --help";
 
@@ -88,14 +87,10 @@ fn parse_max_body(raw: &str) -> Result<usize, String> {
 }
 
 pub fn run(_command: &str, _matches: &ArgMatches) -> ExitCode {
-    let raw_os: Vec<OsString> = std::env::args_os().skip(1).collect();
-    let Some(argv) = raw_os
-        .iter()
-        .map(|s| s.to_str().map(str::to_string))
-        .collect::<Option<Vec<String>>>()
-    else {
-        return crate::original::run(&raw_os);
-    };
+    let argv: Vec<String> = std::env::args_os()
+        .skip(1)
+        .map(|s| s.to_string_lossy().into_owned())
+        .collect();
 
     let fallback_opts = sniff_output_options(&argv);
     let (args, color) = match extract_color_flag(&argv) {
@@ -105,7 +100,14 @@ pub fn run(_command: &str, _matches: &ArgMatches) -> ExitCode {
         }
     };
     if args.first().map(String::as_str) != Some("http") {
-        return crate::original::run(&raw_os);
+        let first = args.first().map(String::as_str).unwrap_or("");
+        return emit_failure(
+            fallback_opts,
+            "lingua",
+            1,
+            "invalid-arguments",
+            &format!("Unknown command \"{first}\". Run \"lingua --help\" for usage."),
+        );
     }
 
     let rest = &args[1..];

@@ -6,9 +6,9 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
-use crate::js_json::{JsVal, format_js_val, parse_js_json};
-use crate::sql_redact::redact_sql_secrets_on_any_engine;
-use crate::utility_engine::{is_js_whitespace, js_trim};
+use crate::cli::js_json::{JsVal, format_js_val, parse_js_json};
+use crate::cli::sql_redact::redact_sql_secrets_on_any_engine;
+use crate::cli::utility_engine::{is_js_whitespace, js_trim};
 
 const MAX_REQUEST_BODY_BYTES: usize = 1_048_576;
 const MAX_SQL_QUERY_BYTES: usize = 256 * 1024;

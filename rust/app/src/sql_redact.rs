@@ -1144,7 +1144,7 @@ fn mask_secret_fragments(text: &str, engines: &[SqlEngine]) -> String {
 // Literal & positional secret spans
 // ---------------------------------------------------------------------------
 
-use crate::utility_engine::is_js_whitespace;
+use crate::cli::utility_engine::is_js_whitespace;
 
 fn js_trim_sql(s: &str) -> &str {
     s.trim_matches(is_js_whitespace)

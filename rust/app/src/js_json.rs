@@ -11,7 +11,7 @@ use std::collections::HashMap;
 
 use serde_json::{Map, Value};
 
-use crate::cli_io::json_escape;
+use crate::cli::cli_io::json_escape;
 
 pub enum JsVal {
     Null,
