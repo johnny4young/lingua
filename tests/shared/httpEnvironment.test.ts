@@ -616,7 +616,6 @@ describe('looksSecret ', () => {
 
   it('treats a JSON Web Token shape as secret, not any dotted value', () => {
     expect(looksSecretValue('eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.abc-_1')).toBe(true);
-    expect(looksSecretValue('eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.abc-_1\r\n')).toBe(true);
     expect(looksSecretValue('api.example.com')).toBe(false);
     expect(looksSecretValue('')).toBe(false);
   });

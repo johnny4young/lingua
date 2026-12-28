@@ -92,6 +92,11 @@ describe('lingua http run', () => {
         );
         return;
       }
+      if (req.url === '/otp') {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ otp: '482913', padded: ' 482913\n', blank: ' ' }));
+        return;
+      }
       if (req.url === '/large') {
         res.writeHead(200, { 'content-type': 'text/plain' });
         res.end('A'.repeat(2048));
@@ -255,6 +260,42 @@ describe('lingua http run', () => {
       { targetVariable: 'session', value: '[REDACTED]', masked: true },
       { targetVariable: 'copy', value: 'id <redacted>', masked: true },
       { targetVariable: 'pinned', value: 'pin <redacted>', masked: true },
+    ]);
+  });
+
+  it('masks a capture equal to a masked one whatever its length, but not a blank one', async () => {
+    const capture = (path: string, targetVariable: string) => ({
+      id: targetVariable,
+      source: 'body-json',
+      path,
+      targetVariable,
+      enabled: true,
+    });
+    const reqPath = await writeFixture('otp.json', {
+      kind: 'lingua-http-request',
+      schemaVersion: 1,
+      name: 'Otp',
+      method: 'GET',
+      url: `${baseUrl}/otp`,
+      captures: [
+        capture('otp', 'login_token'),
+        capture('otp', 'code'),
+        capture('padded', 'paddedCode'),
+        capture('blank', 'blank_token'),
+        capture('blank', 'note'),
+      ],
+    });
+
+    const fake = createFakeIo();
+    const code = await dispatch(['http', 'run', reqPath, '--json'], fake.io);
+    expect(code).toBe(CLI_EXIT_CODES.ok);
+    const result = (JSON.parse(fake.stdout) as { results: HttpRunFileResult[] }).results[0]!;
+    expect(result.captures).toEqual([
+      { targetVariable: 'login_token', value: '[REDACTED]', masked: true },
+      { targetVariable: 'code', value: '[REDACTED]', masked: true },
+      { targetVariable: 'paddedCode', value: '[REDACTED]', masked: true },
+      { targetVariable: 'blank_token', value: '[REDACTED]', masked: true },
+      { targetVariable: 'note', value: ' ', masked: false },
     ]);
   });
 

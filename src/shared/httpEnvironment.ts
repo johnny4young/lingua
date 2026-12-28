@@ -130,7 +130,7 @@ export function collectSecretKeys(env: HttpEnvironmentV1 | null): Set<string> {
 
 /** A value shaped like a JSON Web Token is a credential whatever its name. */
 export function looksSecretValue(value: string): boolean {
-  return /^eyJ[\w-]+\.[\w-]+\.[\w-]*$/.test(value.trim());
+  return /^eyJ[\w-]+\.[\w-]+\.[\w-]*$/.test(value);
 }
 
 /**

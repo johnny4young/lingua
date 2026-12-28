@@ -461,7 +461,11 @@ export async function runHttpRunCommand(
         item.actual !== null ? maskSecretValuesInText(item.actual, allSecretValues) : null,
     }));
 
-    // Short values known only from masked captures are flags and counts: they would garble ids.
+    // A capture equal to a masked one is that secret. Inside longer text, short masked values
+    // are flags and counts that would garble ids.
+    const maskedCaptureForms = new Set(
+      maskedCaptureValues.map((value) => value.trim()).filter((value) => value.length > 0)
+    );
     const captureSecretValues = [
       ...secretValues,
       ...maskedCaptureValues.filter((value) => value.trim().length >= MIN_CAPTURED_SECRET_CHARS),
@@ -469,6 +473,9 @@ export async function runHttpRunCommand(
     // A capture not masked by name can still hold an echoed secret.
     const scrubbedCaptures = captures.map((capture) => {
       if (capture.masked) return capture;
+      if (maskedCaptureForms.has(capture.value.trim())) {
+        return { ...capture, value: '[REDACTED]', masked: true };
+      }
       const value = maskSecretValuesInText(capture.value, captureSecretValues);
       return value === capture.value ? capture : { ...capture, value, masked: true };
     });
