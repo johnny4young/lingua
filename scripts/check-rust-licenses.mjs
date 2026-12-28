@@ -10,22 +10,60 @@ import { isDirectInvocation } from './lib/isDirectInvocation.mjs';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
-const BLOCKED_LICENSE_PATTERN =
-  /\b(AGPL|GPL|LGPL|SSPL|BUSL|CPAL|EUPL|OSL|Commons-Clause|Elastic-2\.0|LicenseRef-Commercial|Commercial|Proprietary)\b/i;
+const APPROVED_LICENSE_IDS = new Set([
+  '0BSD',
+  'Apache-2.0',
+  'BSD-2-Clause',
+  'BSD-3-Clause',
+  'CC0-1.0',
+  // Permissive data license of the Mozilla root certificates in webpki-roots.
+  'CDLA-Permissive-2.0',
+  'ISC',
+  'MIT',
+  'MPL-2.0',
+  'Unicode-3.0',
+  'Unlicense',
+  'Zlib',
+]);
 
+/** Evaluates an SPDX expression; `/` is Cargo's legacy spelling of `OR`. */
 export function isCargoLicenseAllowed(expression) {
   if (typeof expression !== 'string') return false;
-  const trimmed = expression.trim();
-  if (!trimmed || /^unknown$/i.test(trimmed)) return false;
+  const tokens = expression.replaceAll('/', ' OR ').match(/[()]|[^\s()]+/gu) ?? [];
+  let index = 0;
 
-  // For dual/multi-licensed crates (`A OR B`), allow when at least one
-  // alternative is free of blocked copyleft/proprietary terms.
-  const alternatives = trimmed
-    .split(/\s+OR\s+/i)
-    .map(part => part.replace(/[()]/g, '').trim())
-    .filter(Boolean);
-  if (alternatives.length === 0) return false;
-  return alternatives.some(alt => !BLOCKED_LICENSE_PATTERN.test(alt));
+  const parseTerm = () => {
+    const token = tokens[index++];
+    if (token === '(') {
+      const allowed = parseOr();
+      return tokens[index++] === ')' && allowed;
+    }
+    // A `WITH` exception is a different license, so it is never approved implicitly.
+    if (tokens[index] === 'WITH') {
+      index += 2;
+      return false;
+    }
+    return APPROVED_LICENSE_IDS.has(token);
+  };
+  const parseAnd = () => {
+    let allowed = parseTerm();
+    while (tokens[index] === 'AND') {
+      index += 1;
+      allowed = parseTerm() && allowed;
+    }
+    return allowed;
+  };
+  const parseOr = () => {
+    let allowed = parseAnd();
+    while (tokens[index] === 'OR') {
+      index += 1;
+      allowed = parseAnd() || allowed;
+    }
+    return allowed;
+  };
+
+  const allowed = parseOr();
+  return allowed && index === tokens.length;
 }
 
 export function discoverRustManifests(root = repoRoot) {
@@ -33,9 +71,9 @@ export function discoverRustManifests(root = repoRoot) {
   if (!fs.existsSync(rustDir)) return [];
   return fs
     .readdirSync(rustDir, { withFileTypes: true })
-    .filter(entry => entry.isDirectory())
-    .map(entry => path.join(rustDir, entry.name, 'Cargo.toml'))
-    .filter(manifestPath => fs.existsSync(manifestPath))
+    .filter((entry) => entry.isDirectory())
+    .map((entry) => path.join(rustDir, entry.name, 'Cargo.toml'))
+    .filter((manifestPath) => fs.existsSync(manifestPath))
     .sort();
 }
 
@@ -68,7 +106,7 @@ export function auditRustLicenses({
     try {
       raw = execFileSyncImpl(
         'cargo',
-        ['metadata', '--manifest-path', manifestPath, '--format-version', '1'],
+        ['metadata', '--locked', '--manifest-path', manifestPath, '--format-version', '1'],
         { cwd: root, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 }
       );
     } catch (error) {

@@ -28,6 +28,20 @@ describe('check-rust-licenses', () => {
     expect(isCargoLicenseAllowed('')).toBe(false);
   });
 
+  it('requires every AND term to be approved, including around parentheses', () => {
+    expect(isCargoLicenseAllowed('(MIT OR Apache-2.0) AND Unicode-3.0')).toBe(true);
+    expect(isCargoLicenseAllowed('ISC AND (Apache-2.0 OR LGPL-3.0-only)')).toBe(true);
+    expect(isCargoLicenseAllowed('MIT/Apache-2.0')).toBe(true);
+    expect(isCargoLicenseAllowed('(MIT OR Apache-2.0) AND GPL-3.0-only')).toBe(false);
+    expect(isCargoLicenseAllowed('MIT OR (Apache-2.0')).toBe(false);
+  });
+
+  it('rejects licenses nobody reviewed instead of only known copyleft ones', () => {
+    expect(isCargoLicenseAllowed('CC-BY-NC-4.0')).toBe(false);
+    expect(isCargoLicenseAllowed('FILE:LICENSE.txt')).toBe(false);
+    expect(isCargoLicenseAllowed('Apache-2.0 WITH Unreviewed-exception')).toBe(false);
+  });
+
   it('fails closed when no Rust manifests exist under root', () => {
     const emptyRoot = mkdtempSync(path.join(os.tmpdir(), 'lingua-rust-lic-empty-'));
     try {
@@ -43,6 +57,6 @@ describe('check-rust-licenses', () => {
   it('discovers all repository Rust manifests', () => {
     const manifests = discoverRustManifests(repoRoot);
     expect(manifests.length).toBeGreaterThanOrEqual(12);
-    expect(manifests.some(p => p.endsWith(path.join('rust', 'app', 'Cargo.toml')))).toBe(true);
+    expect(manifests.some((p) => p.endsWith(path.join('rust', 'app', 'Cargo.toml')))).toBe(true);
   });
 });

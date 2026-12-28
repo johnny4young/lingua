@@ -185,7 +185,7 @@ jobs:
         run: pnpm run check:rust-cli
       - name: Build and smoke standalone Rust CLI binary
         run: |
-          cargo build --manifest-path rust/app/Cargo.toml --release
+          cargo build --locked --manifest-path rust/app/Cargo.toml --release
           ./rust/app/target/release/lingua --version
           printf hello | ./rust/app/target/release/lingua utility base64-encode | grep -Fx aGVsbG8=
 
@@ -811,4 +811,4 @@ jobs:
       - name: Windows Rust CLI fmt, clippy and unit tests
         run: pnpm run check:rust-cli
       - name: Windows Rust CLI binary smoke
-        run: cargo run --manifest-path rust/app/Cargo.toml -- --version
+        run: cargo run --locked --manifest-path rust/app/Cargo.toml -- --version

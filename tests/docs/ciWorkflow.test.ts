@@ -458,7 +458,7 @@ for FAKE_DIFF in "$@"; do (eval "$PICK"); echo "---"; done`;
     const commands = runLines(workflow, 'rust-cli');
     expect(commands).toContain('pnpm run check:rust-licenses');
     expect(commands).toContain('pnpm run check:rust-cli');
-    expect(commands).toContain('cargo build --manifest-path rust/app/Cargo.toml --release');
+    expect(commands).toContain('cargo build --locked --manifest-path rust/app/Cargo.toml --release');
   });
 
   it('shards the end-to-end suite across parallel runners', () => {

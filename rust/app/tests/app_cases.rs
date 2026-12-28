@@ -1,3 +1,21 @@
+#[test]
+fn version_flags_print_the_package_version() {
+    let package: serde_json::Value =
+        serde_json::from_str(include_str!("../../../package.json")).expect("parse package.json");
+    let expected = format!(
+        "{}\n",
+        package["version"].as_str().expect("package version")
+    );
+    for flag in ["--version", "-v"] {
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_lingua"))
+            .arg(flag)
+            .output()
+            .expect("run lingua");
+        assert!(output.status.success());
+        assert_eq!(String::from_utf8_lossy(&output.stdout), expected);
+    }
+}
+
 #[cfg(unix)]
 mod unix_cases {
     use std::path::{Path, PathBuf};
@@ -48,6 +66,15 @@ mod unix_cases {
                 .skip("../app-cases/example-008-completion.toml")
                 .skip("../app-cases/example-009-completion.toml")
                 .skip("../app-cases/example-010-completion.toml");
+        }
+
+        // These record the version of the release they were captured on;
+        // `version_flags_print_the_package_version` covers every other one.
+        let recorded = include_str!("../../app-cases/version-short.stdout").trim();
+        if recorded != env!("LINGUA_CLI_VERSION") {
+            cases
+                .skip("../app-cases/example-005-version.toml")
+                .skip("../app-cases/version-short.toml");
         }
     }
 }
