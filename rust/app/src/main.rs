@@ -6,6 +6,7 @@ mod js_json;
 mod js_runner;
 mod original;
 mod project_check;
+mod runtime_targets;
 mod sql_redact;
 mod units;
 mod utility_adapters_extra;

@@ -6,12 +6,12 @@
   - Black-box CLI fixtures recorded in [`rust/app-cases/`](./app-cases/) (`416/416` passing on both `node dist/cli/lingua.cjs` and `rust/app/target/release/lingua`).
   - Front door wired in [`rust/app/`](./app/) with **fallback rate `0.0%` (`0/416`)** — **416/416 (100%)** recorded CLI black-box cases run natively in pure Rust across all 8 top-level commands (cold startup 2.5–3.3 ms vs 56.7–64.6 ms in Node, 17x–25x faster):
     - `lingua`, `list`, `completion` (including `completion install`) via `helpcatalog-rs` (`RUST_ANYTHING_UNIT_HELPCATALOG=original`).
-    - `capsule` (`validate`, `replay`, `verify`, `verify-suite` preflight + native JS worker execution & `capsuleverification-rs` stream comparison) via `runcapsule-rs` (`RUST_ANYTHING_UNIT_RUNCAPSULE=original`).
+    - `capsule` (`validate`, `replay`, `verify`, `verify-suite` 100% native across `js`, `ts`, `py`, `go`, `rs`, `rb`, `lua`, captured & `--target` containment, strict verification refusals, and 5-minute suite budgets) via `runcapsule-rs` (`RUST_ANYTHING_UNIT_RUNCAPSULE=original`).
     - `http` (arg validation + `--env` & missing-file batch reporting) via `httpworkspaceheaders-rs` (`RUST_ANYTHING_UNIT_HTTPWORKSPACEHEADERS=original`).
     - `utility` (all 24 adapters + `line-sort numeric=true` + arg/option validation + 30 s bounded stdin, with `cron-phrase` backed by `cronphrase-rs` and `line-sort numeric=true` backed by ICU4X `icu_collator`) via `urlcomponent-rs` (`RUST_ANYTHING_UNIT_URLCOMPONENT=original`).
     - `repro` (`pack`/`review`/`run` arg validation + ENOENT preflight) via `repropolicy-rs` (`RUST_ANYTHING_UNIT_REPROPOLICY=original`).
     - `project` (`check` 100% native: full HTTP schema validation, degraded-block diagnostics, HTTP secret-literal detection, and multi-engine SQL secret-literal detection across Postgres/DuckDB/MySQL/ClickHouse/SQL Server/SQLite) via `sensitivequeryparam-rs` (`RUST_ANYTHING_UNIT_SENSITIVEQUERYPARAM=original`).
-    - `run` (arg validation, preflight & native JS runner with host `node` resolution, process-group `SIGTERM`->`SIGKILL` timeout, and `SIGINT`/`SIGTERM`/`SIGHUP` forwarding) via `envvarscopes-rs` (`RUST_ANYTHING_UNIT_ENVVARSCOPES=original`).
+    - `run` (100% native multi-language runner across `js`, `ts`, `py`, `go`, `rs`, `rb`, `lua` and conventional project roots `package.json`/`go.mod`/`Cargo.toml`, linked with `rustedition-rs` and `windowscmdshim-rs`, with UTF-8 boundary 1 MiB output capping, process-group `SIGTERM`->`SIGKILL` timeout, detached-descendant pipe grace, and `SIGINT`/`SIGTERM`/`SIGHUP` forwarding) via `envvarscopes-rs` (`RUST_ANYTHING_UNIT_ENVVARSCOPES=original`).
   - 19 gated Rust crates total: 8 Wave-0 leaves (`utf8-rs`, `windowscmdshim-rs`, `rustedition-rs`, `redaction-rs`, `httpsensitiveheaders-rs`, `contenthash-rs`, `envvarscopes-rs`, `networkpolicy-rs`), 10 Wave-1/2 shared & utility units (`runcapsule-rs`, `httpworkspacequery-rs`, `httpworkspaceheaders-rs`, `capsuleverification-rs`, `urlcomponent-rs`, `qrcapacity-rs`, `stringinspect-rs`, `repropolicy-rs`, `sensitivequeryparam-rs`, `cronphrase-rs`), and 1 CLI unit (`helpcatalog-rs`).
 - **Key references**:
   - Plan & unit states: [`MAP.md`](./MAP.md)
@@ -20,4 +20,4 @@
   - Domain glossary: [`GLOSSARY.md`](./GLOSSARY.md)
   - Last CLI replay report: [`app-cases/replay-report.md`](./app-cases/replay-report.md)
   - Obligations scope: [`obligations-source.toml`](./obligations-source.toml)
-- **Next step**: Proceed to Block B (non-JS `run` toolchains `ts`/`py`/`go`/`rs`/`rb`/`lua` + project roots + full `capsule replay`/`verify`/`verify-suite`), followed by Block C (live `http run`), Block D (full `repro`), expanded black-box recordings, obligations narrowing/review, and `rust-anything app lift .`.
+- **Next step**: Proceed to Block C (live `http run` client with HTTP proxy, template interpolation, `networkpolicy-rs`, `httpworkspaceheaders-rs`, `httpworkspacequery-rs`, captures, assertions), followed by Block D (full `repro`), expanded black-box recordings, obligations narrowing/review, and `rust-anything app lift .`.

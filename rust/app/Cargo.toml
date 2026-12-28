@@ -32,6 +32,8 @@ repropolicy-rs = { path = "../repropolicy-rs", default-features = false }
 sensitivequeryparam-rs = { path = "../sensitivequeryparam-rs", default-features = false }
 envvarscopes-rs = { path = "../envvarscopes-rs", default-features = false }
 cronphrase-rs = { path = "../cronphrase-rs", default-features = false }
+rustedition-rs = { path = "../rustedition-rs", default-features = false }
+windowscmdshim-rs = { path = "../windowscmdshim-rs", default-features = false }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

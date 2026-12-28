@@ -1,11 +1,13 @@
-//! Glue from the front door to `runcapsule-rs`: owns `lingua capsule validate`
-//! and `lingua capsule` subcommand validation in pure Rust, delegating
-//! execution commands (`replay`, `verify`, `verify-suite`) to the original.
+//! Glue from the front door to `runcapsule-rs`, `capsuleverification-rs`,
+//! `runtime_targets`, and `js_runner`: owns all four `lingua capsule` subcommands
+//! (`validate`, `replay`, `verify`, `verify-suite`) completely in pure Rust across
+//! all supported languages (`js`, `ts`, `py`, `go`, `rs`, `rb`, `lua`).
 
 use std::ffi::OsString;
 use std::io::{ErrorKind, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::time::{Duration, Instant};
 
 use clap::ArgMatches;
 use serde_json::{Map, Value, json};
@@ -13,12 +15,21 @@ use sha2::{Digest, Sha256};
 
 use crate::cli_io::{
     OutputOpts, emit_failure, emit_failure_with_extra, extract_color_flag, finish_stdout,
-    json_escape, render_cli_help, render_cli_notice, render_cli_success, sniff_output_options,
+    json_escape, render_cli_help, render_cli_notice, render_cli_success, resolve_node_path,
+    sniff_output_options,
 };
-use crate::js_runner::{NodeRunRequest, build_cli_runtime_env, emit_execution, run_node_process};
+use crate::js_runner::{
+    DEFAULT_CLI_RUN_TIMEOUT_MS, MIN_CLI_RUN_TIMEOUT_MS, build_cli_runtime_env, emit_execution,
+    execute_cli_plan,
+};
+use crate::runtime_targets::{
+    MAX_REGRESSION_SUITE_BYTES, parse_capsule_regression_suite, read_bounded_utf8_file,
+    read_regression_target, resolve_capsule_source,
+};
 
 const MAX_CAPSULE_BYTES: usize = 4_194_304;
 const CURRENT_RUN_CAPSULE_VERSION: f64 = 1.0;
+const REGRESSION_SUITE_BUDGET_MS: u64 = 5 * 60_000;
 const CAPSULE_VALIDATE_ALLOWED_FLAGS: &str = "--json, --quiet, --color, --help";
 const CAPSULE_REPLAY_ALLOWED_FLAGS: &str = "--timeout, --env, --json, --quiet, --color, --help";
 const CAPSULE_VERIFY_ALLOWED_FLAGS: &str =
@@ -86,6 +97,16 @@ fn parse_env_kv(raw: &str) -> Result<(&str, &str), String> {
     Ok((key, &raw[eq + 1..]))
 }
 
+fn format_fs_open_error(path: &str, err: &std::io::Error) -> String {
+    match err.kind() {
+        ErrorKind::NotFound => format!("ENOENT: no such file or directory, open '{path}'"),
+        ErrorKind::PermissionDenied => format!("EACCES: permission denied, open '{path}'"),
+        ErrorKind::IsADirectory => "EISDIR: illegal operation on a directory, read".to_string(),
+        ErrorKind::NotADirectory => format!("ENOTDIR: not a directory, open '{path}'"),
+        _ => err.to_string(),
+    }
+}
+
 fn sha256_hex(text: &str) -> String {
     const HEX: &[u8; 16] = b"0123456789abcdef";
     let digest = Sha256::digest(text.as_bytes());
@@ -97,446 +118,22 @@ fn sha256_hex(text: &str) -> String {
     out
 }
 
-fn run_capsule_exec_preflight(
-    sub: &str,
-    rest: &[String],
-    color: crate::cli_io::ColorMode,
-    fallback_opts: OutputOpts,
-    raw_os: &[OsString],
-) -> ExitCode {
-    let allowed_text = match sub {
-        "replay" => CAPSULE_REPLAY_ALLOWED_FLAGS,
-        "verify" => CAPSULE_VERIFY_ALLOWED_FLAGS,
-        _ => CAPSULE_VERIFY_SUITE_ALLOWED_FLAGS,
-    };
-    let mut json = false;
-    let mut quiet = false;
-    let mut help = false;
-    let mut target_seen = false;
-    let mut root_seen = false;
-    let mut timeout_ms: Option<u64> = None;
-    let mut env_pairs: Vec<(&str, &str)> = Vec::new();
-    let mut positionals: Vec<&str> = Vec::new();
-
-    let mut i = 1usize;
-    while i < rest.len() {
-        let arg = rest[i].as_str();
-        match arg {
-            "--help" | "-h" => help = true,
-            "--json" => json = true,
-            "--quiet" => quiet = true,
-            "--target" if sub == "verify" => {
-                if target_seen {
-                    return emit_failure(
-                        fallback_opts,
-                        "lingua",
-                        1,
-                        "invalid-arguments",
-                        "--target may be supplied once.",
-                    );
-                }
-                if let Err(detail) = require_flag_value(rest, &mut i, "--target") {
-                    return emit_failure(fallback_opts, "lingua", 1, "invalid-arguments", &detail);
-                }
-                target_seen = true;
-            }
-            a if sub == "verify" && a.starts_with("--target=") => {
-                if target_seen {
-                    return emit_failure(
-                        fallback_opts,
-                        "lingua",
-                        1,
-                        "invalid-arguments",
-                        "--target may be supplied once.",
-                    );
-                }
-                if let Err(detail) = non_empty_inline(a, "--target") {
-                    return emit_failure(fallback_opts, "lingua", 1, "invalid-arguments", &detail);
-                }
-                target_seen = true;
-            }
-            "--root" if sub == "verify-suite" => {
-                if root_seen {
-                    return emit_failure(
-                        fallback_opts,
-                        "lingua",
-                        1,
-                        "invalid-arguments",
-                        "--root may be supplied once.",
-                    );
-                }
-                if let Err(detail) = require_flag_value(rest, &mut i, "--root") {
-                    return emit_failure(fallback_opts, "lingua", 1, "invalid-arguments", &detail);
-                }
-                root_seen = true;
-            }
-            a if sub == "verify-suite" && a.starts_with("--root=") => {
-                if root_seen {
-                    return emit_failure(
-                        fallback_opts,
-                        "lingua",
-                        1,
-                        "invalid-arguments",
-                        "--root may be supplied once.",
-                    );
-                }
-                if let Err(detail) = non_empty_inline(a, "--root") {
-                    return emit_failure(fallback_opts, "lingua", 1, "invalid-arguments", &detail);
-                }
-                root_seen = true;
-            }
-            "--timeout" => {
-                match require_flag_value(rest, &mut i, "--timeout").and_then(parse_timeout) {
-                    Ok(ms) => timeout_ms = Some(ms),
-                    Err(detail) => {
-                        return emit_failure(
-                            fallback_opts,
-                            "lingua",
-                            1,
-                            "invalid-arguments",
-                            &detail,
-                        );
-                    }
-                }
-            }
-            a if a.starts_with("--timeout=") => {
-                match non_empty_inline(a, "--timeout").and_then(parse_timeout) {
-                    Ok(ms) => timeout_ms = Some(ms),
-                    Err(detail) => {
-                        return emit_failure(
-                            fallback_opts,
-                            "lingua",
-                            1,
-                            "invalid-arguments",
-                            &detail,
-                        );
-                    }
-                }
-            }
-            "--env" => match require_flag_value(rest, &mut i, "--env").and_then(parse_env_kv) {
-                Ok(kv) => env_pairs.push(kv),
-                Err(detail) => {
-                    return emit_failure(fallback_opts, "lingua", 1, "invalid-arguments", &detail);
-                }
-            },
-            a if a.starts_with("--env=") => {
-                match non_empty_inline(a, "--env").and_then(parse_env_kv) {
-                    Ok(kv) => env_pairs.push(kv),
-                    Err(detail) => {
-                        return emit_failure(
-                            fallback_opts,
-                            "lingua",
-                            1,
-                            "invalid-arguments",
-                            &detail,
-                        );
-                    }
-                }
-            }
-            a if a.starts_with('-') => {
-                return emit_failure(
-                    fallback_opts,
-                    "lingua",
-                    1,
-                    "invalid-arguments",
-                    &format!(
-                        "Unknown flag \"{a}\" for \"lingua capsule {sub}\". Allowed: {allowed_text}"
-                    ),
-                );
-            }
-            a => positionals.push(a),
-        }
-        i += 1;
-    }
-
-    if !help && positionals.is_empty() {
-        return emit_failure(
-            fallback_opts,
-            "lingua",
-            1,
-            "invalid-arguments",
-            &format!("lingua capsule {sub} requires a <file> positional."),
-        );
-    }
-    if positionals.len() > 1 {
-        return emit_failure(
-            fallback_opts,
-            "lingua",
-            1,
-            "invalid-arguments",
-            &format!(
-                "lingua capsule {sub} accepts one <file>; got {}: {}",
-                positionals.len(),
-                positionals.join(", ")
-            ),
-        );
-    }
-    if help {
-        return match helpcatalog_rs::port::render_cli_help_text() {
-            Ok(text) => finish_stdout(&render_cli_help(color, &text)),
-            Err(detail) => emit_failure(
-                fallback_opts,
-                "lingua",
-                4,
-                "internal-error",
-                &format!("Unexpected internal error: {detail}"),
-            ),
-        };
-    }
-
-    let opts = OutputOpts { json, quiet, color };
-    let file_path = positionals[0];
-    if let Err(err) = std::fs::metadata(file_path)
-        && err.kind() == ErrorKind::NotFound
-    {
-        return match sub {
-            "replay" => emit_failure_with_extra(
-                opts,
-                "lingua capsule replay",
-                1,
-                "file-not-found",
-                &format!("ENOENT: no such file or directory, open '{file_path}'"),
-                &[("command", "capsule-replay")],
-            ),
-            "verify" => emit_failure_with_extra(
-                opts,
-                "lingua capsule verify",
-                1,
-                "file-not-found",
-                &format!("ENOENT: no such file or directory, open '{file_path}'"),
-                &[("command", "capsule-verify"), ("verdict", "inconclusive")],
-            ),
-            _ => emit_failure_with_extra(
-                opts,
-                "lingua capsule verify-suite",
-                1,
-                "suite-read-failed",
-                "Invalid regression suite; no code executed.",
-                &[
-                    ("command", "capsule-verify-suite"),
-                    ("verdict", "inconclusive"),
-                ],
-            ),
-        };
-    }
-
-    if !matches!(sub, "replay" | "verify") || target_seen {
-        return crate::original::run(raw_os);
-    }
-
-    let Ok(meta) = std::fs::metadata(file_path) else {
-        return crate::original::run(raw_os);
-    };
-    if !meta.is_file() {
-        return crate::original::run(raw_os);
-    }
-    let Ok(raw_content) = std::fs::read_to_string(file_path) else {
-        return crate::original::run(raw_os);
-    };
-    let ParseOutcome::Valid(capsule) = parse_run_capsule(&raw_content) else {
-        return crate::original::run(raw_os);
-    };
-
-    let language = capsule["tab"]["language"].as_str().unwrap_or("");
-    let runtime_mode = capsule["tab"]["runtimeMode"].as_str().unwrap_or("");
-    let source_content = capsule["source"]["content"].as_str().unwrap_or("");
-    let recorded_hash = capsule["source"]["contentHash"].as_str().unwrap_or("");
-    let capsule_id = capsule["capsuleId"].as_str().unwrap_or("").to_string();
-    let recorded_status = capsule["result"]["status"]
-        .as_str()
-        .unwrap_or("")
-        .to_string();
-    let recorded_runner = capsule["environment"]["runner"]
-        .as_str()
-        .unwrap_or("")
-        .to_string();
-
-    if language != "javascript" || runtime_mode != "worker" || source_content.len() > 32 * 1024 {
-        return crate::original::run(raw_os);
-    }
-
-    // Verify source hash & strict verification gate before launching Node.
-    let extra_base: Vec<(&str, &str)> = if sub == "replay" {
-        vec![("command", "capsule-replay"), ("capsuleId", &capsule_id)]
-    } else {
-        vec![
-            ("command", "capsule-verify"),
-            ("verdict", "inconclusive"),
-            ("capsuleId", &capsule_id),
-        ]
-    };
-    let label = if sub == "replay" {
-        "lingua capsule replay"
-    } else {
-        "lingua capsule verify"
-    };
-
-    if sha256_hex(source_content) != recorded_hash {
-        return emit_failure_with_extra(
-            opts,
-            label,
-            1,
-            "content-hash-mismatch",
-            "Capsule source content does not match its recorded SHA-256 hash; refusing to execute it.",
-            &extra_base,
-        );
-    }
-    if sub == "verify" {
-        match capsuleverification_rs::port::capsule_strict_verification_refusal(capsule.clone()) {
-            Ok(None) => {}
-            _ => return crate::original::run(raw_os),
-        }
-    }
-
-    let env = match build_cli_runtime_env(&env_pairs) {
-        Ok(e) => e,
-        Err(detail) => {
-            return emit_failure_with_extra(
-                opts,
-                label,
-                1,
-                "blocked-environment-variable",
-                &detail,
-                &extra_base,
-            );
-        }
-    };
-
-    let wrapped = format!(
-        "(async () => {{\n{source_content}\n}})().catch(error => {{\n  console.error(error instanceof Error ? error.stack : String(error));\n  process.exitCode = 1;\n}});"
-    );
-    let mut node_args = vec![
-        "--input-type=commonjs".to_string(),
-        "-e".to_string(),
-        wrapped,
-        "--".to_string(),
-    ];
-    if let Some(items) = capsule["input"]["args"].as_array() {
-        for item in items {
-            if let Some(s) = item.as_str() {
-                node_args.push(s.to_string());
-            }
-        }
-    }
-    let stdin_data = capsule["input"]["stdin"].as_str().map(str::to_string);
-    let cwd = std::env::current_dir().unwrap_or_else(|_| Path::new(".").to_path_buf());
-    let stream_live = sub == "replay" && !opts.json;
-    let exec = run_node_process(NodeRunRequest {
-        target: format!("capsule:{capsule_id}"),
-        runtime: "node-worker".to_string(),
-        cwd: &cwd,
-        args: &node_args,
-        env: &env,
-        stdin_data,
-        timeout_ms: timeout_ms.unwrap_or(30_000),
-        stream_live,
-    });
-
-    let run_val = exec.to_json_value();
-    let Ok(comparison) =
-        capsuleverification_rs::port::compare_capsule_streams(capsule.clone(), run_val.clone())
-    else {
-        return crate::original::run(raw_os);
-    };
-    let cmp_matches = comparison["matches"].as_bool().unwrap_or(false);
-    let cmp_status = comparison["status"].as_bool().unwrap_or(false);
-    let cmp_stdout = comparison["stdout"].as_bool().unwrap_or(false);
-    let cmp_stderr = comparison["stderr"].as_bool().unwrap_or(false);
-
-    if sub == "replay" {
-        let code = emit_execution(
-            opts,
-            &exec,
-            vec![
-                ("command", json!("capsule-replay")),
-                ("capsuleId", json!(capsule_id)),
-                ("recordedStatus", json!(recorded_status)),
-                ("comparison", comparison),
-            ],
-            label,
-            !opts.json,
-        );
-        if !opts.json && !opts.quiet {
-            let notice = format!(
-                "{label}: {} (status={cmp_status}, stdout={cmp_stdout}, stderr={cmp_stderr})",
-                if cmp_matches {
-                    "recorded output matches"
-                } else {
-                    "recorded output differs"
-                }
-            );
-            let styled = render_cli_notice(opts.color, &notice, cmp_matches);
-            let _ = writeln!(std::io::stderr().lock(), "{styled}");
-        }
-        return code;
-    }
-
-    // `capsule verify`: strict verdict matching `strictCapsuleVerdict`.
-    let incomplete = exec.truncated.is_some_and(|(o, e)| o || e)
-        || matches!(exec.status, "timeout" | "stopped")
-        || matches!(
-            exec.reason,
-            Some("missing-runtime" | "spawn-failed" | "prepare-failed")
-        );
-    let verdict = if incomplete {
-        "inconclusive"
-    } else if cmp_matches {
-        "pass"
-    } else {
-        "fail"
-    };
-    let verify_reason: Option<&str> = if incomplete {
-        Some(exec.reason.unwrap_or("incomplete-execution"))
-    } else if let Some(r) = exec.reason {
-        Some(r)
-    } else if verdict == "fail" {
-        Some("output-drift")
-    } else {
-        None
-    };
-
-    if opts.json {
-        let mut obj = Map::new();
-        obj.insert("ok".to_string(), json!(verdict == "pass"));
-        obj.insert("command".to_string(), json!("capsule-verify"));
-        obj.insert("capsuleId".to_string(), json!(capsule_id));
-        obj.insert("sourceMode".to_string(), json!("captured"));
-        obj.insert("verdict".to_string(), json!(verdict));
-        obj.insert("comparison".to_string(), comparison);
-        obj.insert("recordedRuntime".to_string(), json!(recorded_runner));
-        obj.insert("actualRuntime".to_string(), json!(exec.runtime));
-        if let Some(r) = verify_reason {
-            obj.insert("reason".to_string(), json!(r));
-        }
-        obj.insert("run".to_string(), run_val);
-        let body = serde_json::to_string(&Value::Object(obj)).unwrap_or_default();
-        let _ = finish_stdout(&format!("{body}\n"));
-    } else {
-        let _ = emit_execution(opts, &exec, Vec::new(), label, true);
-        if !opts.quiet {
-            let reason_part = verify_reason.map(|r| format!(" ({r})")).unwrap_or_default();
-            let notice = format!(
-                "{label}: {verdict}{reason_part} (status={cmp_status}, stdout={cmp_stdout}, stderr={cmp_stderr}, recorded={recorded_runner}, actual={})",
-                exec.runtime
-            );
-            let styled = render_cli_notice(opts.color, &notice, verdict == "pass");
-            let _ = writeln!(std::io::stderr().lock(), "{styled}");
-        }
-    }
-
-    if exec.status != "success" {
-        return if exec.reason == Some("missing-runtime") {
-            ExitCode::from(3)
-        } else {
-            ExitCode::from(2)
-        };
-    }
-    match verdict {
-        "pass" => ExitCode::SUCCESS,
-        "fail" => ExitCode::from(5),
-        _ => ExitCode::from(6),
-    }
+fn capsule_program_args(capsule: &Value) -> Vec<String> {
+    capsule["input"]["args"]
+        .as_array()
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default()
 }
+
+// ---------------------------------------------------------------------------
+// Shared capsule JSON parser
+// ---------------------------------------------------------------------------
 
 enum ParseOutcome {
     Valid(Value),
@@ -544,7 +141,6 @@ enum ParseOutcome {
         reason: &'static str,
         detail: String,
     },
-    SyntaxFallback,
 }
 
 fn js_version_string(v: Option<&Value>) -> String {
@@ -572,15 +168,15 @@ fn js_version_string(v: Option<&Value>) -> String {
     }
 }
 
-fn is_str_field(obj: &serde_json::Map<String, Value>, key: &str) -> bool {
+fn is_str_field(obj: &Map<String, Value>, key: &str) -> bool {
     obj.get(key).is_some_and(Value::is_string)
 }
 
-fn is_opt_str_field(obj: &serde_json::Map<String, Value>, key: &str) -> bool {
+fn is_opt_str_field(obj: &Map<String, Value>, key: &str) -> bool {
     obj.get(key).is_none_or(Value::is_string)
 }
 
-fn is_opt_array_field(obj: &serde_json::Map<String, Value>, key: &str) -> bool {
+fn is_opt_array_field(obj: &Map<String, Value>, key: &str) -> bool {
     obj.get(key).is_none_or(Value::is_array)
 }
 
@@ -597,8 +193,20 @@ fn parse_run_capsule(raw_json: &str) -> ParseOutcome {
             detail: format!("{}b", raw_json.len()),
         };
     }
-    let Ok(parsed) = serde_json::from_str::<Value>(raw_json) else {
-        return ParseOutcome::SyntaxFallback;
+    if let Err(detail) = crate::js_json::check_json_syntax_v8(raw_json) {
+        return ParseOutcome::Rejected {
+            reason: "invalid-json",
+            detail,
+        };
+    }
+    let parsed = match serde_json::from_str::<Value>(raw_json) {
+        Ok(v) => v,
+        Err(err) => {
+            return ParseOutcome::Rejected {
+                reason: "invalid-json",
+                detail: err.to_string(),
+            };
+        }
     };
     let Some(candidate) = parsed.as_object() else {
         return ParseOutcome::Rejected {
@@ -781,6 +389,848 @@ fn parse_run_capsule(raw_json: &str) -> ParseOutcome {
     ParseOutcome::Valid(parsed)
 }
 
+fn load_capsule(file_path: &str) -> Result<Value, (&'static str, String)> {
+    let raw = std::fs::read(file_path).map_err(|err| {
+        let reason = if err.kind() == ErrorKind::NotFound {
+            "file-not-found"
+        } else {
+            "read-failed"
+        };
+        (reason, format_fs_open_error(file_path, &err))
+    })?;
+    let text = String::from_utf8_lossy(&raw);
+    match parse_run_capsule(&text) {
+        ParseOutcome::Valid(v) => Ok(v),
+        ParseOutcome::Rejected { reason, detail } => Err((reason, detail)),
+    }
+}
+
+fn parse_baseline_for_suite(raw: &str) -> Result<Value, String> {
+    match parse_run_capsule(raw) {
+        ParseOutcome::Valid(v) => Ok(v),
+        ParseOutcome::Rejected { reason, .. } => Err(reason.to_string()),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// `capsule replay`
+// ---------------------------------------------------------------------------
+
+fn run_replay(
+    file_path: &str,
+    timeout_ms: Option<u64>,
+    env_pairs: &[(&str, &str)],
+    opts: OutputOpts,
+) -> ExitCode {
+    let label = "lingua capsule replay";
+    let capsule = match load_capsule(file_path) {
+        Ok(c) => c,
+        Err((reason, detail)) => {
+            return emit_failure_with_extra(
+                opts,
+                label,
+                1,
+                reason,
+                &detail,
+                &[("command", "capsule-replay")],
+            );
+        }
+    };
+
+    let capsule_id = capsule["capsuleId"].as_str().unwrap_or("").to_string();
+    let language = capsule["tab"]["language"].as_str().unwrap_or("");
+    let runtime_mode = capsule["tab"]["runtimeMode"].as_str().unwrap_or("");
+    let source_content = capsule["source"]["content"].as_str().unwrap_or("");
+    let recorded_hash = capsule["source"]["contentHash"].as_str().unwrap_or("");
+    let recorded_status = capsule["result"]["status"]
+        .as_str()
+        .unwrap_or("")
+        .to_string();
+    let extra_ids = [
+        ("command", "capsule-replay"),
+        ("capsuleId", capsule_id.as_str()),
+    ];
+
+    if sha256_hex(source_content) != recorded_hash {
+        return emit_failure_with_extra(
+            opts,
+            label,
+            1,
+            "content-hash-mismatch",
+            "Capsule source content does not match its recorded SHA-256 hash; refusing to execute it.",
+            &extra_ids,
+        );
+    }
+
+    let env = match build_cli_runtime_env(env_pairs) {
+        Ok(e) => e,
+        Err(detail) => {
+            return emit_failure_with_extra(
+                opts,
+                label,
+                1,
+                "blocked-environment-variable",
+                &detail,
+                &extra_ids,
+            );
+        }
+    };
+
+    let prog_args = capsule_program_args(&capsule);
+    let plan = match resolve_capsule_source(
+        language,
+        runtime_mode,
+        source_content,
+        &capsule_id,
+        &prog_args,
+        &env,
+    ) {
+        Ok(p) => p,
+        Err(err) => {
+            let code = if err.is_internal() { 4 } else { 3 };
+            return emit_failure_with_extra(
+                opts,
+                label,
+                code,
+                err.reason,
+                &err.message,
+                &extra_ids,
+            );
+        }
+    };
+
+    let stdin_data = capsule["input"]["stdin"].as_str().map(str::to_string);
+    let exec = execute_cli_plan(plan, &env, stdin_data, timeout_ms, !opts.json);
+    let run_val = exec.to_json_value();
+    let comparison =
+        match capsuleverification_rs::port::compare_capsule_streams(capsule.clone(), run_val) {
+            Ok(c) => c,
+            Err(detail) => {
+                return emit_failure_with_extra(
+                    opts,
+                    label,
+                    4,
+                    "internal-error",
+                    &detail,
+                    &extra_ids,
+                );
+            }
+        };
+
+    let cmp_matches = comparison["matches"].as_bool().unwrap_or(false);
+    let cmp_status = comparison["status"].as_bool().unwrap_or(false);
+    let cmp_stdout = comparison["stdout"].as_bool().unwrap_or(false);
+    let cmp_stderr = comparison["stderr"].as_bool().unwrap_or(false);
+
+    let code = emit_execution(
+        opts,
+        &exec,
+        vec![
+            ("command", json!("capsule-replay")),
+            ("capsuleId", json!(capsule_id)),
+            ("recordedStatus", json!(recorded_status)),
+            ("comparison", comparison),
+        ],
+        label,
+        !opts.json,
+    );
+    if !opts.json && !opts.quiet {
+        let notice = format!(
+            "{label}: {} (status={cmp_status}, stdout={cmp_stdout}, stderr={cmp_stderr})",
+            if cmp_matches {
+                "recorded output matches"
+            } else {
+                "recorded output differs"
+            }
+        );
+        let styled = render_cli_notice(opts.color, &notice, cmp_matches);
+        let _ = writeln!(std::io::stderr().lock(), "{styled}");
+    }
+    code
+}
+
+// ---------------------------------------------------------------------------
+// `capsule verify` (shared by standalone `verify` and `verify-suite`)
+// ---------------------------------------------------------------------------
+
+struct VerifyRequest<'a> {
+    target_path: Option<&'a str>,
+    root_dir: Option<&'a Path>,
+    timeout_ms: Option<u64>,
+    deadline: Option<Instant>,
+    env_pairs: &'a [(&'a str, &'a str)],
+    opts: OutputOpts,
+    /// When true (called from `verify-suite`), returns the JSON report instead of printing.
+    capture_json: bool,
+}
+
+fn verification_gate_detail(reason: &str) -> (&'static str, u8) {
+    match reason {
+        "engine-divergent-baseline" => (
+            "The recording came from a different engine than the CLI runtime, so its output is not a comparable baseline.",
+            6,
+        ),
+        "unsupported-runtime-mode" => (
+            "Browser-preview baselines require a DOM unavailable to the CLI.",
+            3,
+        ),
+        _ => (
+            "The recording cannot supply a complete successful stdout/stderr baseline.",
+            6,
+        ),
+    }
+}
+
+fn build_preflight_json(reason: &str, detail: &str, extra: &[(&str, &str)]) -> Value {
+    let mut obj = Map::new();
+    obj.insert("ok".to_string(), json!(false));
+    for &(k, v) in extra {
+        obj.insert(k.to_string(), json!(v));
+    }
+    obj.insert("reason".to_string(), json!(reason));
+    obj.insert("detail".to_string(), json!(detail));
+    Value::Object(obj)
+}
+
+fn verify_capsule_baseline(capsule: &Value, req: &VerifyRequest<'_>) -> (u8, Option<Value>) {
+    let label = "lingua capsule verify";
+    let capsule_id = capsule["capsuleId"].as_str().unwrap_or("").to_string();
+    let language = capsule["tab"]["language"].as_str().unwrap_or("");
+    let runtime_mode = capsule["tab"]["runtimeMode"].as_str().unwrap_or("");
+    let source_content = capsule["source"]["content"].as_str().unwrap_or("");
+    let recorded_hash = capsule["source"]["contentHash"].as_str().unwrap_or("");
+    let recorded_runner = capsule["environment"]["runner"]
+        .as_str()
+        .unwrap_or("")
+        .to_string();
+
+    let extra_ids = [
+        ("command", "capsule-verify"),
+        ("verdict", "inconclusive"),
+        ("capsuleId", capsule_id.as_str()),
+    ];
+
+    let refuse = |reason: &str, detail: &str, code: u8| -> (u8, Option<Value>) {
+        if req.capture_json {
+            return (code, Some(build_preflight_json(reason, detail, &extra_ids)));
+        }
+        let _ = emit_failure_with_extra(req.opts, label, code, reason, detail, &extra_ids);
+        (code, None)
+    };
+
+    if sha256_hex(source_content) != recorded_hash {
+        return refuse(
+            "content-hash-mismatch",
+            "Capsule source content does not match its recorded SHA-256 hash; refusing to execute it.",
+            1,
+        );
+    }
+
+    match capsuleverification_rs::port::capsule_strict_verification_refusal(capsule.clone()) {
+        Ok(None) => {}
+        Ok(Some(reason)) => {
+            let (detail, code) = verification_gate_detail(&reason);
+            return refuse(&reason, detail, code);
+        }
+        Err(detail) => {
+            return refuse("internal-error", &detail, 4);
+        }
+    }
+
+    let env = match build_cli_runtime_env(req.env_pairs) {
+        Ok(e) => e,
+        Err(detail) => return refuse("blocked-environment-variable", &detail, 1),
+    };
+
+    let effective_source = if let Some(tp) = req.target_path {
+        let cwd_buf = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+        let root = req.root_dir.unwrap_or(cwd_buf.as_path());
+        match read_regression_target(root, tp, language, MAX_REGRESSION_SUITE_BYTES) {
+            Ok(text) => text,
+            Err(detail) => return refuse("invalid-regression-target", &detail, 1),
+        }
+    } else {
+        source_content.to_string()
+    };
+
+    let prog_args = capsule_program_args(capsule);
+    let plan = match resolve_capsule_source(
+        language,
+        runtime_mode,
+        &effective_source,
+        &capsule_id,
+        &prog_args,
+        &env,
+    ) {
+        Ok(p) => p,
+        Err(err) => {
+            let code = if err.is_internal() { 4 } else { 3 };
+            return refuse(err.reason, &err.message, code);
+        }
+    };
+
+    let requested_timeout = req.timeout_ms.unwrap_or(DEFAULT_CLI_RUN_TIMEOUT_MS);
+    let remaining = req.deadline.map(|dl| {
+        dl.checked_duration_since(Instant::now())
+            .map_or(0u64, |d| d.as_millis() as u64)
+    });
+    let budget_capped = remaining.is_some_and(|rem| rem < requested_timeout);
+    if let Some(rem) = remaining
+        && rem < MIN_CLI_RUN_TIMEOUT_MS
+    {
+        for p in &plan.cleanup_paths {
+            let _ = std::fs::remove_dir_all(p);
+        }
+        return refuse(
+            "suite-budget-exhausted",
+            "The total suite execution budget is exhausted.",
+            6,
+        );
+    }
+    let effective_timeout = match remaining {
+        Some(rem) => Some(requested_timeout.min(rem)),
+        None => req.timeout_ms,
+    };
+
+    let stdin_data = capsule["input"]["stdin"].as_str().map(str::to_string);
+    let exec = execute_cli_plan(plan, &env, stdin_data, effective_timeout, false);
+    let budget_exhausted = budget_capped && exec.status == "timeout";
+
+    let run_val = exec.to_json_value();
+    let comparison = match capsuleverification_rs::port::compare_capsule_streams(
+        capsule.clone(),
+        run_val.clone(),
+    ) {
+        Ok(c) => c,
+        Err(detail) => return refuse("internal-error", &detail, 4),
+    };
+
+    let cmp_matches = comparison["matches"].as_bool().unwrap_or(false);
+    let cmp_status = comparison["status"].as_bool().unwrap_or(false);
+    let cmp_stdout = comparison["stdout"].as_bool().unwrap_or(false);
+    let cmp_stderr = comparison["stderr"].as_bool().unwrap_or(false);
+
+    let incomplete = exec.truncated.is_some_and(|(o, e)| o || e)
+        || matches!(exec.status, "timeout" | "stopped")
+        || matches!(
+            exec.reason,
+            Some("missing-runtime" | "spawn-failed" | "prepare-failed")
+        );
+    let verdict = if incomplete {
+        "inconclusive"
+    } else if cmp_matches {
+        "pass"
+    } else {
+        "fail"
+    };
+    let verify_reason: Option<&str> = if budget_exhausted {
+        Some("suite-budget-exhausted")
+    } else if incomplete {
+        Some(exec.reason.unwrap_or("incomplete-execution"))
+    } else if let Some(r) = exec.reason {
+        Some(r)
+    } else if verdict == "fail" {
+        Some("output-drift")
+    } else {
+        None
+    };
+
+    let mut result_obj = Map::new();
+    result_obj.insert("ok".to_string(), json!(verdict == "pass"));
+    result_obj.insert("command".to_string(), json!("capsule-verify"));
+    result_obj.insert("capsuleId".to_string(), json!(capsule_id));
+    result_obj.insert(
+        "sourceMode".to_string(),
+        json!(if req.target_path.is_some() {
+            "current-target"
+        } else {
+            "captured"
+        }),
+    );
+    if let Some(tp) = req.target_path {
+        result_obj.insert("target".to_string(), json!(tp));
+    }
+    result_obj.insert("verdict".to_string(), json!(verdict));
+    result_obj.insert("comparison".to_string(), comparison);
+    result_obj.insert("recordedRuntime".to_string(), json!(recorded_runner));
+    result_obj.insert("actualRuntime".to_string(), json!(exec.runtime));
+    if let Some(r) = verify_reason {
+        result_obj.insert("reason".to_string(), json!(r));
+    }
+    result_obj.insert("run".to_string(), run_val);
+    let result_val = Value::Object(result_obj);
+
+    let exit_code: u8 = if budget_exhausted {
+        6
+    } else if exec.status != "success" {
+        if exec.reason == Some("missing-runtime") {
+            3
+        } else {
+            2
+        }
+    } else {
+        match verdict {
+            "pass" => 0,
+            "fail" => 5,
+            _ => 6,
+        }
+    };
+
+    if req.capture_json {
+        return (exit_code, Some(result_val));
+    }
+
+    if req.opts.json {
+        let body = serde_json::to_string(&result_val).unwrap_or_default();
+        let _ = finish_stdout(&format!("{body}\n"));
+    } else {
+        let _ = emit_execution(req.opts, &exec, Vec::new(), label, true);
+        if !req.opts.quiet {
+            let reason_part = verify_reason.map(|r| format!(" ({r})")).unwrap_or_default();
+            let notice = format!(
+                "{label}: {verdict}{reason_part} (status={cmp_status}, stdout={cmp_stdout}, stderr={cmp_stderr}, recorded={recorded_runner}, actual={})",
+                exec.runtime
+            );
+            let styled = render_cli_notice(req.opts.color, &notice, verdict == "pass");
+            let _ = writeln!(std::io::stderr().lock(), "{styled}");
+        }
+    }
+
+    (exit_code, None)
+}
+
+fn run_verify(
+    file_path: &str,
+    target_path: Option<&str>,
+    timeout_ms: Option<u64>,
+    env_pairs: &[(&str, &str)],
+    opts: OutputOpts,
+) -> ExitCode {
+    let label = "lingua capsule verify";
+    let capsule = match load_capsule(file_path) {
+        Ok(c) => c,
+        Err((reason, detail)) => {
+            return emit_failure_with_extra(
+                opts,
+                label,
+                1,
+                reason,
+                &detail,
+                &[("command", "capsule-verify"), ("verdict", "inconclusive")],
+            );
+        }
+    };
+    let req = VerifyRequest {
+        target_path,
+        root_dir: None,
+        timeout_ms,
+        deadline: None,
+        env_pairs,
+        opts,
+        capture_json: false,
+    };
+    let (code, _) = verify_capsule_baseline(&capsule, &req);
+    ExitCode::from(code)
+}
+
+// ---------------------------------------------------------------------------
+// `capsule verify-suite`
+// ---------------------------------------------------------------------------
+
+fn run_verify_suite(
+    file_path: &str,
+    root_opt: Option<&str>,
+    timeout_ms: Option<u64>,
+    env_pairs: &[(&str, &str)],
+    opts: OutputOpts,
+) -> ExitCode {
+    let label = "lingua capsule verify-suite";
+    let deadline = Instant::now() + Duration::from_millis(REGRESSION_SUITE_BUDGET_MS);
+    let fail = |reason: &str| {
+        emit_failure_with_extra(
+            opts,
+            label,
+            1,
+            reason,
+            "Invalid regression suite; no code executed.",
+            &[
+                ("command", "capsule-verify-suite"),
+                ("verdict", "inconclusive"),
+            ],
+        )
+    };
+
+    let raw = match read_bounded_utf8_file(Path::new(file_path), MAX_REGRESSION_SUITE_BYTES) {
+        Ok(text) => text,
+        Err("suite-too-large") => return fail("suite-too-large"),
+        Err(_) => return fail("suite-read-failed"),
+    };
+
+    let suite_cases = match parse_capsule_regression_suite(&raw, parse_baseline_for_suite) {
+        Ok(c) => c,
+        Err(reason) => return fail(&reason),
+    };
+
+    let root_dir: PathBuf = match root_opt {
+        Some(r) => resolve_node_path(r).unwrap_or_else(|_| PathBuf::from(r)),
+        None => std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
+    };
+
+    // Validate every baseline hash and target before running case 1.
+    for case in &suite_cases {
+        let src = case.baseline["source"]["content"].as_str().unwrap_or("");
+        let hash = case.baseline["source"]["contentHash"]
+            .as_str()
+            .unwrap_or("");
+        if sha256_hex(src) != hash {
+            return fail("content-hash-mismatch");
+        }
+        let lang = case.baseline["tab"]["language"].as_str().unwrap_or("");
+        if read_regression_target(&root_dir, &case.target, lang, MAX_REGRESSION_SUITE_BYTES)
+            .is_err()
+        {
+            return fail("invalid-regression-target");
+        }
+    }
+
+    let mut case_reports: Vec<Value> = Vec::with_capacity(suite_cases.len());
+    let mut exits: Vec<u8> = Vec::with_capacity(suite_cases.len());
+
+    for case in &suite_cases {
+        let remaining_ms = deadline
+            .checked_duration_since(Instant::now())
+            .map_or(0u64, |d| d.as_millis() as u64);
+        if remaining_ms <= MIN_CLI_RUN_TIMEOUT_MS {
+            exits.push(6);
+            case_reports.push(json!({
+                "id": case.id,
+                "name": case.name,
+                "target": case.target,
+                "ok": false,
+                "verdict": "inconclusive",
+                "skipped": true,
+                "reason": "suite-budget-exhausted",
+            }));
+            continue;
+        }
+        let req = VerifyRequest {
+            target_path: Some(&case.target),
+            root_dir: Some(&root_dir),
+            timeout_ms,
+            deadline: Some(deadline),
+            env_pairs,
+            opts: OutputOpts {
+                json: true,
+                quiet: false,
+                color: opts.color,
+            },
+            capture_json: true,
+        };
+        let (code, report_opt) = verify_capsule_baseline(&case.baseline, &req);
+        exits.push(code);
+        let mut merged = match report_opt {
+            Some(Value::Object(m)) => m,
+            _ => Map::new(),
+        };
+        merged.insert("id".to_string(), json!(case.id));
+        merged.insert("name".to_string(), json!(case.name));
+        merged.insert("target".to_string(), json!(case.target));
+        merged.insert("exitCode".to_string(), json!(code));
+        case_reports.push(Value::Object(merged));
+    }
+
+    let total = case_reports.len();
+    let passed = case_reports
+        .iter()
+        .filter(|c| c.get("verdict").and_then(Value::as_str) == Some("pass"))
+        .count();
+    let failed = case_reports
+        .iter()
+        .filter(|c| c.get("verdict").and_then(Value::as_str) == Some("fail"))
+        .count();
+    let inconclusive = case_reports
+        .iter()
+        .filter(|c| c.get("verdict").and_then(Value::as_str) == Some("inconclusive"))
+        .count();
+    let skipped = case_reports
+        .iter()
+        .filter(|c| c.get("skipped").and_then(Value::as_bool) == Some(true))
+        .count();
+    let verdict = if failed > 0 {
+        "fail"
+    } else if inconclusive > 0 {
+        "inconclusive"
+    } else {
+        "pass"
+    };
+
+    if opts.json {
+        let report = json!({
+            "ok": verdict == "pass",
+            "command": "capsule-verify-suite",
+            "suiteVersion": 1,
+            "verdict": verdict,
+            "summary": {
+                "total": total,
+                "passed": passed,
+                "failed": failed,
+                "inconclusive": inconclusive,
+                "skipped": skipped,
+            },
+            "cases": case_reports,
+        });
+        let body = serde_json::to_string(&report).unwrap_or_default();
+        let _ = finish_stdout(&format!("{body}\n"));
+    } else if !opts.quiet {
+        let _ = finish_stdout(&format!(
+            "lingua capsule verify-suite: {verdict} ({passed}/{total} passed, {failed} drift, {inconclusive} inconclusive)\n"
+        ));
+    }
+
+    if verdict == "fail" {
+        return ExitCode::from(5);
+    }
+    if let Some(&err_code) = exits.iter().find(|&&c| c > 0 && c < 5) {
+        return ExitCode::from(err_code);
+    }
+    if verdict == "inconclusive" {
+        ExitCode::from(6)
+    } else {
+        ExitCode::SUCCESS
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Argument parsing & top-level dispatch
+// ---------------------------------------------------------------------------
+
+fn run_capsule_exec(
+    sub: &str,
+    rest: &[String],
+    color: crate::cli_io::ColorMode,
+    fallback_opts: OutputOpts,
+) -> ExitCode {
+    let allowed_text = match sub {
+        "replay" => CAPSULE_REPLAY_ALLOWED_FLAGS,
+        "verify" => CAPSULE_VERIFY_ALLOWED_FLAGS,
+        _ => CAPSULE_VERIFY_SUITE_ALLOWED_FLAGS,
+    };
+    let mut json = false;
+    let mut quiet = false;
+    let mut help = false;
+    let mut target_val: Option<&str> = None;
+    let mut root_val: Option<&str> = None;
+    let mut timeout_ms: Option<u64> = None;
+    let mut env_pairs: Vec<(&str, &str)> = Vec::new();
+    let mut positionals: Vec<&str> = Vec::new();
+
+    let mut i = 1usize;
+    while i < rest.len() {
+        let arg = rest[i].as_str();
+        match arg {
+            "--help" | "-h" => help = true,
+            "--json" => json = true,
+            "--quiet" => quiet = true,
+            "--target" if sub == "verify" => {
+                if target_val.is_some() {
+                    return emit_failure(
+                        fallback_opts,
+                        "lingua",
+                        1,
+                        "invalid-arguments",
+                        "--target may be supplied once.",
+                    );
+                }
+                match require_flag_value(rest, &mut i, "--target") {
+                    Ok(v) => target_val = Some(v),
+                    Err(detail) => {
+                        return emit_failure(
+                            fallback_opts,
+                            "lingua",
+                            1,
+                            "invalid-arguments",
+                            &detail,
+                        );
+                    }
+                }
+            }
+            a if sub == "verify" && a.starts_with("--target=") => {
+                if target_val.is_some() {
+                    return emit_failure(
+                        fallback_opts,
+                        "lingua",
+                        1,
+                        "invalid-arguments",
+                        "--target may be supplied once.",
+                    );
+                }
+                match non_empty_inline(a, "--target") {
+                    Ok(v) => target_val = Some(v),
+                    Err(detail) => {
+                        return emit_failure(
+                            fallback_opts,
+                            "lingua",
+                            1,
+                            "invalid-arguments",
+                            &detail,
+                        );
+                    }
+                }
+            }
+            "--root" if sub == "verify-suite" => {
+                if root_val.is_some() {
+                    return emit_failure(
+                        fallback_opts,
+                        "lingua",
+                        1,
+                        "invalid-arguments",
+                        "--root may be supplied once.",
+                    );
+                }
+                match require_flag_value(rest, &mut i, "--root") {
+                    Ok(v) => root_val = Some(v),
+                    Err(detail) => {
+                        return emit_failure(
+                            fallback_opts,
+                            "lingua",
+                            1,
+                            "invalid-arguments",
+                            &detail,
+                        );
+                    }
+                }
+            }
+            a if sub == "verify-suite" && a.starts_with("--root=") => {
+                if root_val.is_some() {
+                    return emit_failure(
+                        fallback_opts,
+                        "lingua",
+                        1,
+                        "invalid-arguments",
+                        "--root may be supplied once.",
+                    );
+                }
+                match non_empty_inline(a, "--root") {
+                    Ok(v) => root_val = Some(v),
+                    Err(detail) => {
+                        return emit_failure(
+                            fallback_opts,
+                            "lingua",
+                            1,
+                            "invalid-arguments",
+                            &detail,
+                        );
+                    }
+                }
+            }
+            "--timeout" => {
+                match require_flag_value(rest, &mut i, "--timeout").and_then(parse_timeout) {
+                    Ok(ms) => timeout_ms = Some(ms),
+                    Err(detail) => {
+                        return emit_failure(
+                            fallback_opts,
+                            "lingua",
+                            1,
+                            "invalid-arguments",
+                            &detail,
+                        );
+                    }
+                }
+            }
+            a if a.starts_with("--timeout=") => {
+                match non_empty_inline(a, "--timeout").and_then(parse_timeout) {
+                    Ok(ms) => timeout_ms = Some(ms),
+                    Err(detail) => {
+                        return emit_failure(
+                            fallback_opts,
+                            "lingua",
+                            1,
+                            "invalid-arguments",
+                            &detail,
+                        );
+                    }
+                }
+            }
+            "--env" => match require_flag_value(rest, &mut i, "--env").and_then(parse_env_kv) {
+                Ok(kv) => env_pairs.push(kv),
+                Err(detail) => {
+                    return emit_failure(fallback_opts, "lingua", 1, "invalid-arguments", &detail);
+                }
+            },
+            a if a.starts_with("--env=") => {
+                match non_empty_inline(a, "--env").and_then(parse_env_kv) {
+                    Ok(kv) => env_pairs.push(kv),
+                    Err(detail) => {
+                        return emit_failure(
+                            fallback_opts,
+                            "lingua",
+                            1,
+                            "invalid-arguments",
+                            &detail,
+                        );
+                    }
+                }
+            }
+            a if a.starts_with('-') => {
+                return emit_failure(
+                    fallback_opts,
+                    "lingua",
+                    1,
+                    "invalid-arguments",
+                    &format!(
+                        "Unknown flag \"{a}\" for \"lingua capsule {sub}\". Allowed: {allowed_text}"
+                    ),
+                );
+            }
+            a => positionals.push(a),
+        }
+        i += 1;
+    }
+
+    if !help && positionals.is_empty() {
+        return emit_failure(
+            fallback_opts,
+            "lingua",
+            1,
+            "invalid-arguments",
+            &format!("lingua capsule {sub} requires a <file> positional."),
+        );
+    }
+    if positionals.len() > 1 {
+        return emit_failure(
+            fallback_opts,
+            "lingua",
+            1,
+            "invalid-arguments",
+            &format!(
+                "lingua capsule {sub} accepts one <file>; got {}: {}",
+                positionals.len(),
+                positionals.join(", ")
+            ),
+        );
+    }
+    if help {
+        return match helpcatalog_rs::port::render_cli_help_text() {
+            Ok(text) => finish_stdout(&render_cli_help(color, &text)),
+            Err(detail) => emit_failure(
+                fallback_opts,
+                "lingua",
+                4,
+                "internal-error",
+                &format!("Unexpected internal error: {detail}"),
+            ),
+        };
+    }
+
+    let opts = OutputOpts { json, quiet, color };
+    let file_path = positionals[0];
+    match sub {
+        "replay" => run_replay(file_path, timeout_ms, &env_pairs, opts),
+        "verify" => run_verify(file_path, target_val, timeout_ms, &env_pairs, opts),
+        _ => run_verify_suite(file_path, root_val, timeout_ms, &env_pairs, opts),
+    }
+}
+
 pub fn run(_command: &str, _matches: &ArgMatches) -> ExitCode {
     let raw_os: Vec<OsString> = std::env::args_os().skip(1).collect();
     let Some(argv) = raw_os
@@ -827,7 +1277,7 @@ pub fn run(_command: &str, _matches: &ArgMatches) -> ExitCode {
         };
     }
     if matches!(sub, "replay" | "verify" | "verify-suite") {
-        return run_capsule_exec_preflight(sub, rest, color, fallback_opts, &raw_os);
+        return run_capsule_exec(sub, rest, color, fallback_opts);
     }
     if sub != "validate" {
         return emit_failure(
@@ -902,53 +1352,30 @@ pub fn run(_command: &str, _matches: &ArgMatches) -> ExitCode {
 
     let opts = OutputOpts { json, quiet, color };
     let file_path = positionals[0];
-    let raw_content = match std::fs::read_to_string(file_path) {
-        Ok(content) => content,
-        Err(err) if err.kind() == ErrorKind::NotFound => {
+    let capsule = match load_capsule(file_path) {
+        Ok(c) => c,
+        Err((reason, detail)) => {
+            return emit_failure(opts, "lingua capsule validate", 1, reason, &detail);
+        }
+    };
+    let summary = match runcapsule_rs::port::summarize_run_capsule(capsule) {
+        Ok(s) => s,
+        Err(detail) => {
             return emit_failure(
                 opts,
-                "lingua capsule validate",
-                1,
-                "file-not-found",
-                &format!("ENOENT: no such file or directory, open '{file_path}'"),
+                "lingua",
+                4,
+                "internal-error",
+                &format!("Unexpected internal error: {detail}"),
             );
         }
-        Err(_) => return crate::original::run(&raw_os),
     };
-
-    match parse_run_capsule(&raw_content) {
-        ParseOutcome::SyntaxFallback => match crate::js_json::check_json_syntax_v8(&raw_content) {
-            Err(detail)
-                if detail.starts_with("Expected property name or '}' in JSON at position ") =>
-            {
-                emit_failure(opts, "lingua capsule validate", 1, "invalid-json", &detail)
-            }
-            _ => crate::original::run(&raw_os),
-        },
-        ParseOutcome::Rejected { reason, detail } => {
-            emit_failure(opts, "lingua capsule validate", 1, reason, &detail)
-        }
-        ParseOutcome::Valid(capsule) => {
-            let summary = match runcapsule_rs::port::summarize_run_capsule(capsule) {
-                Ok(s) => s,
-                Err(detail) => {
-                    return emit_failure(
-                        opts,
-                        "lingua",
-                        4,
-                        "internal-error",
-                        &format!("Unexpected internal error: {detail}"),
-                    );
-                }
-            };
-            if opts.json {
-                let body = format!("{{\"ok\":true,\"summary\":{}}}\n", json_escape(&summary));
-                finish_stdout(&body)
-            } else if opts.quiet {
-                ExitCode::SUCCESS
-            } else {
-                finish_stdout(&format!("{}\n", render_cli_success(opts.color, &summary)))
-            }
-        }
+    if opts.json {
+        let body = format!("{{\"ok\":true,\"summary\":{}}}\n", json_escape(&summary));
+        finish_stdout(&body)
+    } else if opts.quiet {
+        ExitCode::SUCCESS
+    } else {
+        finish_stdout(&format!("{}\n", render_cli_success(opts.color, &summary)))
     }
 }

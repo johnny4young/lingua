@@ -1,10 +1,10 @@
-//! Glue from the front door to `envvarscopes-rs`: owns `lingua run` argument
-//! validation, `--help`, `--stdin` / `--env` / missing-target / `no-project-entry`
-//! preflight in pure Rust, delegating live program execution to the original.
+//! Glue from the front door to `envvarscopes-rs`, `runtime_targets`, and `js_runner`:
+//! owns `lingua run` completely in pure Rust across all supported languages
+//! (`js`, `ts`, `py`, `go`, `rs`, `rb`, `lua`) and conventional project roots
+//! (`package.json`, `go.mod`, `Cargo.toml`, and conventional entry files).
 
 use std::ffi::OsString;
 use std::io::{ErrorKind, IsTerminal, Read};
-use std::path::Path;
 use std::process::ExitCode;
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::{Duration, Instant};
@@ -13,29 +13,15 @@ use clap::ArgMatches;
 
 use crate::cli_io::{
     OutputOpts, emit_failure, extract_color_flag, finish_stdout, render_cli_help,
-    resolve_node_path, sniff_output_options,
+    sniff_output_options,
 };
 use crate::js_runner::{
-    BLOCKED_EXPLICIT_KEYS, NodeRunRequest, build_cli_runtime_env, emit_execution, run_node_process,
+    DEFAULT_CLI_RUN_TIMEOUT_MS, build_cli_runtime_env, emit_execution, execute_cli_plan,
 };
+use crate::runtime_targets::resolve_execution_target;
 
 const RUN_ALLOWED_FLAGS: &str = "--stdin, --timeout, --env, --json, --quiet, --color, --help, --";
-const DEFAULT_RUN_TIMEOUT_MS: u64 = 30_000;
 const MAX_CLI_STDIN_BYTES: usize = 16 * 1024 * 1024;
-
-const PROJECT_ENTRY_CANDIDATES: &[&str] = &[
-    "main.py",
-    "app.py",
-    "explore.py",
-    "src/main.py",
-    "app/main.py",
-    "main.rb",
-    "app.rb",
-    "index.js",
-    "src/index.js",
-    "index.ts",
-    "src/index.ts",
-];
 
 fn require_flag_value<'a>(
     args: &'a [String],
@@ -97,6 +83,16 @@ fn parse_env_kv(raw: &str) -> Result<(&str, &str), String> {
     Ok((key, &raw[eq + 1..]))
 }
 
+fn format_fs_open_error(path: &str, err: &std::io::Error) -> String {
+    match err.kind() {
+        ErrorKind::NotFound => format!("ENOENT: no such file or directory, open '{path}'"),
+        ErrorKind::PermissionDenied => format!("EACCES: permission denied, open '{path}'"),
+        ErrorKind::IsADirectory => "EISDIR: illegal operation on a directory, read".to_string(),
+        ErrorKind::NotADirectory => format!("ENOTDIR: not a directory, open '{path}'"),
+        _ => err.to_string(),
+    }
+}
+
 enum StdinReadOutcome {
     Tty,
     Data(String),
@@ -152,18 +148,6 @@ fn read_stdin_within(timeout_ms: u64) -> StdinReadOutcome {
             Err(RecvTimeoutError::Timeout) => return StdinReadOutcome::TimedOut,
         }
     }
-}
-
-fn directory_has_project_entry(dir: &Path) -> bool {
-    if dir.join("package.json").exists()
-        || dir.join("go.mod").exists()
-        || dir.join("Cargo.toml").exists()
-    {
-        return true;
-    }
-    PROJECT_ENTRY_CANDIDATES
-        .iter()
-        .any(|rel| std::fs::metadata(dir.join(rel)).is_ok_and(|m| m.is_file()))
 }
 
 pub fn run(_command: &str, _matches: &ArgMatches) -> ExitCode {
@@ -323,77 +307,28 @@ pub fn run(_command: &str, _matches: &ArgMatches) -> ExitCode {
         };
     }
 
+    let _ = envvarscopes_rs::port::validate_env_var_key;
+
     let opts = OutputOpts { json, quiet, color };
     let target = positionals[0];
-    let effective_timeout = timeout_ms.unwrap_or(DEFAULT_RUN_TIMEOUT_MS);
+    let effective_timeout = timeout_ms.unwrap_or(DEFAULT_CLI_RUN_TIMEOUT_MS);
 
-    // 1. Preflight `--stdin` missing file without draining FIFOs.
-    if let Some(sp) = stdin_path {
-        match std::fs::metadata(sp) {
-            Err(err) if err.kind() == ErrorKind::NotFound => {
+    // 1. Read `--stdin` or piped stdin first (matching `run.ts` exact order).
+    let stdin_data: Option<String> = if let Some(sp) = stdin_path {
+        match std::fs::read(sp) {
+            Ok(bytes) => Some(String::from_utf8_lossy(&bytes).into_owned()),
+            Err(err) => {
                 return emit_failure(
                     opts,
                     "lingua run",
                     1,
                     "stdin-read-failed",
                     &format!(
-                        "Could not read --stdin {sp}: ENOENT: no such file or directory, open '{sp}'"
+                        "Could not read --stdin {sp}: {}",
+                        format_fs_open_error(sp, &err)
                     ),
                 );
             }
-            Ok(meta) if !meta.is_file() => return crate::original::run(&raw_os),
-            Err(_) => return crate::original::run(&raw_os),
-            Ok(_) => {}
-        }
-    }
-
-    // 2. Check target using lexical `path.resolve(target)` before touching piped
-    // stdin so non-JS executable targets fall back cleanly without draining stdin.
-    let Ok(resolved_target) = resolve_node_path(target) else {
-        return crate::original::run(&raw_os);
-    };
-    let is_native_js_file = std::fs::metadata(&resolved_target).is_ok_and(|m| {
-        m.is_file()
-            && resolved_target
-                .extension()
-                .and_then(|e| e.to_str())
-                .is_some_and(|ext| {
-                    matches!(ext.to_ascii_lowercase().as_str(), "js" | "mjs" | "cjs")
-                })
-    });
-    let target_preflight_failure: Option<(&str, String)> = match std::fs::metadata(&resolved_target)
-    {
-        Err(err) if err.kind() == ErrorKind::NotFound => Some((
-            "target-not-found",
-            format!("Target was not found: {target}"),
-        )),
-        Ok(meta) if meta.is_dir() && !directory_has_project_entry(&resolved_target) => Some((
-            "no-project-entry",
-            format!(
-                "No executable project entry was found in {target}. Supported roots expose package.json scripts.start/scripts.dev, go.mod, Cargo.toml, or one conventional entry: {}. Pass a specific source file when the project uses a framework-specific launcher.",
-                PROJECT_ENTRY_CANDIDATES.join(", ")
-            ),
-        )),
-        _ => None,
-    };
-
-    let blocked_env_key = env_pairs
-        .iter()
-        .find(|(k, _)| BLOCKED_EXPLICIT_KEYS.contains(&k.to_ascii_uppercase().as_str()))
-        .map(|(k, _)| *k);
-
-    // Keep the wired crate linked for upcoming native runtime environment planning.
-    let _ = envvarscopes_rs::port::validate_env_var_key;
-
-    if blocked_env_key.is_none() && target_preflight_failure.is_none() && !is_native_js_file {
-        return crate::original::run(&raw_os);
-    }
-
-    // Mirror `run.ts` order: read stdin first, then validate env, then target/execute.
-    let stdin_data: Option<String> = if let Some(sp) = stdin_path {
-        match std::fs::read(sp) {
-            Ok(bytes) => Some(String::from_utf8_lossy(&bytes).into_owned()),
-            Err(_) => return crate::original::run(&raw_os),
         }
     } else {
         match read_stdin_within(effective_timeout) {
@@ -422,45 +357,36 @@ pub fn run(_command: &str, _matches: &ArgMatches) -> ExitCode {
         }
     };
 
-    if let Some(key) = blocked_env_key {
-        return emit_failure(
-            opts,
-            "lingua run",
-            1,
-            "blocked-environment-variable",
-            &format!(
-                "Environment variable {key} is blocked because it can inject code into the runtime."
-            ),
-        );
-    }
+    // 2. Build minimal runtime environment (validating blocked injection vars).
+    let env = match build_cli_runtime_env(&env_pairs) {
+        Ok(e) => e,
+        Err(detail) => {
+            return emit_failure(
+                opts,
+                "lingua run",
+                1,
+                "blocked-environment-variable",
+                &detail,
+            );
+        }
+    };
 
-    if let Some((reason, detail)) = target_preflight_failure {
-        return emit_failure(opts, "lingua run", 1, reason, &detail);
-    }
+    // 3. Resolve execution target (file or project root) across all 7 languages.
+    let plan = match resolve_execution_target(target, program_args, &env) {
+        Ok(p) => p,
+        Err(err) => {
+            let exit_code = if err.is_internal() {
+                4
+            } else if err.is_unsupported() {
+                3
+            } else {
+                1
+            };
+            return emit_failure(opts, "lingua run", exit_code, err.reason, &err.message);
+        }
+    };
 
-    if is_native_js_file {
-        let Ok(env) = build_cli_runtime_env(&env_pairs) else {
-            return crate::original::run(&raw_os);
-        };
-        let Some(target_str) = resolved_target.to_str() else {
-            return crate::original::run(&raw_os);
-        };
-        let cwd = resolved_target.parent().unwrap_or_else(|| Path::new("."));
-        let mut node_args = Vec::with_capacity(1 + program_args.len());
-        node_args.push(target_str.to_string());
-        node_args.extend(program_args.iter().cloned());
-        let exec = run_node_process(NodeRunRequest {
-            target: target.to_string(),
-            runtime: "node".to_string(),
-            cwd,
-            args: &node_args,
-            env: &env,
-            stdin_data,
-            timeout_ms: effective_timeout,
-            stream_live: !opts.json,
-        });
-        return emit_execution(opts, &exec, Vec::new(), "lingua run", !opts.json);
-    }
-
-    crate::original::run(&raw_os)
+    // 4. Execute plan and emit structured/human output.
+    let result = execute_cli_plan(plan, &env, stdin_data, Some(effective_timeout), !opts.json);
+    emit_execution(opts, &result, Vec::new(), "lingua run", !opts.json)
 }

@@ -612,6 +612,7 @@ dependencies = [
  "regress",
  "repropolicy-rs",
  "runcapsule-rs",
+ "rustedition-rs",
  "sensitivequeryparam-rs",
  "serde_json",
  "sha1",
@@ -620,6 +621,7 @@ dependencies = [
  "unicode-segmentation",
  "url",
  "urlcomponent-rs",
+ "windowscmdshim-rs",
 ]
 
 [[package]]
@@ -858,6 +860,17 @@ name = "rustc-hash"
 version = "2.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2af34bff64b5830c0d8e220b4e63492bc310b6abc7a97cd7dd4e28899b98ffbf"
+
+[[package]]
+name = "rustedition-rs"
+version = "0.1.0"
+dependencies = [
+ "mimalloc",
+ "napi",
+ "napi-build",
+ "napi-derive",
+ "serde_json",
+]
 
 [[package]]
 name = "semver"
@@ -1133,6 +1146,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "eed2df9f5f458664c87437f6758f0d93085b06433bf66b2b84c23c19f3d2012c"
 dependencies = [
  "windows-link 0.101.0",
+]
+
+[[package]]
+name = "windowscmdshim-rs"
+version = "0.1.0"
+dependencies = [
+ "mimalloc",
+ "napi",
+ "napi-build",
+ "napi-derive",
+ "serde_json",
 ]
 
 [[package]]

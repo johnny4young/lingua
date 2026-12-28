@@ -46,18 +46,17 @@
 | Unit | Crate | Command(s) | State | Evidence |
 | --- | --- | --- | --- | --- |
 | `src/cli/helpCatalog.ts` | `rust/helpcatalog-rs` | `lingua`, `list`, `completion` (including `completion install`) | done | `diff` 1/1 exact; `gate` passed; wired into `rust/app` (`RUST_ANYTHING_UNIT_HELPCATALOG=original`) |
-| `src/shared/runCapsule.ts` | `rust/runcapsule-rs` | `capsule` (`validate`, `replay`, `verify`, `verify-suite` preflight + native JS worker runner) | done | Wired into `rust/app` (`RUST_ANYTHING_UNIT_RUNCAPSULE=original`) |
+| `src/shared/runCapsule.ts` | `rust/runcapsule-rs` | `capsule` (`validate`, `replay`, `verify`, `verify-suite` 100% native across all 7 languages, captured & `--target` modes, containment & suite budgets) | done | Wired into `rust/app` (`RUST_ANYTHING_UNIT_RUNCAPSULE=original`); zero fallback |
 | `src/shared/httpWorkspaceHeaders.ts` | `rust/httpworkspaceheaders-rs` | `http` (arg validation + `--env` & missing-file batch preflight) | done | Wired into `rust/app` (`RUST_ANYTHING_UNIT_HTTPWORKSPACEHEADERS=original`) |
 | `src/shared/utilities/urlComponent.ts` | `rust/urlcomponent-rs` | `utility` (all 24 adapters + `line-sort numeric=true` + arg/option validation; `cron-phrase` backed by `cronphrase-rs`) | done | Wired into `rust/app` (`RUST_ANYTHING_UNIT_URLCOMPONENT=original`); zero fallback |
 | `src/shared/reproPolicy.ts` | `rust/repropolicy-rs` | `repro` (`pack`/`review`/`run` arg validation + ENOENT preflight) | done | Wired into `rust/app` (`RUST_ANYTHING_UNIT_REPROPOLICY=original`) |
 | `src/shared/sensitiveQueryParam.ts` | `rust/sensitivequeryparam-rs` | `project` (`check` full HTTP schema diagnostics, degraded-block reporting, HTTP & multi-engine SQL secret-literal detection) | done | Wired into `rust/app` (`RUST_ANYTHING_UNIT_SENSITIVEQUERYPARAM=original`); zero fallback |
-| `src/shared/envVarScopes.ts` | `rust/envvarscopes-rs` | `run` (arg validation, preflight & native JS runner with process-group signal/timeout handling) | done | Wired into `rust/app` (`RUST_ANYTHING_UNIT_ENVVARSCOPES=original`); fallback rate **0.0%** (`0/416`) |
+| `src/shared/envVarScopes.ts` | `rust/envvarscopes-rs` | `run` (100% native multi-language runner across `js`/`ts`/`py`/`go`/`rs`/`rb`/`lua` + project roots `package.json`/`go.mod`/`Cargo.toml` + `rustedition-rs`/`windowscmdshim-rs`) | done | Wired into `rust/app` (`RUST_ANYTHING_UNIT_ENVVARSCOPES=original`); zero fallback; 416/416 (0.0% fallback) |
 
 ## Next Before `app lift`
 
 - **Obligations scope & user decisions**: `rust-anything obligations . --check` currently reports **530** blockers (524 obligations without a recorded case — including non-CLI repo exports because `obligations-source.toml` still needs scope narrowing to the CLI surface — plus 6 unattested families). Per `whole-app.md` Rules 1–2, waiving, attesting, or binding obligations requires explicit user approval item by item.
 - **Remaining native coverage before `app lift`**:
-  - Block B: non-JS `run` toolchains (`ts`/`py`/`go`/`rs`/`rb`/`lua`, project roots) + full `capsule replay`/`verify`/`verify-suite`.
   - Block C: live `http run` client (HTTP proxy, template interpolation, captures, assertions).
   - Block D: full `repro pack`/`review`/`run` containment and receipts.
 
