@@ -37,7 +37,7 @@ type Poster = (msg: DebuggerControlMessage) => void;
 
 const ref: { poster: Poster | null } = { poster: null };
 
-export function setActiveDebugWorker(worker: Worker | null): void {
+export function setActiveDebugWorker(worker: Pick<Worker, 'postMessage'> | null): void {
   ref.poster = worker
     ? (msg) => {
         try {

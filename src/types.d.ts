@@ -554,6 +554,8 @@ interface LinguaAPI {
   db?: import('./shared/sqlDb').SqlDbBridge;
   /** Desktop builds that ship the DuckDB binding; web and other builds keep DuckDB-WASM. */
   sqlLocal?: import('./shared/sqlLocal').SqlLocalBridge;
+  /** Desktop-only isolated JS/TS runner process bridge; absent on web. */
+  jsSandbox?: import('./shared/jsSandbox').JsSandboxBridge;
   pythonDebugger?: import('./shared/pythonDebugger').PythonDebuggerBridge;
   goDebugger?: import('./shared/goDebugger').GoDebuggerBridge;
   rustDebugger?: import('./shared/rustDebugger').RustDebuggerBridge;

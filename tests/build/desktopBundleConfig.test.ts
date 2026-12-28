@@ -10,15 +10,33 @@ let preload: DesktopConfig;
 let renderer: DesktopConfig;
 let sqlHost: DesktopConfig;
 let sqlLocal: DesktopConfig;
+let jsRunnerPreload: DesktopConfig;
 
 beforeAll(async () => {
   const configs = await getDesktopBuildConfigs(root);
-  const [mainConfig, preloadConfig, rendererConfig, sqlHostConfig, sqlLocalConfig] = configs;
-  if (!mainConfig || !preloadConfig || !rendererConfig || !sqlHostConfig || !sqlLocalConfig) {
-    throw new Error(`expected main, preload, renderer and both SQL process configs, got ${configs.length}`);
+  const [
+    mainConfig,
+    preloadConfig,
+    rendererConfig,
+    sqlHostConfig,
+    sqlLocalConfig,
+    jsRunnerPreloadConfig,
+  ] = configs;
+  if (
+    !mainConfig ||
+    !preloadConfig ||
+    !rendererConfig ||
+    !sqlHostConfig ||
+    !sqlLocalConfig ||
+    !jsRunnerPreloadConfig
+  ) {
+    throw new Error(
+      `expected main, preload, renderer, both SQL process and jsRunner preload configs, got ${configs.length}`
+    );
   }
   sqlHost = sqlHostConfig;
   sqlLocal = sqlLocalConfig;
+  jsRunnerPreload = jsRunnerPreloadConfig;
   main = mainConfig;
   preload = preloadConfig;
   renderer = rendererConfig;
@@ -91,6 +109,18 @@ describe('production desktop bundle contract', () => {
     expect(sqlLocal.build.outDir).toBe('.vite/build');
     expect(sqlLocal.build.rollupOptions.output).toMatchObject({ format: 'cjs', entryFileNames: 'sqlLocal.js' });
     expect(sqlLocal.build.rollupOptions.external).toEqual(expect.arrayContaining(['electron', '@duckdb/node-api']));
+  });
+
+  it('builds the isolated JS runner preload beside preload with shared CJS output', () => {
+    expect(jsRunnerPreload.build.outDir).toBe('.vite/build');
+    expect(jsRunnerPreload.build.rollupOptions).toMatchObject({
+      input: 'src/preload/jsRunner.ts',
+      output: { format: 'cjs', inlineDynamicImports: true, entryFileNames: 'jsRunnerPreload.js' },
+    });
+    expect(jsRunnerPreload.build.rollupOptions.external).toEqual(
+      expect.arrayContaining(['electron', 'electron/renderer'])
+    );
+    expect(jsRunnerPreload.build.lib).toBeUndefined();
   });
 
   it('preserves file-protocol renderer assets and repository environment defines', () => {

@@ -518,6 +518,19 @@ jobs:
             output/playwright/worker-csp/*
             !output/playwright/worker-csp/profile-*
           retention-days: 7
+      # Browser-mode JS/TS runs live in a separate sandboxed renderer process capped
+      # at 512 MB JS heap so OOMs fail only that run and never crash the UI window.
+      - name: Isolated JS/TS runner smoke
+        run: node scripts/smoke-js-sandbox.mjs
+      - name: Upload isolated JS/TS runner smoke evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: js-sandbox-smoke
+          path: |
+            output/playwright/js-sandbox/*
+            !output/playwright/js-sandbox/profile-*
+          retention-days: 7
       # The release runs this smoke only after signing and notarization, so a
       # renderer-gate regression otherwise surfaces at release time. An ad-hoc
       # signed --dir build exercises the same packaged app without secrets.

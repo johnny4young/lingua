@@ -21,6 +21,7 @@ const esbuildBin = path.join(repoRoot, 'node_modules', 'esbuild', 'bin', 'esbuil
 const rendererConfigPath = path.join(repoRoot, 'vite.renderer.config.mts');
 const builtMainPath = path.join(repoRoot, '.vite', 'build', 'main.js');
 const builtPreloadPath = path.join(repoRoot, '.vite', 'build', 'preload.js');
+const builtJsRunnerPreloadPath = path.join(repoRoot, '.vite', 'build', 'jsRunnerPreload.js');
 const builtSqlHostPath = path.join(repoRoot, '.vite', 'build', 'sqlHost.js');
 const builtSqlLocalPath = path.join(repoRoot, '.vite', 'build', 'sqlLocal.js');
 const artifactDir = path.join(repoRoot, 'output', 'stagewright', 'desktop-smoke');
@@ -226,6 +227,7 @@ async function ensureMainArtifacts(rendererUrl, syncMain) {
     !syncMain &&
     (await exists(builtMainPath)) &&
     (await exists(builtPreloadPath)) &&
+    (await exists(builtJsRunnerPreloadPath)) &&
     (await exists(builtSqlHostPath)) &&
     (await exists(builtSqlLocalPath))
   ) {
@@ -306,6 +308,16 @@ async function ensureMainArtifacts(rendererUrl, syncMain) {
     '--format=cjs',
     '--sourcemap',
     '--outfile=.vite/build/preload.js',
+    '--external:electron',
+  ]);
+
+  await runEsbuild([
+    path.join(repoRoot, 'src', 'preload', 'jsRunner.ts'),
+    '--bundle',
+    '--platform=node',
+    '--format=cjs',
+    '--sourcemap',
+    '--outfile=.vite/build/jsRunnerPreload.js',
     '--external:electron',
   ]);
 }

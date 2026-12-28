@@ -162,6 +162,7 @@ export function createInitialSettingsState() {
     // the setter rejects anything else, so this stays a constant
     // initial value from before the desktop Node backend landed.
     defaultRuntimeMode: 'worker',
+    isolateJsRunnerProcess: true,
     // per-language workflow defaults. Initial
     // value is the seed; the merge function preserves user
     // overrides on rehydrate and seeds missing keys.

@@ -69,6 +69,8 @@ export function EditorSection() {
   const toggleVimMode = useSettingsStore((state) => state.toggleVimMode);
   const defaultRuntimeMode = useSettingsStore((state) => state.defaultRuntimeMode);
   const setDefaultRuntimeMode = useSettingsStore((state) => state.setDefaultRuntimeMode);
+  const isolateJsRunnerProcess = useSettingsStore((state) => state.isolateJsRunnerProcess);
+  const setIsolateJsRunnerProcess = useSettingsStore((state) => state.setIsolateJsRunnerProcess);
   const notebookDefaultCellLanguage = useSettingsStore(
     (state) => state.notebookDefaultCellLanguage
   );
@@ -315,6 +317,22 @@ export function EditorSection() {
             </Select>
           }
         />
+
+        {!isWebBuild && (
+          <SpecRow
+            searchTargetId="editor-isolate-js-runner"
+            label={t('settings.editor.isolateJsRunner.label')}
+            description={t('settings.editor.isolateJsRunner.hint')}
+            control={
+              <Toggle
+                value={isolateJsRunnerProcess}
+                onChange={() => setIsolateJsRunnerProcess(!isolateJsRunnerProcess)}
+                aria-label={t('settings.editor.isolateJsRunner.label')}
+                data-testid="settings-isolate-js-runner"
+              />
+            }
+          />
+        )}
 
         {/* Default language for new notebook code
             cells. Only the two runnable cell languages are offered. */}

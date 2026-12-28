@@ -1,5 +1,6 @@
 import { app, BrowserWindow } from 'electron';
 import { typedHandle } from './ipc/typedHandle';
+import { isJsSandboxRunnerWindow } from './jsSandbox';
 import type { AppUpdater, ProgressInfo, UpdateInfo } from 'electron-updater';
 
 // electron-updater auto-installs from the platform's updater-native format:
@@ -25,6 +26,7 @@ function isoNow(): string {
 
 function broadcastUpdateState(): void {
   for (const window of BrowserWindow.getAllWindows()) {
+    if (isJsSandboxRunnerWindow(window)) continue;
     window.webContents.send('updates:state-changed', updateState);
   }
 }

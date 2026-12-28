@@ -178,9 +178,6 @@ export function settingsMerge(
       ? merged.firstWorkflowModeSwitchAcknowledged
       : currentState.firstWorkflowModeSwitchAcknowledged;
   const showStdinPanel = typeof merged.showStdinPanel === 'boolean' ? merged.showStdinPanel : currentState.showStdinPanel;
-  // Guard the closed enum on rehydrate so a
-  // tampered localStorage entry can't surface a broken
-  // dropdown / route to a non-existent panel.
   const variableInspectorSurface: 'floating' | 'bottom' =
     merged.variableInspectorSurface === 'floating' ||
     merged.variableInspectorSurface === 'bottom'
@@ -265,6 +262,7 @@ export function settingsMerge(
     keymapPreset: normalizedKeymapPreset,
     themePack: normalizedThemePack,
     defaultRuntimeMode: normalizedDefaultRuntimeMode,
+    isolateJsRunnerProcess: typeof merged.isolateJsRunnerProcess === 'boolean' ? merged.isolateJsRunnerProcess : currentState.isolateJsRunnerProcess,
     workflowModeDefaultsByLanguage: seededWorkflowDefaults,
     scratchpadAutoLogByLanguage: seededAutoLog,
     browserPreviewRefreshIntervalMs: sanitizeBrowserPreviewRefreshInterval(

@@ -1,6 +1,6 @@
 import type { RootId } from '../shared/fs/brandedIds';
 import type { LspBridge, LspNotification } from '../shared/lspBridge';
-import { contextBridge } from 'electron';
+import { contextBridge, ipcRenderer } from 'electron';
 import type { HttpDesktopAPI } from '../shared/httpWorkspaceSchema';
 import type { SecretVaultBridge } from '../shared/secretVault';
 import type { SqlDbBridge } from '../shared/sqlDb';
@@ -26,6 +26,34 @@ import type {
 import { typedInvoke, typedOn, typedSend } from './ipcTyped';
 import { DESKTOP_SMOKE_FLAG } from '../shared/desktopSmoke';
 import type { UtilityPopoutBridge } from '../shared/utilityPopout';
+import {
+  JS_SANDBOX_PORT_MESSAGE_TYPE,
+  type JsSandboxBridge,
+} from '../shared/jsSandbox';
+
+// Transfer isolated JS runner MessagePorts directly into the renderer main world
+// so execution payloads stay on native HTML Structured Clone (not contextBridge).
+ipcRenderer.on(
+  'js-sandbox:port',
+  (event, payload: { handshakeToken?: unknown } | undefined) => {
+    const port = event.ports[0];
+    const handshakeToken =
+      typeof payload?.handshakeToken === 'string' ? payload.handshakeToken : '';
+    if (!port || !handshakeToken) return;
+    window.postMessage(
+      { type: JS_SANDBOX_PORT_MESSAGE_TYPE, handshakeToken },
+      window.location.origin,
+      [port]
+    );
+  }
+);
+
+const jsSandbox: JsSandboxBridge = {
+  ensureReady: handshakeToken => typedInvoke('js-sandbox:ensure-ready', handshakeToken),
+  restart: () => typedInvoke('js-sandbox:restart'),
+  onProcessGone: handler => typedOn('js-sandbox:process-gone', handler),
+  onEvicted: handler => typedOn('js-sandbox:evicted', () => handler()),
+};
 
 const lsp: LspBridge = {
   resolveTarget: (rootId: RootId, uri: string) => typedInvoke('lsp:resolve-target', rootId, uri),
@@ -615,4 +643,5 @@ contextBridge.exposeInMainWorld('lingua', {
       typedOn('git:on-index-changed', handler),
   },
   utilityPopout,
+  jsSandbox,
 });

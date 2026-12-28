@@ -309,3 +309,39 @@ export function runnerStoppedResult(
     kind: 'stopped',
   };
 }
+
+/** Build the canonical error result when the isolated JS/TS runner hits its heap cap. */
+export function runnerOutOfMemoryResult(
+  t: TranslateFn,
+  collected: { stdout: ConsoleOutput[]; stderr: ConsoleOutput[] },
+  meta?: { timeoutPreset?: RuntimeTimeoutPreset | 'override'; timeoutMs?: number }
+): ExecutionResult {
+  return {
+    stdout: collected.stdout,
+    stderr: collected.stderr,
+    result: undefined,
+    executionTime: 0,
+    error: { message: t('runner.outOfMemory.message') },
+    kind: 'error',
+    timeoutPreset: meta?.timeoutPreset,
+    timeoutMs: meta?.timeoutMs,
+  };
+}
+
+/** Build the canonical error result when the isolated JS/TS runner stops unexpectedly. */
+export function runnerProcessCrashedResult(
+  t: TranslateFn,
+  collected: { stdout: ConsoleOutput[]; stderr: ConsoleOutput[] },
+  meta?: { timeoutPreset?: RuntimeTimeoutPreset | 'override'; timeoutMs?: number }
+): ExecutionResult {
+  return {
+    stdout: collected.stdout,
+    stderr: collected.stderr,
+    result: undefined,
+    executionTime: 0,
+    error: { message: t('runner.processCrashed.message') },
+    kind: 'error',
+    timeoutPreset: meta?.timeoutPreset,
+    timeoutMs: meta?.timeoutMs,
+  };
+}

@@ -6,6 +6,9 @@ The format follows Keep a Changelog and groups changes by release.
 
 ## [Unreleased]
 
+### Added
+- Desktop builds now isolate browser-mode JavaScript and TypeScript runs in a separate sandboxed process with a 512 MB JavaScript heap limit, so memory-exhausting scripts terminate only that run with a localized error message instead of crashing the editor window. The runner starts lazily on the first run, evicts after 10 minutes of idle time when no run or debugger session is active, and can be toggled in **Settings → Editor**.
+
 ### Fixed
 - `lingua http run` and the HTTP workspace now redact a secret that has leading or trailing spaces, tabs or line breaks, such as one read from a file, when a server echoes it back without them, and no longer redact a value that is only whitespace. `lingua http run` also redacts a secret inside a captured value whose variable name does not look secret, and reports that capture as `masked: true`.
 - JavaScript and TypeScript notebook cells now show what `console.log` received: an error as its name and message instead of `{}`, `NaN` and `Infinity` instead of `null`, the entries of a `Map` or `Set`, and `undefined`, functions and regular expressions instead of nothing. A line that logs a `BigInt` or an object that contains itself no longer disappears. `console.info`, `console.warn` and `console.table` are kept beside `console.log`, and a logged table renders as a table.

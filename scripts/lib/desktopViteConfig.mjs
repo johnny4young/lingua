@@ -73,6 +73,21 @@ export async function getDesktopBuildConfigs(root) {
       },
       resolve: { conditions: ['node'], mainFields: ['module', 'jsnext:main', 'jsnext'] },
     })],
+    ['vite.jsrunner-preload.config.mts', mergeConfig(shared, {
+      build: {
+        rollupOptions: {
+          external: [...external, 'electron/renderer'],
+          input: 'src/preload/jsRunner.ts',
+          output: {
+            format: 'cjs',
+            inlineDynamicImports: true,
+            entryFileNames: '[name].js',
+            chunkFileNames: '[name].js',
+            assetFileNames: '[name].[ext]',
+          },
+        },
+      },
+    })],
   ];
 
   return Promise.all(targets.map(async ([file, defaults]) => {

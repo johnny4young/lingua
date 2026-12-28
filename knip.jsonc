@@ -15,6 +15,7 @@
         "src/main/sqlHost/hostEntry.ts",
         "src/main/sqlLocal/localEntry.ts",
         "src/preload/index.ts",
+        "src/preload/jsRunner.ts",
         // Web-only alias target invisible to static import scanning.
         "src/web/plugin-catalog.ts",
         // CLI bundle entries and URL/dynamic runtime entries.
@@ -26,6 +27,7 @@
         "scripts/**/*.mjs",
         "vite.main.config.mts",
         "vite.preload.config.mts",
+        "vite.jsrunner-preload.config.mts",
         "vite.sqlhost.config.mts",
         "vite.renderer.config.mts",
         "playwright.license-web.config.mts",

@@ -9,15 +9,54 @@ import { copyRuntimeAssetsPlugin } from './build/copyRuntimeAssetsPlugin.mts';
 import { loadRepoRootEnv } from './build/resolveEnv.mts';
 import { createRendererViteAliases } from './build/viteAliases.mts';
 import { bootSmallGroup } from './build/bootChunk.mts';
+import {
+  JS_SANDBOX_RUNNER_CSP,
+  JS_SANDBOX_RUNNER_HTML,
+  JS_SANDBOX_RUNNER_PATH,
+} from './src/shared/jsSandbox.ts';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
+
+function jsRunnerDocumentPlugin() {
+  return {
+    name: 'lingua-js-runner-document',
+    apply: 'serve' as const,
+    configureServer(server: {
+      middlewares: {
+        use: (
+          handler: (
+            req: { url?: string },
+            res: {
+              statusCode: number;
+              setHeader: (name: string, value: string) => void;
+              end: (body: string) => void;
+            },
+            next: () => void
+          ) => void
+        ) => void;
+      };
+    }) {
+      server.middlewares.use((req, res, next) => {
+        const pathname = req.url?.split('?')[0];
+        if (pathname !== JS_SANDBOX_RUNNER_PATH) {
+          next();
+          return;
+        }
+        res.statusCode = 200;
+        res.setHeader('Content-Type', 'text/html; charset=utf-8');
+        res.setHeader('Content-Security-Policy', JS_SANDBOX_RUNNER_CSP);
+        res.end(JS_SANDBOX_RUNNER_HTML);
+      });
+    },
+  };
+}
 
 export default defineConfig(({ mode }) => {
   const env = loadRepoRootEnv(mode, __dirname);
   applySharedEnvDefaults(env);
 
   return {
-  plugins: [shellCspPlugin(), nodeTypingChunkPlugin(),react(), copyRuntimeAssetsPlugin()],
+  plugins: [shellCspPlugin(), nodeTypingChunkPlugin(), jsRunnerDocumentPlugin(), react(), copyRuntimeAssetsPlugin()],
   define: {
     ...getSharedBuildDefines(env),
     // Desktop renderer loads Pyodide from the local copy placed under
