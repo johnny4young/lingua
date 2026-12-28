@@ -1,16 +1,16 @@
 # Port map: lingua
 
-13 of 209 units have a Rust port; no original changed since it was recorded.
+16 of 211 units have a Rust port; no original changed since it was recorded.
 
 | Stage | Done | Progress |
 | --- | ---: | --- |
-| Ported | 13 of 209 units | `█░░░░░░░░░░░░░░░░░░░` 6% |
-| Recorded | 13 of 13 ports | `████████████████████` 100% |
-| Matching the original | 13 of 13 ports | `████████████████████` 100% |
-| Gate passed | 13 of 13 ports | `████████████████████` 100% |
-| Switched on | 0 of 13 ports | `░░░░░░░░░░░░░░░░░░░░` 0% |
+| Ported | 16 of 211 units | `██░░░░░░░░░░░░░░░░░░` 8% |
+| Recorded | 16 of 16 ports | `████████████████████` 100% |
+| Matching the original | 16 of 16 ports | `████████████████████` 100% |
+| Gate passed | 16 of 16 ports | `████████████████████` 100% |
+| Switched on | 0 of 16 ports | `░░░░░░░░░░░░░░░░░░░░` 0% |
 
-**Next:** `src/cli/helpCatalog.ts` (gate passed): switch it on with `rust-anything enable rust/helpcatalog-rs`. 12 more ports have a next step in the table below.
+**Next:** `src/cli/helpCatalog.ts` (gate passed): switch it on with `rust-anything enable rust/helpcatalog-rs`. 15 more ports have a next step in the table below.
 
 ## Ports
 
@@ -28,6 +28,9 @@
 | [`src/shared/runCapsule.ts`](../src/shared/runCapsule.ts) | [`rust/runcapsule-rs`](../rust/runcapsule-rs) | gate passed | 758 | 758/758 | passed | switch it on with `rust-anything enable rust/runcapsule-rs` |
 | [`src/shared/rustEdition.ts`](../src/shared/rustEdition.ts) | [`rust/rustedition-rs`](../rust/rustedition-rs) | gate passed | 252 | 252/252 | passed | switch it on with `rust-anything enable rust/rustedition-rs` |
 | [`src/shared/utf8.ts`](../src/shared/utf8.ts) | [`rust/utf8-rs`](../rust/utf8-rs) | gate passed | 931 | 931/931 | passed | switch it on with `rust-anything enable rust/utf8-rs` |
+| [`src/shared/utilities/qrCapacity.ts`](../src/shared/utilities/qrCapacity.ts) | [`rust/qrcapacity-rs`](../rust/qrcapacity-rs) | gate passed | 434 | 434/434 | passed | switch it on with `rust-anything enable rust/qrcapacity-rs` |
+| [`src/shared/utilities/stringInspect.ts`](../src/shared/utilities/stringInspect.ts) | [`rust/stringinspect-rs`](../rust/stringinspect-rs) | gate passed | 438 | 438/438 | passed | switch it on with `rust-anything enable rust/stringinspect-rs` |
+| [`src/shared/utilities/urlComponent.ts`](../src/shared/utilities/urlComponent.ts) | [`rust/urlcomponent-rs`](../rust/urlcomponent-rs) | gate passed | 530 | 530/530 | passed | switch it on with `rust-anything enable rust/urlcomponent-rs` |
 | [`src/shared/windowsCmdShim.ts`](../src/shared/windowsCmdShim.ts) | [`rust/windowscmdshim-rs`](../rust/windowscmdshim-rs) | gate passed | 609 | 609/609 | passed | switch it on with `rust-anything enable rust/windowscmdshim-rs` |
 
 ## Whole app
@@ -37,6 +40,7 @@
 | `rust/app/src/units/helpcatalog.rs` | Rust, handing some cases to the original |
 | `rust/app/src/units/httpworkspaceheaders.rs` | Rust, handing some cases to the original |
 | `rust/app/src/units/runcapsule.rs` | Rust, handing some cases to the original |
+| `rust/app/src/units/urlcomponent.rs` | Rust, handing some cases to the original |
 
 ## Not ported yet
 
@@ -231,7 +235,6 @@ In the order `analyze` suggests.
 | [`scripts/`](../scripts/) | blocked | 13749 | 131 | 0 |
 | [`src/cli/runtime/`](../src/cli/runtime/) | caution | 1702 | 22 | 3 |
 | [`src/shared/importers/`](../src/shared/importers/) | caution | 3223 | 18 | 0 |
-| [`src/shared/utilities/`](../src/shared/utilities/) | caution | 3026 | 14 | 0 |
 | [`src/main/`](../src/main/) | caution | 26660 | 338 | 0 |
 | [`src/renderer/workers/`](../src/renderer/workers/) | blocked | 5623 | 66 | 0 |
 | [`website/src/lib/`](../website/src/lib/) | caution | 1920 | 49 | 0 |
@@ -241,7 +244,7 @@ In the order `analyze` suggests.
 | [`src/shared/curlParser.ts`](../src/shared/curlParser.ts) | caution | 710 | 1 | 27 |
 | [`website/scripts/`](../website/scripts/) | caution | 1462 | 0 | 0 |
 
-18 of these units have no port on purpose (3 blocked, 15 kept in the original), so 178 units are left to port:
+18 of these units have no port on purpose (3 blocked, 15 kept in the original), so 177 units are left to port:
 
 - `website/src/pages/`: keep, UI code: keep in the original language
 - `website/src/components/`: keep, UI code: keep in the original language
@@ -455,6 +458,54 @@ In the order `analyze` suggests.
 - **Kept in the original:** -
 - **Switched on:** no
 - **Last change:** none
+
+### `src/shared/utilities/qrCapacity.ts` in `rust/qrcapacity-rs`
+
+- **Status:** gate passed
+- **Next step:** switch it on with `rust-anything enable rust/qrcapacity-rs`
+- **Source:** [`src/shared/utilities/qrCapacity.ts`](../src/shared/utilities/qrCapacity.ts)
+- **Crate:** [`rust/qrcapacity-rs`](../rust/qrcapacity-rs), TypeScript/JavaScript (`napi`): [`src/port.rs`](../rust/qrcapacity-rs/src/port.rs), [`cases.jsonl`](../rust/qrcapacity-rs/cases.jsonl), [`rust-anything.json`](../rust/qrcapacity-rs/rust-anything.json)
+- **Recording:** 434 cases, 132.4 KB
+- **Original:** unchanged
+- **Last diff:** 434/434 cases match, 2026-12-28
+- **Last gate:** passed, 434/434 cases match, 2026-12-28
+- **Speed:** not measured (`rust-anything report` measures it)
+- **In Rust:** `qrVersionAtM`
+- **Kept in the original:** -
+- **Switched on:** no
+- **Last change:** none
+
+### `src/shared/utilities/stringInspect.ts` in `rust/stringinspect-rs`
+
+- **Status:** gate passed
+- **Next step:** switch it on with `rust-anything enable rust/stringinspect-rs`
+- **Source:** [`src/shared/utilities/stringInspect.ts`](../src/shared/utilities/stringInspect.ts)
+- **Crate:** [`rust/stringinspect-rs`](../rust/stringinspect-rs), TypeScript/JavaScript (`napi`): [`src/port.rs`](../rust/stringinspect-rs/src/port.rs), [`cases.jsonl`](../rust/stringinspect-rs/cases.jsonl), [`rust-anything.json`](../rust/stringinspect-rs/rust-anything.json)
+- **Recording:** 438 cases, 2.1 MB
+- **Original:** unchanged
+- **Last diff:** 438/438 cases match, 2026-12-28
+- **Last gate:** passed, 438/438 cases match, 2026-12-28
+- **Speed:** not measured (`rust-anything report` measures it)
+- **In Rust:** `inspect`
+- **Kept in the original:** `stringInspectAdapter`
+- **Switched on:** no
+- **Last change:** none
+
+### `src/shared/utilities/urlComponent.ts` in `rust/urlcomponent-rs`
+
+- **Status:** gate passed
+- **Next step:** switch it on with `rust-anything enable rust/urlcomponent-rs`
+- **Source:** [`src/shared/utilities/urlComponent.ts`](../src/shared/utilities/urlComponent.ts)
+- **Crate:** [`rust/urlcomponent-rs`](../rust/urlcomponent-rs), TypeScript/JavaScript (`napi`): [`src/port.rs`](../rust/urlcomponent-rs/src/port.rs), [`cases.jsonl`](../rust/urlcomponent-rs/cases.jsonl), [`rust-anything.json`](../rust/urlcomponent-rs/rust-anything.json)
+- **Recording:** 530 cases, 56.6 KB
+- **Original:** unchanged
+- **Last diff:** 530/530 cases match, 2026-12-28
+- **Last gate:** passed, 530/530 cases match, 2026-12-28
+- **Speed:** not measured (`rust-anything report` measures it)
+- **In Rust:** `encodeUrlComponent`, `decodeUrlComponentSafe`
+- **Kept in the original:** `urlEncodeAdapter`, `urlDecodeAdapter`
+- **Switched on:** no
+- **Last change:** 2026-12-28: wired to utility, gate SKIPPED, replay 416/416
 
 ### `src/shared/windowsCmdShim.ts` in `rust/windowscmdshim-rs`
 

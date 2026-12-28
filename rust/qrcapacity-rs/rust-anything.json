@@ -1,0 +1,31 @@
+{
+  "schema": "rust-anything/bridge@1",
+  "root": "../..",
+  "unit": "src/shared/utilities/qrCapacity.ts",
+  "language": "ts",
+  "kind": "napi",
+  "crate_name": "qrcapacity-rs",
+  "exports": [
+    {
+      "name": "qrVersionAtM",
+      "file": "src/shared/utilities/qrCapacity.ts",
+      "line": 30,
+      "params": [
+        {
+          "name": "text",
+          "ts_type": "string",
+          "optional": false,
+          "rest": false
+        }
+      ],
+      "returns": "number | null",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false
+    }
+  ],
+  "classes": [],
+  "js_only": [],
+  "end_state": "scaffold"
+}

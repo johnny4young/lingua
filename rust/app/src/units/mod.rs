@@ -7,6 +7,7 @@ use clap::ArgMatches;
 mod helpcatalog;
 mod httpworkspaceheaders;
 mod runcapsule;
+mod urlcomponent;
 
 /// `RUST_ANYTHING_UNIT_<NAME>=original` sends that unit back to the original.
 fn sent_to_original(unit: &str) -> bool {
@@ -22,6 +23,7 @@ pub fn dispatch(command: &str, matches: &ArgMatches) -> Option<ExitCode> {
         "http" if !sent_to_original("HTTPWORKSPACEHEADERS") => {
             Some(httpworkspaceheaders::run(command, matches))
         }
+        "utility" if !sent_to_original("URLCOMPONENT") => Some(urlcomponent::run(command, matches)),
         _ => None,
     }
 }

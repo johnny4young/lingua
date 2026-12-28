@@ -40,6 +40,15 @@
         "http"
       ],
       "switch": "RUST_ANYTHING_UNIT_HTTPWORKSPACEHEADERS"
+    },
+    {
+      "name": "urlcomponent",
+      "crate": "urlcomponent-rs",
+      "path": "../urlcomponent-rs",
+      "commands": [
+        "utility"
+      ],
+      "switch": "RUST_ANYTHING_UNIT_URLCOMPONENT"
     }
   ]
 }
