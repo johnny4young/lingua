@@ -1,0 +1,77 @@
+{
+  "unit": "src/shared/httpWorkspaceQuery.ts",
+  "files": 1,
+  "fingerprint": "1b800edf99b69e50",
+  "file_sha256": {
+    "src/shared/httpWorkspaceQuery.ts": "3b9e9b1fa0a1b61736ee456d27a86d9f95f3705407a38dbd0d6e60edb940742c"
+  },
+  "closure": 2,
+  "producer": {
+    "version": "6.4.1",
+    "sha256": "2af4480127e9a03addfcf72aac183c8f0a18b9dfa2ba92c65674e00be84943f5",
+    "target": "aarch64-macos"
+  },
+  "loosened": {
+    "float_tolerance": null,
+    "ignore_key_order": false,
+    "messages": false,
+    "no_messages": false
+  },
+  "time_zone": {
+    "TZ": null,
+    "localtime": "America/Bogota"
+  },
+  "locale": {
+    "LC_ALL": null,
+    "LC_CTYPE": null,
+    "LC_MESSAGES": null,
+    "LANG": "en_US.UTF-8"
+  },
+  "cases": 804,
+  "cases_hash": "c877a4539f452216",
+  "coverage": {
+    "lines": 58,
+    "reached": 58,
+    "files": [
+      {
+        "file": "src/shared/httpWorkspaceQuery.ts",
+        "lines": 58,
+        "reached": 58,
+        "missed": ""
+      }
+    ]
+  },
+  "generated": 804,
+  "dropped": 0,
+  "inapplicable": 0,
+  "explored": [],
+  "sources": true,
+  "ran": [
+    "src/shared/httpWorkspaceQuery.ts"
+  ],
+  "reach": {
+    "outcomes": 14,
+    "reached": 14,
+    "unreached": [],
+    "never_evaluated": [],
+    "tried": 0,
+    "kept": 0
+  },
+  "runtime": {
+    "program": "node",
+    "version": "v26.15.1",
+    "v8": "14.6.202.34-node.59",
+    "icu": "78.3",
+    "unicode": "17.0",
+    "tz": "2026e",
+    "cldr": "48.0",
+    "intl_locale": "en-US"
+  },
+  "invocation": {
+    "args": [
+      "record",
+      "rust/httpworkspacequery-rs"
+    ],
+    "cwd": "../.."
+  }
+}

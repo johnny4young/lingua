@@ -18,6 +18,15 @@
         "lingua"
       ],
       "switch": "RUST_ANYTHING_UNIT_HELPCATALOG"
+    },
+    {
+      "name": "runcapsule",
+      "crate": "runcapsule-rs",
+      "path": "../runcapsule-rs",
+      "commands": [
+        "capsule"
+      ],
+      "switch": "RUST_ANYTHING_UNIT_RUNCAPSULE"
     }
   ]
 }

@@ -5,6 +5,7 @@ use std::process::ExitCode;
 use clap::ArgMatches;
 
 mod helpcatalog;
+mod runcapsule;
 
 /// `RUST_ANYTHING_UNIT_<NAME>=original` sends that unit back to the original.
 fn sent_to_original(unit: &str) -> bool {
@@ -14,6 +15,7 @@ fn sent_to_original(unit: &str) -> bool {
 pub fn dispatch(command: &str, matches: &ArgMatches) -> Option<ExitCode> {
     match command {
         "lingua" if !sent_to_original("HELPCATALOG") => Some(helpcatalog::run(command, matches)),
+        "capsule" if !sent_to_original("RUNCAPSULE") => Some(runcapsule::run(command, matches)),
         _ => None,
     }
 }
