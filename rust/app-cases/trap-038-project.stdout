@@ -1,0 +1,1 @@
+{"ok":false,"reason":"invalid-arguments","detail":"Unknown project subcommand \"héllo wörld\". Available: check [<dir>]"}

@@ -1,0 +1,4 @@
+bin.name = "lingua"
+args = ["capsule", "👍🏽 thumbs", "baseline.capsule.json", "--target", "src/hello.js", "--json"]
+status.code = 1
+fs.sandbox = true

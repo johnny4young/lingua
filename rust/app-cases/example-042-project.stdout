@@ -1,0 +1,12 @@
+{
+  "ok": true,
+  "root": "[CWD]",
+  "summary": {
+    "total": 0,
+    "ok": 0,
+    "degraded": 0,
+    "invalid": 0,
+    "warnings": 0
+  },
+  "files": []
+}

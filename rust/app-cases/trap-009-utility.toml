@@ -1,0 +1,5 @@
+bin.name = "lingua"
+args = ["utility", "héllo wörld", "--input", "README.md"]
+status.code = 1
+fs.sandbox = true
+fs.base = "trap-009-utility.in"

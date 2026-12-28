@@ -1,0 +1,4 @@
+bin.name = "lingua"
+args = ["repro", "héllo wörld", "cap.json", "--color=never"]
+status.code = 1
+fs.sandbox = true

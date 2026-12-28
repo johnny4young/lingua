@@ -1,0 +1,1 @@
+lingua: error[invalid-arguments]: Unknown capsule subcommand "héllo wörld". Available: validate <file>, replay <file>, verify <file>, verify-suite <suite>

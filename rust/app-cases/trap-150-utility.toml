@@ -1,0 +1,4 @@
+bin.name = "lingua"
+args = ["utility", "url-parse"]
+status.code = 2
+fs.sandbox = true

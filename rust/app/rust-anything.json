@@ -1,0 +1,13 @@
+{
+  "schema": "rust-anything/front-door@1",
+  "name": "lingua",
+  "commands": [
+    "capsule",
+    "completion",
+    "list",
+    "project",
+    "run",
+    "utility"
+  ],
+  "units": []
+}

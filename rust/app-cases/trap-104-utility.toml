@@ -1,0 +1,4 @@
+bin.name = "lingua"
+args = ["utility", "base64-decode", "--input", "héllo wörld"]
+status.code = 1
+fs.sandbox = true

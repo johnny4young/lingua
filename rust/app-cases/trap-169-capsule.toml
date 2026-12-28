@@ -1,0 +1,5 @@
+bin.name = "lingua"
+args = ["capsule", "validate", "missing-input.txt", "--json"]
+status.code = 1
+fs.sandbox = true
+fs.base = "trap-169-capsule.in"

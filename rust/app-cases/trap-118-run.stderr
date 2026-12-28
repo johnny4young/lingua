@@ -1,0 +1,1 @@
+lingua run: error[stdin-read-failed]: Could not read --stdin héllo wörld: ENOENT: no such file or directory, open 'héllo wörld'

@@ -1,0 +1,4 @@
+bin.name = "lingua"
+args = ["capsule", "verify-suite", "regression.lingua-suite.json", "--root", "héllo wörld", "--timeout", "30000", "--json"]
+status.code = 1
+fs.sandbox = true

@@ -1,0 +1,6 @@
+Lingua detected these supported shells:
+  ○ bash
+    completion: [..]/.local/share/bash-completion/completions/lingua
+  ● zsh (current)
+    completion: [..]/.zfunc/_lingua
+    activation: [..]/.zshrc

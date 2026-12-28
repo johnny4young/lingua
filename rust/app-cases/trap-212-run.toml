@@ -1,0 +1,4 @@
+bin.name = "lingua"
+args = ["run", "👍🏽 thumbs", "--timeout", "60000", "--json"]
+status.code = 1
+fs.sandbox = true

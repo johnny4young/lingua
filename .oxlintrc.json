@@ -20,7 +20,8 @@
     "website/",
     "ds-bundle/",
     ".ds-sync/",
-    ".design-sync/"
+    ".design-sync/",
+    "rust/"
   ],
   "rules": {
     "typescript/no-unused-vars": [

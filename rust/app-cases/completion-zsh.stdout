@@ -1,0 +1,173 @@
+#compdef lingua
+# lingua zsh completion
+_lingua() {
+  local context state state_descr line
+  typeset -A opt_args
+  local -a commands utilities color_modes completion_targets capsule_flags repro_flags
+  local command_index index
+  commands=(
+    'utility:Run a shared utility adapter'
+    'run:Execute a source file or project root'
+    'project:Validate committed .lingua/ project artifacts'
+    'http:Run committed .lingua/http/ contracts'
+    'capsule:Validate or replay a Run Capsule'
+    'repro:Pack, review or run a permissioned reproduction'
+    'list:List available capabilities'
+    'completion:Generate a shell completion script'
+  )
+  utilities=(base64-decode base64-encode color-convert cron-phrase diff-text hash html-entity-decode html-entity-encode json-format json-minify jwt-decode line-sort lorem-ipsum number-base regex-replace slugify string-case string-inspect text-stats timestamp url-decode url-encode url-parse uuid)
+  color_modes=(auto always never)
+  completion_targets=(bash zsh fish install)
+
+  _arguments -C \
+    '(-h --help)'{-h,--help}'[Show help]' \
+    '(-v --version)'{-v,--version}'[Print the CLI version]' \
+    '--color=[Control diagnostic color]:mode:(auto always never)' \
+    '1:command:->command' \
+    '*::argument:->arguments'
+
+  case "$state" in
+    command)
+      _describe -t commands 'lingua command' commands
+      ;;
+    arguments)
+      command_index=0
+      for (( index=2; index<CURRENT; index++ )); do
+        case "${words[index]}" in
+          --color)
+            (( index++ ))
+            ;;
+          --color=*)
+            ;;
+          utility|run|project|http|capsule|repro|list|completion)
+            command_index=$index
+            break
+          ;;
+        esac
+      done
+      if (( command_index == 0 )); then
+        return 0
+      fi
+      words=("${(@)words[$command_index,-1]}")
+      (( CURRENT -= command_index - 1 ))
+      case "${words[1]}" in
+        utility)
+          if (( CURRENT == 2 )); then
+            _describe -t utilities 'utility' utilities
+          else
+            _arguments \
+              '--input=[Read input from a file]:file:_files' \
+              '*--option=[Pass an adapter key=value option]:option:' \
+              '--json[Emit structured JSON]' \
+              '--quiet[Suppress Lingua diagnostics]' \
+              '--color=[Control diagnostic color]:mode:(auto always never)' \
+              '(-h --help)'{-h,--help}'[Show help]'
+          fi
+          ;;
+        run)
+          _arguments \
+            '1:source file or project:_files' \
+            '--stdin=[Forward a file as program stdin]:file:_files' \
+            '--timeout=[Set wall-clock timeout in milliseconds]:milliseconds:' \
+            '*--env=[Add an explicit NAME=value environment entry]:environment:' \
+            '--json[Emit structured JSON]' \
+            '--quiet[Suppress Lingua diagnostics]' \
+            '--color=[Control diagnostic color]:mode:(auto always never)' \
+            '(-h --help)'{-h,--help}'[Show help]' \
+            '*::program argument:'
+          ;;
+        project)
+          if (( CURRENT == 2 )); then
+            _values 'project action' check
+          else
+            _arguments \
+              '2:project directory:_files -/' \
+              '--json[Emit structured JSON]' \
+              '--quiet[Suppress Lingua diagnostics]' \
+              '--color=[Control diagnostic color]:mode:(auto always never)' \
+              '(-h --help)'{-h,--help}'[Show help]'
+          fi
+          ;;
+        http)
+          if (( CURRENT == 2 )); then
+            _values 'http action' run
+          else
+            _arguments \
+              '--env=[Exported environment JSON file]:file:_files' \
+              '*--var-from-env=[Bind secret variable from process.env]:name:' \
+              '--timeout=[Set request timeout in milliseconds]:milliseconds:' \
+              '--max-body=[Cap emitted response body bytes]:bytes:' \
+              '--allow-private-hosts[Allow non-loopback private or metadata hosts]' \
+              '--json[Emit structured JSON]' \
+              '--quiet[Suppress Lingua diagnostics]' \
+              '--color=[Control diagnostic color]:mode:(auto always never)' \
+              '(-h --help)'{-h,--help}'[Show help]' \
+              '*:http request file:_files'
+          fi
+          ;;
+        capsule)
+          if (( CURRENT == 2 )); then
+            _values 'capsule action' validate replay verify verify-suite
+          else
+            capsule_flags=()
+            case "${words[2]}" in
+              replay) capsule_flags=(
+                '--timeout=[Set per-case execution timeout in milliseconds]:milliseconds:'
+                '*--env=[Add an explicit NAME=value environment entry]:environment:'
+              ) ;;
+              verify) capsule_flags=(
+                '--target=[Current relative source file]:file:_files'
+                '--timeout=[Set per-case execution timeout in milliseconds]:milliseconds:'
+                '*--env=[Add an explicit NAME=value environment entry]:environment:'
+              ) ;;
+              verify-suite) capsule_flags=(
+                '--root=[Suite target root]:directory:_files -/'
+                '--timeout=[Set per-case execution timeout in milliseconds]:milliseconds:'
+                '*--env=[Add an explicit NAME=value environment entry]:environment:'
+              ) ;;
+            esac
+            _arguments \
+              '2:capsule file:_files' \
+              "${capsule_flags[@]}" \
+              '--json[Emit structured JSON]' \
+              '--quiet[Suppress Lingua diagnostics]' \
+              '--color=[Control diagnostic color]:mode:(auto always never)' \
+              '(-h --help)'{-h,--help}'[Show help]'
+          fi
+          ;;
+        repro)
+          if (( CURRENT == 2 )); then
+            _values 'repro action' pack review run
+          else
+            repro_flags=()
+            case "${words[2]}" in
+              pack) repro_flags=(
+                '--entry=[Relative .mjs or .cjs entry path]:path:'
+                '*--file=[Supplemental file relative to --root]:file:_files'
+                '--root=[Directory packed files are read from]:directory:_files -/'
+                '--node=[Requested Node.js major]:major:'
+              ) ;;
+              run) repro_flags=('--approve=[Approval token from lingua repro review]:token:') ;;
+            esac
+            _arguments \
+              '2:file:_files' \
+              "${repro_flags[@]}" \
+              '--json[Emit structured JSON]' \
+              '--quiet[Suppress Lingua diagnostics]' \
+              '--color=[Control diagnostic color]:mode:(auto always never)' \
+              '(-h --help)'{-h,--help}'[Show help]'
+          fi
+          ;;
+        list)
+          _values 'list target' utilities
+          ;;
+        completion)
+          _arguments             '1:completion target:(bash zsh fish install)'             '--yes[Install without an interactive confirmation]'             '--dry-run[Show detected shells and target files without writing]'             '--color=[Control diagnostic color]:mode:(auto always never)'             '(-h --help)'{-h,--help}'[Show help]'
+          ;;
+      esac
+      ;;
+  esac
+}
+if (( $+functions[compdef] )); then
+  compdef _lingua lingua
+fi

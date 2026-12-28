@@ -1,0 +1,4 @@
+bin.name = "lingua"
+args = ["utility", "hash", "--option", "algorithm=sha256"]
+status.code = 1
+fs.sandbox = true

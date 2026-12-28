@@ -1,0 +1,4 @@
+bin.name = "lingua"
+args = ["utility", "string-case", "--option", "target=snake"]
+status.code = 0
+fs.sandbox = true

@@ -1,0 +1,1 @@
+lingua project check: error[directory-unreadable]: Failed to access "héllo wörld": ENOENT: no such file or directory, stat '[CWD]/héllo wörld'

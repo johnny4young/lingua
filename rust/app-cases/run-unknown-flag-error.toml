@@ -1,0 +1,4 @@
+bin.name = "lingua"
+args = ["run", "hello.js", "--nope", "--color=never"]
+status.code = 1
+fs.sandbox = true

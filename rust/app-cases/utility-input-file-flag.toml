@@ -1,0 +1,5 @@
+bin.name = "lingua"
+args = ["utility", "json-minify", "--input", "sample.json"]
+status.code = 0
+fs.sandbox = true
+fs.base = "utility-input-file-flag.in"

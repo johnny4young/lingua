@@ -1,0 +1,4 @@
+bin.name = "lingua"
+args = ["utility", "number-base", "--option", "héllo wörld", "--option", "to=16", "--option", "prefixOutput=true"]
+status.code = 1
+fs.sandbox = true

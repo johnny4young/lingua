@@ -1,0 +1,4 @@
+bin.name = "lingua"
+args = ["capsule", "verify", "baseline.capsule.json", "--target", "héllo wörld", "--json"]
+status.code = 1
+fs.sandbox = true

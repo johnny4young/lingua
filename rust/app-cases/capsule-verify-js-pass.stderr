@@ -1,0 +1,1 @@
+lingua capsule verify: pass (status=true, stdout=true, stderr=true, recorded=javascript, actual=node-worker)

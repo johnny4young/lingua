@@ -1,0 +1,44 @@
+{
+  "schema": "rust-anything/bridge@1",
+  "root": "../..",
+  "unit": "src/shared/rustEdition.ts",
+  "language": "ts",
+  "kind": "napi",
+  "crate_name": "rustedition-rs",
+  "exports": [
+    {
+      "name": "rustEditionFromProbe",
+      "file": "src/shared/rustEdition.ts",
+      "line": 22,
+      "params": [
+        {
+          "name": "version",
+          "ts_type": "string",
+          "optional": true,
+          "rest": false
+        }
+      ],
+      "returns": "'2021' | '2024'",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false
+    }
+  ],
+  "classes": [],
+  "js_only": [
+    {
+      "name": "sanitizeRustEditionPreference",
+      "file": "src/shared/rustEdition.ts",
+      "line": 6,
+      "reason": "uses `RUST_EDITION_PREFERENCES`, a type the bridge cannot see through: a class or library type crosses as a plain JSON object"
+    },
+    {
+      "name": "resolveRustEdition",
+      "file": "src/shared/rustEdition.ts",
+      "line": 14,
+      "reason": "uses `RUST_EDITION_PREFERENCES`, a type the bridge cannot see through: a class or library type crosses as a plain JSON object"
+    }
+  ],
+  "end_state": "scaffold"
+}

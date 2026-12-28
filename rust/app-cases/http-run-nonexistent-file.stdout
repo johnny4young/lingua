@@ -1,0 +1,17 @@
+{
+  "ok": false,
+  "summary": {
+    "total": 1,
+    "passed": 0,
+    "failed": 1
+  },
+  "results": [
+    {
+      "path": "missing.json",
+      "ok": false,
+      "exitCode": 1,
+      "reason": "file-read-failed",
+      "detail": "Failed to read \"missing.json\": ENOENT: no such file or directory, open 'missing.json'"
+    }
+  ]
+}

@@ -1,0 +1,4 @@
+bin.name = "lingua"
+args = ["run", "日本語", "--nope", "--color=never"]
+status.code = 1
+fs.sandbox = true

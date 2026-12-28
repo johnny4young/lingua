@@ -1,0 +1,4 @@
+bin.name = "lingua"
+args = ["completion", "bash", "--dry-run", "--color=never"]
+status.code = 1
+fs.sandbox = true

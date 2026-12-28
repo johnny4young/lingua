@@ -1,0 +1,5 @@
+bin.name = "lingua"
+args = ["run", "hello.js", "--env", "héllo wörld", "--", "Lingua", "🚀"]
+status.code = 1
+fs.sandbox = true
+fs.base = "trap-174-run.in"

@@ -1,0 +1,150 @@
+# lingua bash completion
+_lingua() {
+  local cur prev command command_index index relative word
+  COMPREPLY=()
+  cur="${COMP_WORDS[COMP_CWORD]}"
+  prev=""
+  if (( COMP_CWORD > 0 )); then
+    prev="${COMP_WORDS[COMP_CWORD-1]}"
+  fi
+  command=""
+  command_index=0
+  for (( index=1; index<COMP_CWORD; index++ )); do
+    word="${COMP_WORDS[index]}"
+    case "$word" in
+      --color)
+        (( index++ ))
+        ;;
+      --color=*)
+        ;;
+      utility|run|project|http|capsule|repro|list|completion)
+        command="$word"
+        command_index=$index
+        break
+        ;;
+    esac
+  done
+
+  case "$cur" in
+    --color=*)
+      local value="${cur#--color=}"
+      COMPREPLY=( $(compgen -W "auto always never" -- "$value") )
+      COMPREPLY=( "${COMPREPLY[@]/#/--color=}" )
+      return
+      ;;
+  esac
+
+  case "$prev" in
+    --color)
+      COMPREPLY=( $(compgen -W "auto always never" -- "$cur") )
+      return
+      ;;
+    --input|--stdin|--target|--root|--file)
+      compopt -o filenames 2>/dev/null || true
+      COMPREPLY=( $(compgen -f -- "$cur") )
+      return
+      ;;
+    --timeout|--entry|--node|--approve|--max-body|--var-from-env)
+      return
+      ;;
+    --env|--option)
+      return
+      ;;
+  esac
+
+  if [[ -z "$command" ]]; then
+    COMPREPLY=( $(compgen -W "utility run project http capsule repro list completion --help --version --color" -- "$cur") )
+    return
+  fi
+
+  case "$command" in
+    utility)
+      relative=$(( COMP_CWORD - command_index ))
+      if (( relative == 1 )); then
+        COMPREPLY=( $(compgen -W "base64-decode base64-encode color-convert cron-phrase diff-text hash html-entity-decode html-entity-encode json-format json-minify jwt-decode line-sort lorem-ipsum number-base regex-replace slugify string-case string-inspect text-stats timestamp url-decode url-encode url-parse uuid" -- "$cur") )
+      elif [[ "$cur" == -* ]]; then
+        COMPREPLY=( $(compgen -W "--input --option --json --quiet --color --help" -- "$cur") )
+      fi
+      ;;
+    run)
+      if [[ "$cur" == -* ]]; then
+        COMPREPLY=( $(compgen -W "--stdin --timeout --env --json --quiet --color --help --" -- "$cur") )
+      else
+        compopt -o filenames 2>/dev/null || true
+        COMPREPLY=( $(compgen -f -- "$cur") )
+      fi
+      ;;
+    project)
+      relative=$(( COMP_CWORD - command_index ))
+      if (( relative == 1 )); then
+        COMPREPLY=( $(compgen -W "check" -- "$cur") )
+      elif [[ "$cur" == -* ]]; then
+        COMPREPLY=( $(compgen -W "--json --quiet --color --help" -- "$cur") )
+      else
+        compopt -o filenames 2>/dev/null || true
+        COMPREPLY=( $(compgen -d -- "$cur") )
+      fi
+      ;;
+    http)
+      relative=$(( COMP_CWORD - command_index ))
+      if (( relative == 1 )); then
+        COMPREPLY=( $(compgen -W "run" -- "$cur") )
+      elif [[ "$cur" == -* ]]; then
+        COMPREPLY=( $(compgen -W "--env --var-from-env --timeout --max-body --allow-private-hosts --json --quiet --color --help" -- "$cur") )
+      else
+        compopt -o filenames 2>/dev/null || true
+        COMPREPLY=( $(compgen -f -- "$cur") )
+      fi
+      ;;
+    capsule)
+      relative=$(( COMP_CWORD - command_index ))
+      if (( relative == 1 )); then
+        COMPREPLY=( $(compgen -W "validate replay verify verify-suite" -- "$cur") )
+      elif [[ "$cur" == -* ]]; then
+        local flags="--json --quiet --color --help"
+        case "${COMP_WORDS[command_index+1]}" in
+          replay) flags="--timeout --env --json --quiet --color --help" ;;
+          verify) flags="--target --timeout --env --json --quiet --color --help" ;;
+          verify-suite) flags="--root --timeout --env --json --quiet --color --help" ;;
+        esac
+        COMPREPLY=( $(compgen -W "$flags" -- "$cur") )
+      else
+        compopt -o filenames 2>/dev/null || true
+        COMPREPLY=( $(compgen -f -- "$cur") )
+      fi
+      ;;
+    repro)
+      relative=$(( COMP_CWORD - command_index ))
+      if (( relative == 1 )); then
+        COMPREPLY=( $(compgen -W "pack review run" -- "$cur") )
+      elif [[ "$cur" == -* ]]; then
+        local flags="--json --quiet --color --help"
+        case "${COMP_WORDS[command_index+1]}" in
+          pack) flags="--entry --file --root --node --json --quiet --color --help" ;;
+          run) flags="--approve --json --quiet --color --help" ;;
+        esac
+        COMPREPLY=( $(compgen -W "$flags" -- "$cur") )
+      else
+        compopt -o filenames 2>/dev/null || true
+        COMPREPLY=( $(compgen -f -- "$cur") )
+      fi
+      ;;
+    list)
+      relative=$(( COMP_CWORD - command_index ))
+      if (( relative == 1 )); then
+        COMPREPLY=( $(compgen -W "utilities" -- "$cur") )
+      else
+        COMPREPLY=( $(compgen -W "--json --quiet --color --help" -- "$cur") )
+      fi
+      ;;
+    completion)
+      relative=$(( COMP_CWORD - command_index ))
+      if (( relative == 1 )); then
+        COMPREPLY=( $(compgen -W "bash zsh fish install" -- "$cur") )
+      else
+        COMPREPLY=( $(compgen -W "--yes --dry-run --color --help" -- "$cur") )
+      fi
+      ;;
+  esac
+}
+complete -F _lingua lingua

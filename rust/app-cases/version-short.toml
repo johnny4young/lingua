@@ -1,0 +1,4 @@
+bin.name = "lingua"
+args = ["-v"]
+status.code = 0
+fs.sandbox = true

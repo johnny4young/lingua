@@ -1,0 +1,1 @@
+{"ok":true,"command":"capsule-replay","capsuleId":"00000000-0000-4000-8000-000000000001","recordedStatus":"success","comparison":{"matches":true,"status":true,"stdout":true,"stderr":true},"run":{"status":"success","target":"capsule:00000000-0000-4000-8000-000000000001","runtime":"node-worker","durationMs":[..],"exitCode":0,"signal":null,"stdout":"3\n","stderr":""}}

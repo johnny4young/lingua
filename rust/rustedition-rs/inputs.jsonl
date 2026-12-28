@@ -1,0 +1,12 @@
+{"fn":"rustEditionFromProbe","args":["rustc 1.84.1 (e71f9a9a9 2025-01-27)"]}
+{"fn":"rustEditionFromProbe","args":["rustc 1.85.0 (4d91de4e4 2025-02-17)"]}
+{"fn":"rustEditionFromProbe","args":["rustc 1.101.0 (4fe83d837 2026-12-22)"]}
+{"fn":"rustEditionFromProbe","args":["rustc 2.0.0"]}
+{"fn":"rustEditionFromProbe","args":["rustc 0.99.0"]}
+{"fn":"rustEditionFromProbe","args":["rustc 99999999999999999999.1"]}
+{"fn":"rustEditionFromProbe","args":["rustc 1.99999999999999999999"]}
+{"fn":"rustEditionFromProbe","args":["prefix rustc 1.85.0-nightly"]}
+{"fn":"rustEditionFromProbe","args":["myrustc 1.85.0"]}
+{"fn":"rustEditionFromProbe","args":["rustc 1.85"]}
+{"fn":"rustEditionFromProbe","args":["rustc\t1.85"]}
+{"fn":"rustEditionFromProbe","args":["rustc\u00a01.85"]}

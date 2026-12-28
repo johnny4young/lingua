@@ -1,0 +1,56 @@
+{
+  "schema": "rust-anything/bridge@1",
+  "root": "../..",
+  "unit": "src/shared/windowsCmdShim.ts",
+  "language": "ts",
+  "kind": "napi",
+  "crate_name": "windowscmdshim-rs",
+  "exports": [
+    {
+      "name": "isCmdShimSafeArgument",
+      "file": "src/shared/windowsCmdShim.ts",
+      "line": 5,
+      "params": [
+        {
+          "name": "value",
+          "ts_type": "string",
+          "optional": false,
+          "rest": false
+        }
+      ],
+      "returns": "boolean",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false
+    },
+    {
+      "name": "cmdShimVerbatimArgs",
+      "file": "src/shared/windowsCmdShim.ts",
+      "line": 27,
+      "params": [
+        {
+          "name": "shimPath",
+          "ts_type": "string",
+          "optional": false,
+          "rest": false
+        },
+        {
+          "name": "args",
+          "ts_type": "readonly string[]",
+          "optional": false,
+          "rest": false
+        }
+      ],
+      "returns": "string[]",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false
+    }
+  ],
+  "classes": [],
+  "js_only": [],
+  "messages": true,
+  "end_state": "scaffold"
+}

@@ -1,0 +1,4 @@
+bin.name = "lingua"
+args = ["completion", "👍🏽 thumbs", "--dry-run", "--color=never"]
+status.code = 1
+fs.sandbox = true

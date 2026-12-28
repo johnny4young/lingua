@@ -1,0 +1,49 @@
+lang = "ts"
+entry = ["src/cli/lingua.ts"]
+include = ["src/cli/**"]
+exclude = [
+  "scripts/**",
+  "website/**",
+  "packaging/**",
+  "license-server/**",
+  "update-server/**",
+  "tests/**",
+  "docs/**",
+]
+
+commands = [
+  "utility",
+  "run",
+  "project",
+  "http",
+  "capsule",
+  "repro",
+  "list",
+  "completion",
+]
+
+flags = [
+  "--version",
+  "-v",
+  "--help",
+  "-h",
+  "--json",
+  "--quiet",
+  "--color",
+  "--input",
+  "--option",
+  "--stdin",
+  "--timeout",
+  "--env",
+  "--var-from-env",
+  "--max-body",
+  "--allow-private-hosts",
+  "--target",
+  "--root",
+  "--entry",
+  "--file",
+  "--node",
+  "--approve",
+  "--yes",
+  "--dry-run",
+]

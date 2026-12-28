@@ -1,0 +1,155 @@
+# lingua fish completion
+function __fish_lingua_needs_command
+    set -l command_index (__fish_lingua_command_index)
+    test -z "$command_index"
+end
+
+function __fish_lingua_command_index
+    set -l tokens (commandline -opc)
+    set -l skip_next 0
+    for index in (seq 2 (count $tokens))
+        set -l token $tokens[$index]
+        if test $skip_next -eq 1
+            set skip_next 0
+            continue
+        end
+        switch $token
+            case --color
+                set skip_next 1
+            case '--color=*' --json --quiet --help -h --version -v
+                continue
+            case utility run project http capsule repro list completion
+                echo $index
+                return 0
+        end
+    end
+    return 1
+end
+
+function __fish_lingua_using_command
+    set -l tokens (commandline -opc)
+    set -l command_index (__fish_lingua_command_index)
+    test -n "$command_index"; and test "$tokens[$command_index]" = "$argv[1]"
+end
+
+function __fish_lingua_using_capsule_action
+    set -l tokens (commandline -opc)
+    set -l command_index (__fish_lingua_command_index)
+    test -n "$command_index"; or return 1
+    set -l action_index (math $command_index + 1)
+    test "$tokens[$command_index]" = capsule; and test "$tokens[$action_index]" = "$argv[1]"
+end
+
+function __fish_lingua_using_repro_action
+    set -l tokens (commandline -opc)
+    set -l command_index (__fish_lingua_command_index)
+    test -n "$command_index"; or return 1
+    set -l action_index (math $command_index + 1)
+    test "$tokens[$command_index]" = repro; and test "$tokens[$action_index]" = "$argv[1]"
+end
+
+function __fish_lingua_using_http_action
+    set -l tokens (commandline -opc)
+    set -l command_index (__fish_lingua_command_index)
+    test -n "$command_index"; or return 1
+    set -l action_index (math $command_index + 1)
+    test "$tokens[$command_index]" = http; and test "$tokens[$action_index]" = "$argv[1]"
+end
+
+function __fish_lingua_needs_first_argument
+    set -l tokens (commandline -opc)
+    set -l command_index (__fish_lingua_command_index)
+    if test -z "$command_index"; or test "$tokens[$command_index]" != "$argv[1]"
+        return 1
+    end
+    set -l skip_next 0
+    for index in (seq (math $command_index + 1) (count $tokens))
+        set -l token $tokens[$index]
+        if test $skip_next -eq 1
+            set skip_next 0
+            continue
+        end
+        switch $token
+            case --color --input --option --stdin --timeout --env --var-from-env --max-body
+                set skip_next 1
+            case '--color=*' '--input=*' '--option=*' '--stdin=*' '--timeout=*' '--env=*' '--var-from-env=*' '--max-body=*' --json --quiet --help -h --allow-private-hosts
+                continue
+            case '*'
+                return 1
+        end
+    end
+    return 0
+end
+
+complete -c lingua -f -n __fish_lingua_needs_command -a 'utility' -d 'Run a shared utility adapter'
+complete -c lingua -f -n __fish_lingua_needs_command -a 'run' -d 'Execute a source file or project root'
+complete -c lingua -f -n __fish_lingua_needs_command -a 'project' -d 'Validate committed .lingua/ project artifacts'
+complete -c lingua -f -n __fish_lingua_needs_command -a 'http' -d 'Run committed .lingua/http/ contracts'
+complete -c lingua -f -n __fish_lingua_needs_command -a 'capsule' -d 'Validate or replay a Run Capsule'
+complete -c lingua -f -n __fish_lingua_needs_command -a 'repro' -d 'Pack, review or run a permissioned reproduction'
+complete -c lingua -f -n __fish_lingua_needs_command -a 'list' -d 'List available capabilities'
+complete -c lingua -f -n __fish_lingua_needs_command -a 'completion' -d 'Generate a shell completion script'
+
+complete -c lingua -l help -s h -d 'Show help'
+complete -c lingua -l version -s v -d 'Print the CLI version'
+complete -c lingua -l color -r -f -a 'auto always never' -d 'Control diagnostic color'
+complete -c lingua -l json -d 'Emit structured JSON'
+complete -c lingua -l quiet -d 'Suppress Lingua diagnostics'
+
+complete -c lingua -n '__fish_lingua_needs_first_argument utility' -a 'base64-decode'
+complete -c lingua -n '__fish_lingua_needs_first_argument utility' -a 'base64-encode'
+complete -c lingua -n '__fish_lingua_needs_first_argument utility' -a 'color-convert'
+complete -c lingua -n '__fish_lingua_needs_first_argument utility' -a 'cron-phrase'
+complete -c lingua -n '__fish_lingua_needs_first_argument utility' -a 'diff-text'
+complete -c lingua -n '__fish_lingua_needs_first_argument utility' -a 'hash'
+complete -c lingua -n '__fish_lingua_needs_first_argument utility' -a 'html-entity-decode'
+complete -c lingua -n '__fish_lingua_needs_first_argument utility' -a 'html-entity-encode'
+complete -c lingua -n '__fish_lingua_needs_first_argument utility' -a 'json-format'
+complete -c lingua -n '__fish_lingua_needs_first_argument utility' -a 'json-minify'
+complete -c lingua -n '__fish_lingua_needs_first_argument utility' -a 'jwt-decode'
+complete -c lingua -n '__fish_lingua_needs_first_argument utility' -a 'line-sort'
+complete -c lingua -n '__fish_lingua_needs_first_argument utility' -a 'lorem-ipsum'
+complete -c lingua -n '__fish_lingua_needs_first_argument utility' -a 'number-base'
+complete -c lingua -n '__fish_lingua_needs_first_argument utility' -a 'regex-replace'
+complete -c lingua -n '__fish_lingua_needs_first_argument utility' -a 'slugify'
+complete -c lingua -n '__fish_lingua_needs_first_argument utility' -a 'string-case'
+complete -c lingua -n '__fish_lingua_needs_first_argument utility' -a 'string-inspect'
+complete -c lingua -n '__fish_lingua_needs_first_argument utility' -a 'text-stats'
+complete -c lingua -n '__fish_lingua_needs_first_argument utility' -a 'timestamp'
+complete -c lingua -n '__fish_lingua_needs_first_argument utility' -a 'url-decode'
+complete -c lingua -n '__fish_lingua_needs_first_argument utility' -a 'url-encode'
+complete -c lingua -n '__fish_lingua_needs_first_argument utility' -a 'url-parse'
+complete -c lingua -n '__fish_lingua_needs_first_argument utility' -a 'uuid'
+complete -c lingua -n '__fish_lingua_using_command utility' -l input -r -F -d 'Read input from a file'
+complete -c lingua -n '__fish_lingua_using_command utility' -l option -r -d 'Pass an adapter key=value option'
+
+complete -c lingua -n '__fish_lingua_using_command run' -l stdin -r -F -d 'Forward a file as program stdin'
+complete -c lingua -n '__fish_lingua_using_command run' -l timeout -r -d 'Set wall-clock timeout in milliseconds'
+complete -c lingua -n '__fish_lingua_using_command run' -l env -r -d 'Add an explicit NAME=value environment entry'
+
+complete -c lingua -n '__fish_lingua_needs_first_argument project' -a 'check'
+
+complete -c lingua -n '__fish_lingua_needs_first_argument http' -a 'run'
+complete -c lingua -n '__fish_lingua_using_http_action run' -l env -r -F -d 'Exported environment JSON file'
+complete -c lingua -n '__fish_lingua_using_http_action run' -l var-from-env -r -d 'Bind secret variable from process.env'
+complete -c lingua -n '__fish_lingua_using_http_action run' -l timeout -r -d 'Set request timeout in milliseconds'
+complete -c lingua -n '__fish_lingua_using_http_action run' -l max-body -r -d 'Cap emitted response body bytes'
+complete -c lingua -n '__fish_lingua_using_http_action run' -l allow-private-hosts -d 'Allow non-loopback private or metadata hosts'
+
+complete -c lingua -n '__fish_lingua_needs_first_argument capsule' -a 'validate replay verify verify-suite'
+complete -c lingua -n '__fish_lingua_using_capsule_action verify' -l target -r -d 'Current relative source file'
+complete -c lingua -n '__fish_lingua_using_capsule_action verify-suite' -l root -r -d 'Suite target root'
+complete -c lingua -n '__fish_lingua_using_capsule_action replay; or __fish_lingua_using_capsule_action verify; or __fish_lingua_using_capsule_action verify-suite' -l timeout -r -d 'Set per-case execution timeout in milliseconds'
+complete -c lingua -n '__fish_lingua_using_capsule_action replay; or __fish_lingua_using_capsule_action verify; or __fish_lingua_using_capsule_action verify-suite' -l env -r -d 'Add an explicit NAME=value environment entry'
+
+complete -c lingua -n '__fish_lingua_needs_first_argument repro' -a 'pack review run'
+complete -c lingua -n '__fish_lingua_using_repro_action pack' -l entry -r -d 'Relative .mjs or .cjs entry path'
+complete -c lingua -n '__fish_lingua_using_repro_action pack' -l file -r -F -d 'Supplemental file relative to --root'
+complete -c lingua -n '__fish_lingua_using_repro_action pack' -l root -r -d 'Directory packed files are read from'
+complete -c lingua -n '__fish_lingua_using_repro_action pack' -l node -r -d 'Requested Node.js major'
+complete -c lingua -n '__fish_lingua_using_repro_action run' -l approve -r -d 'Approval token from lingua repro review'
+
+complete -c lingua -n '__fish_lingua_needs_first_argument list' -a 'utilities'
+complete -c lingua -n '__fish_lingua_needs_first_argument completion' -a 'bash zsh fish install'
+complete -c lingua -n '__fish_lingua_using_command completion' -l yes -d 'Install without interactive confirmation'
+complete -c lingua -n '__fish_lingua_using_command completion' -l dry-run -d 'Show the install plan without writing files'

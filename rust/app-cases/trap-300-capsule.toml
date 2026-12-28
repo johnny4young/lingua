@@ -1,0 +1,4 @@
+bin.name = "lingua"
+args = ["capsule", "👍🏽 thumbs", "./build-output/run.capsule.json", "--timeout", "60000"]
+status.code = 1
+fs.sandbox = true

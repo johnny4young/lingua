@@ -1,0 +1,4 @@
+bin.name = "lingua"
+args = ["completion", "日本語", "--yes"]
+status.code = 1
+fs.sandbox = true

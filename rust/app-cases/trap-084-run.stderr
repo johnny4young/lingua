@@ -1,0 +1,1 @@
+lingua: error[invalid-arguments]: Unknown flag "--nope" for "lingua run". Allowed: --stdin, --timeout, --env, --json, --quiet, --color, --help, --

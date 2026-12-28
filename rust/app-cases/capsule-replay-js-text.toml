@@ -1,0 +1,5 @@
+bin.name = "lingua"
+args = ["capsule", "replay", "valid.json", "--color=never"]
+status.code = 0
+fs.sandbox = true
+fs.base = "capsule-replay-js-text.in"

@@ -1,0 +1,1 @@
+lingua run: error[stdin-read-failed]: Could not read --stdin missing-input.txt: ENOENT: no such file or directory, open 'missing-input.txt'

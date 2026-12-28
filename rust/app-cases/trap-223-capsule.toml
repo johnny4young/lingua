@@ -1,0 +1,4 @@
+bin.name = "lingua"
+args = ["capsule", "replay", "./run.capsule.json", "--json", "--timeout", "-7"]
+status.code = 1
+fs.sandbox = true

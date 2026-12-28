@@ -1,0 +1,5 @@
+bin.name = "lingua"
+args = ["project", "check", ".", "--color=never"]
+status.code = 1
+fs.sandbox = true
+fs.base = "project-check-invalid-http-json.in"

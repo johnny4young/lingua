@@ -1,0 +1,231 @@
+{
+  "utilities": [
+    {
+      "id": "json-format",
+      "inputKind": "text",
+      "outputKind": "json",
+      "titleKey": "utilityPipeline.adapter.jsonFormat.title",
+      "descriptionKey": "utilityPipeline.adapter.jsonFormat.description",
+      "optionKeys": [
+        "indent"
+      ]
+    },
+    {
+      "id": "base64-encode",
+      "inputKind": "text",
+      "outputKind": "text",
+      "titleKey": "utilityPipeline.adapter.base64Encode.title",
+      "descriptionKey": "utilityPipeline.adapter.base64Encode.description",
+      "optionKeys": []
+    },
+    {
+      "id": "base64-decode",
+      "inputKind": "text",
+      "outputKind": "text",
+      "titleKey": "utilityPipeline.adapter.base64Decode.title",
+      "descriptionKey": "utilityPipeline.adapter.base64Decode.description",
+      "optionKeys": []
+    },
+    {
+      "id": "url-parse",
+      "inputKind": "text",
+      "outputKind": "json",
+      "titleKey": "utilityPipeline.adapter.urlParse.title",
+      "descriptionKey": "utilityPipeline.adapter.urlParse.description",
+      "optionKeys": []
+    },
+    {
+      "id": "regex-replace",
+      "inputKind": "text",
+      "outputKind": "text",
+      "titleKey": "utilityPipeline.adapter.regexReplace.title",
+      "descriptionKey": "utilityPipeline.adapter.regexReplace.description",
+      "optionKeys": [
+        "pattern",
+        "flags",
+        "replacement"
+      ]
+    },
+    {
+      "id": "diff-text",
+      "inputKind": "text",
+      "outputKind": "text",
+      "titleKey": "utilityPipeline.adapter.diffText.title",
+      "descriptionKey": "utilityPipeline.adapter.diffText.description",
+      "optionKeys": [
+        "baseline",
+        "mode"
+      ]
+    },
+    {
+      "id": "hash",
+      "inputKind": "text",
+      "outputKind": "text",
+      "titleKey": "utilityPipeline.adapter.hash.title",
+      "descriptionKey": "utilityPipeline.adapter.hash.description",
+      "optionKeys": [
+        "algorithm"
+      ]
+    },
+    {
+      "id": "jwt-decode",
+      "inputKind": "text",
+      "outputKind": "json",
+      "titleKey": "utilityPipeline.adapter.jwtDecode.title",
+      "descriptionKey": "utilityPipeline.adapter.jwtDecode.description",
+      "optionKeys": []
+    },
+    {
+      "id": "url-encode",
+      "inputKind": "text",
+      "outputKind": "text",
+      "titleKey": "utilityPipeline.adapter.urlEncode.title",
+      "descriptionKey": "utilityPipeline.adapter.urlEncode.description",
+      "optionKeys": []
+    },
+    {
+      "id": "url-decode",
+      "inputKind": "text",
+      "outputKind": "text",
+      "titleKey": "utilityPipeline.adapter.urlDecode.title",
+      "descriptionKey": "utilityPipeline.adapter.urlDecode.description",
+      "optionKeys": []
+    },
+    {
+      "id": "timestamp",
+      "inputKind": "text",
+      "outputKind": "text",
+      "titleKey": "utilityPipeline.adapter.timestamp.title",
+      "descriptionKey": "utilityPipeline.adapter.timestamp.description",
+      "optionKeys": []
+    },
+    {
+      "id": "color-convert",
+      "inputKind": "text",
+      "outputKind": "text",
+      "titleKey": "utilityPipeline.adapter.colorConvert.title",
+      "descriptionKey": "utilityPipeline.adapter.colorConvert.description",
+      "optionKeys": []
+    },
+    {
+      "id": "string-case",
+      "inputKind": "text",
+      "outputKind": "text",
+      "titleKey": "utilityPipeline.adapter.stringCase.title",
+      "descriptionKey": "utilityPipeline.adapter.stringCase.description",
+      "optionKeys": [
+        "target"
+      ]
+    },
+    {
+      "id": "html-entity-encode",
+      "inputKind": "text",
+      "outputKind": "text",
+      "titleKey": "utilityPipeline.adapter.htmlEntityEncode.title",
+      "descriptionKey": "utilityPipeline.adapter.htmlEntityEncode.description",
+      "optionKeys": []
+    },
+    {
+      "id": "html-entity-decode",
+      "inputKind": "text",
+      "outputKind": "text",
+      "titleKey": "utilityPipeline.adapter.htmlEntityDecode.title",
+      "descriptionKey": "utilityPipeline.adapter.htmlEntityDecode.description",
+      "optionKeys": []
+    },
+    {
+      "id": "number-base",
+      "inputKind": "text",
+      "outputKind": "text",
+      "titleKey": "utilityPipeline.adapter.numberBase.title",
+      "descriptionKey": "utilityPipeline.adapter.numberBase.description",
+      "optionKeys": [
+        "from",
+        "to",
+        "prefixOutput"
+      ]
+    },
+    {
+      "id": "line-sort",
+      "inputKind": "text",
+      "outputKind": "text",
+      "titleKey": "utilityPipeline.adapter.lineSort.title",
+      "descriptionKey": "utilityPipeline.adapter.lineSort.description",
+      "optionKeys": [
+        "direction",
+        "caseInsensitive",
+        "unique",
+        "numeric"
+      ]
+    },
+    {
+      "id": "slugify",
+      "inputKind": "text",
+      "outputKind": "text",
+      "titleKey": "utilityPipeline.adapter.slugify.title",
+      "descriptionKey": "utilityPipeline.adapter.slugify.description",
+      "optionKeys": [
+        "separator",
+        "lowercase"
+      ]
+    },
+    {
+      "id": "json-minify",
+      "inputKind": "text",
+      "outputKind": "json",
+      "titleKey": "utilityPipeline.adapter.jsonMinify.title",
+      "descriptionKey": "utilityPipeline.adapter.jsonMinify.description",
+      "optionKeys": []
+    },
+    {
+      "id": "text-stats",
+      "inputKind": "text",
+      "outputKind": "text",
+      "titleKey": "utilityPipeline.adapter.textStats.title",
+      "descriptionKey": "utilityPipeline.adapter.textStats.description",
+      "optionKeys": []
+    },
+    {
+      "id": "uuid",
+      "inputKind": "text",
+      "outputKind": "text",
+      "titleKey": "utilityPipeline.adapter.uuid.title",
+      "descriptionKey": "utilityPipeline.adapter.uuid.description",
+      "optionKeys": [
+        "format",
+        "count",
+        "hyphens"
+      ]
+    },
+    {
+      "id": "lorem-ipsum",
+      "inputKind": "text",
+      "outputKind": "text",
+      "titleKey": "utilityPipeline.adapter.loremIpsum.title",
+      "descriptionKey": "utilityPipeline.adapter.loremIpsum.description",
+      "optionKeys": [
+        "unit",
+        "count",
+        "startWithClassic"
+      ]
+    },
+    {
+      "id": "string-inspect",
+      "inputKind": "text",
+      "outputKind": "text",
+      "titleKey": "utilityPipeline.adapter.stringInspect.title",
+      "descriptionKey": "utilityPipeline.adapter.stringInspect.description",
+      "optionKeys": []
+    },
+    {
+      "id": "cron-phrase",
+      "inputKind": "text",
+      "outputKind": "text",
+      "titleKey": "utilityPipeline.adapter.cronPhrase.title",
+      "descriptionKey": "utilityPipeline.adapter.cronPhrase.description",
+      "optionKeys": [
+        "annotate"
+      ]
+    }
+  ]
+}

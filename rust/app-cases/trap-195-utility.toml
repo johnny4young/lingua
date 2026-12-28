@@ -1,0 +1,4 @@
+bin.name = "lingua"
+args = ["utility", "json-format", "--input", "data.json", "--option", "héllo wörld"]
+status.code = 1
+fs.sandbox = true

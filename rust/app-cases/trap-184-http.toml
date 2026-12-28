@@ -1,0 +1,4 @@
+bin.name = "lingua"
+args = ["http", "run", "héllo wörld", "--max-body", "99999999", "--color=never"]
+status.code = 1
+fs.sandbox = true

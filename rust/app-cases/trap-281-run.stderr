@@ -1,0 +1,1 @@
+lingua: error[invalid-arguments]: --timeout must be between 100 and 300000 milliseconds

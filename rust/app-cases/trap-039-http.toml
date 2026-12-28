@@ -1,0 +1,4 @@
+bin.name = "lingua"
+args = ["http", "héllo wörld", ".lingua/http/health.json", "--env", "./staging.env.json", "--var-from-env", "API_TOKEN", "--json"]
+status.code = 1
+fs.sandbox = true

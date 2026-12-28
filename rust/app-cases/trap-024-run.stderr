@@ -1,0 +1,1 @@
+lingua run: error[stdin-read-failed]: Could not read --stdin fixtures/input.txt: ENOENT: no such file or directory, open 'fixtures/input.txt'

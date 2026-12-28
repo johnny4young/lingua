@@ -1,0 +1,4 @@
+bin.name = "lingua"
+args = ["run", "./hello.rs", "--timeout", "-7", "--json"]
+status.code = 1
+fs.sandbox = true

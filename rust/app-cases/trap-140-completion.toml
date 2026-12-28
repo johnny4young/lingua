@@ -1,0 +1,4 @@
+bin.name = "lingua"
+args = ["completion", "İstanbul"]
+status.code = 1
+fs.sandbox = true

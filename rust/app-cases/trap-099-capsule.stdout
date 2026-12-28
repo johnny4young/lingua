@@ -1,0 +1,1 @@
+{"ok":false,"command":"capsule-verify-suite","verdict":"inconclusive","reason":"suite-read-failed","detail":"Invalid regression suite; no code executed."}

@@ -1,0 +1,1 @@
+{"ok":false,"reason":"invalid-arguments","detail":"Unknown capsule subcommand \"日本語\". Available: validate <file>, replay <file>, verify <file>, verify-suite <suite>"}

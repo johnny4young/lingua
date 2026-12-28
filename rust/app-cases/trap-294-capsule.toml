@@ -1,0 +1,5 @@
+bin.name = "lingua"
+args = ["capsule", "é", "docs/examples/deterministic-run.capsule.json", "--json"]
+status.code = 1
+fs.sandbox = true
+fs.base = "trap-294-capsule.in"

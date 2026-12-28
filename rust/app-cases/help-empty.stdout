@@ -1,0 +1,81 @@
+lingua — local code runner CLI
+
+Usage:
+  lingua utility <utility-id> [--input <file>] [--json] [--quiet] [--option key=value ...]
+  lingua project check [<dir>] [--json] [--quiet]
+  lingua http run <file.json> [<file.json> ...] [--env <file>] [--var-from-env NAME ...] [--timeout <ms>] [--max-body <bytes>] [--allow-private-hosts] [--json] [--quiet]
+  lingua capsule validate <file> [--json] [--quiet]
+  lingua capsule replay <file> [--timeout <ms>] [--env NAME=value ...] [--json] [--quiet]
+  lingua capsule verify <file> [--target <file>] [--timeout <ms>] [--env NAME=value ...] [--json] [--quiet]
+  lingua capsule verify-suite <suite> [--root <directory>] [--timeout <ms>] [--env NAME=value ...] [--json] [--quiet]
+  lingua repro pack <capsule> --entry <path> [--file <path> ...] [--root <directory>] [--node <major>]
+  lingua repro review <envelope> [--json] [--quiet]
+  lingua repro run <envelope> --approve <token> [--json] [--quiet]
+  lingua run <file-or-directory> [--stdin <file>] [--timeout <ms>] [--env NAME=value ...] [--json] [--quiet] [-- args...]
+  lingua list utilities [--json] [--quiet]
+  lingua completion [bash|zsh|fish|install] [--yes] [--dry-run]
+  lingua --version
+  lingua --help
+
+Commands:
+  utility            Run a focused developer utility from a pipe or file.
+  project check      Validate committed .lingua/http/*.json and .lingua/sql/*.sql files.
+  http run           Execute committed .lingua/http/*.json contracts and evaluate assertions.
+  capsule validate   Validate a RunCapsuleV1 file without executing it.
+  capsule replay     Verify and replay the single source stored in a Run Capsule.
+  capsule verify     Strictly verify captured source or an explicit current file against recorded streams.
+  capsule verify-suite Serially verify current files against independent Capsule baselines.
+  repro pack         Wrap a JavaScript Run Capsule and chosen files into a reproduction envelope.
+  repro review       Show what a reproduction asks for and the token that approves it.
+  repro run          Run an approved reproduction inside a containment backend, or refuse.
+  run                Run a source file or conventional project root.
+  list utilities     Discover utility ids, input kinds, output kinds, and options.
+  completion         Install completions interactively or print one shell script.
+
+Flags:
+  --target <file>                Execute an explicit current relative file instead of captured source.
+  --root <directory>             Resolve suite targets or packed files inside this directory; defaults to cwd.
+  --entry <path>                 Relative .mjs or .cjs path the capsule source is staged at.
+  --file <path>                  Repeat to add a supplemental file, relative to --root.
+  --node <major>                 Node.js major the reproduction requests; defaults to the current one.
+  --approve <token>              Approval token printed by lingua repro review.
+  --input <file>                 Read utility input from a file instead of stdin.
+  --stdin <file>                 Forward a file as program stdin.
+  --timeout <ms>                 Stop run, replay, or HTTP execution after 100–300000 ms.
+  --env <NAME=value|file>        Repeat NAME=value for child-process runs, or pass an exported environment JSON file to http run.
+  --var-from-env <NAME>          Repeat to bind a secret variable from process.env without placing values in argv.
+  --max-body <bytes>             Cap emitted HTTP response body bytes (0–4194304; default 65536).
+  --allow-private-hosts          Allow non-loopback private, link-local, or cloud metadata hosts in http run.
+  --option key=value             Repeat to pass an adapter option.
+  --json                         Emit a stable structured JSON body instead of plain text.
+  --quiet                        Suppress Lingua diagnostics while preserving command output.
+  --yes                          Approve detected shell-completion changes without prompting.
+  --dry-run                      Show detected shells and target files without writing.
+  --color <auto|always|never>    Control diagnostic color. The default is auto.
+  --                             Forward every remaining token to the executed program unchanged.
+  --help, -h                     Show help.
+  --version, -v                  Print the CLI version.
+
+Exit codes:
+  0  Command completed successfully.
+  1  Arguments, input, file, or shape are invalid.
+  2  Execution failed, timed out, stopped, or exited non-zero.
+  3  Runtime, mode, toolchain, output, or private-host target is unsupported or blocked.
+  4  An unexpected exception reached the CLI boundary.
+  5  Strict verification detected output drift or an HTTP assertion failed.
+  6  Strict verification could not establish complete evidence.
+
+Examples:
+  echo '{"a":1}' | lingua utility json-format
+  lingua project check . --json
+  lingua http run .lingua/http/health.json --json
+  lingua capsule validate ./run.capsule.json
+  lingua capsule replay ./run.capsule.json --json
+  lingua capsule verify ./run.capsule.json --json
+  lingua capsule verify-suite ./regression.lingua-suite.json --root . --json
+  lingua repro pack ./run.capsule.json --entry main.mjs --file lib/sum.mjs > repro.json
+  lingua repro review ./repro.json
+  lingua repro run ./repro.json --approve <token> --json
+  lingua run ./script.py --stdin input.txt -- --verbose
+  lingua list utilities --json
+  lingua completion
