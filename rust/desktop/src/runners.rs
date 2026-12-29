@@ -91,20 +91,20 @@ const BLOCKED_USER_ENV_KEYS: &[&str] = &[
     "IFS",
 ];
 
-struct ActiveRun {
-    cancelled: Arc<AtomicBool>,
-    child_pid: Arc<Mutex<Option<u32>>>,
+pub(crate) struct ActiveRun {
+    pub(crate) cancelled: Arc<AtomicBool>,
+    pub(crate) child_pid: Arc<Mutex<Option<u32>>>,
 }
 
 impl ActiveRun {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             cancelled: Arc::new(AtomicBool::new(false)),
             child_pid: Arc::new(Mutex::new(None)),
         }
     }
 
-    fn stop(&self) {
+    pub(crate) fn stop(&self) {
         self.cancelled.store(true, Ordering::SeqCst);
         if let Some(pid) = self.child_pid.lock().expect("child_pid mutex").take() {
             kill_process_tree(pid);
@@ -1493,13 +1493,13 @@ fn node_module_type(source: &str, file: Option<&Path>) -> Option<&'static str> {
     (manifest["type"] == "module" && !looks_common_js(source)).then_some("module")
 }
 
-struct BoundedOutput {
-    stdout: String,
-    stderr: String,
-    exit_code: i32,
-    timed_out: bool,
-    stopped: bool,
-    stdout_truncated: bool,
+pub(crate) struct BoundedOutput {
+    pub(crate) stdout: String,
+    pub(crate) stderr: String,
+    pub(crate) exit_code: i32,
+    pub(crate) timed_out: bool,
+    pub(crate) stopped: bool,
+    pub(crate) stdout_truncated: bool,
 }
 
 impl BoundedOutput {
@@ -1538,7 +1538,7 @@ fn run_command_bounded(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn run_command_bounded_limit(
+pub(crate) fn run_command_bounded_limit(
     bin: &Path,
     args: &[&str],
     cwd: Option<&Path>,
@@ -1729,7 +1729,7 @@ fn send_sigkill(target: i32) {
 
 /// Kill what is left of a finished child's group. Its own id is not signalled: once the
 /// child is reaped, that id can belong to another program.
-pub(crate) fn kill_process_group(pid: u32) {
+fn kill_process_group(pid: u32) {
     #[cfg(unix)]
     if let Ok(pgid) = i32::try_from(pid)
         && pgid > 0

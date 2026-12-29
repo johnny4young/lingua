@@ -167,7 +167,7 @@ impl UtilityPopoutService {
         }
     }
 
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub fn handle_invoke(&self, channel: &str, args: &[Value]) -> Option<Result<Value, String>> {
         self.handle_invoke_from(None, channel, args)
     }
@@ -190,22 +190,9 @@ impl UtilityPopoutService {
         }
     }
 
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn handle_send(&self, channel: &str, args: &[Value]) -> bool {
-        self.handle_send_from(None, channel, args)
-    }
-
-    pub fn handle_send_from(
-        &self,
-        sender_popout: Option<&str>,
-        channel: &str,
-        args: &[Value],
-    ) -> bool {
         if channel == "utility-popout:sync-theme" {
-            // Only the main window owns theme broadcasts; ignore pop-out echoes.
-            if sender_popout.is_none() {
-                self.sync_theme(args);
-            }
+            self.sync_theme(args);
             true
         } else {
             false
@@ -550,17 +537,5 @@ mod tests {
                 .unwrap(),
             Value::Null
         );
-
-        // Pop-out windows cannot broadcast theme changes.
-        svc.handle_send_from(
-            Some("base64"),
-            "utility-popout:sync-theme",
-            &[json!({ "theme": "light" })],
-        );
-        let after = svc
-            .handle_invoke_from(Some("base64"), "utility-popout:get-state", &[])
-            .unwrap()
-            .unwrap();
-        assert_eq!(after["theme"]["theme"], "dark");
     }
 }

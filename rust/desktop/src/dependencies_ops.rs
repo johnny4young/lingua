@@ -3,7 +3,6 @@ use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -15,14 +14,13 @@ use crate::fs_permissions::{
     FsSandbox, is_path_within_project, normalize_lexical_path, without_macos_temp_firmlink,
 };
 use crate::ipc::generate_uuid_v4;
-use crate::runners::{build_runner_env, find_executable, kill_process_group, kill_process_tree};
-use crate::utf8_stream::Utf8Stream;
+use crate::runners::{ActiveRun, ChildEnd, build_runner_env, find_executable, supervise_child};
+use crate::utf8_stream::{append_bounded, stream_text};
 
 const MAX_SPECIFIERS: usize = 64;
 const MAX_INSTALL_OUTPUT_BYTES: usize = 256 * 1024;
-const JS_INSTALL_TIMEOUT: Duration = Duration::from_secs(120);
-const NATIVE_INSTALL_TIMEOUT: Duration = Duration::from_secs(120);
-const KILL_DRAIN_GRACE: Duration = Duration::from_millis(200);
+const PROJECT_INSTALL_TIMEOUT: Duration = Duration::from_secs(300);
+const SCRATCHPAD_TIMEOUT: Duration = Duration::from_secs(120);
 const SCRATCHPAD_DIR_NAME: &str = "scratchpad-packages";
 
 const NPM_INSTALL_FILES: &[&str] = &[
@@ -56,33 +54,18 @@ impl InstallTool {
     }
 }
 
-struct ActiveInstall {
-    cancelled: Arc<AtomicBool>,
-    child_pid: Arc<Mutex<Option<u32>>>,
-}
-
-impl ActiveInstall {
-    fn new() -> Self {
-        Self {
-            cancelled: Arc::new(AtomicBool::new(false)),
-            child_pid: Arc::new(Mutex::new(None)),
-        }
-    }
-
-    fn stop(&self) {
-        self.cancelled.store(true, Ordering::SeqCst);
-        if let Some(pid) = self.child_pid.lock().expect("dep child_pid mutex").take() {
-            kill_process_tree(pid);
-        }
-    }
-}
-
 pub struct DependenciesService {
     user_data_dir: PathBuf,
     sandbox: Arc<FsSandbox>,
     push: PushSender,
-    active_installs: Mutex<HashMap<String, Arc<ActiveInstall>>>,
+    active_installs: Mutex<HashMap<String, Arc<ActiveRun>>>,
     scratchpad_lock: Mutex<()>,
+}
+
+struct InstallOutput {
+    stdout: String,
+    stderr: String,
+    end: ChildEnd,
 }
 
 impl DependenciesService {
@@ -124,7 +107,121 @@ impl DependenciesService {
         self.user_data_dir.join(SCRATCHPAD_DIR_NAME)
     }
 
-    fn register_install(&self, key: String, handle: Arc<ActiveInstall>) {
+    /// Run one tracked install. Only a run with a log id streams its output to the renderer.
+    fn run_install(
+        &self,
+        key: &str,
+        log_id: Option<&str>,
+        bin: &Path,
+        argv: &[String],
+        cwd: &Path,
+        timeout: Duration,
+    ) -> InstallOutput {
+        let handle = Arc::new(ActiveRun::new());
+        self.register_install(key.to_string(), Arc::clone(&handle));
+        let out = self.supervise_install(&handle, log_id, bin, argv, cwd, timeout);
+        self.unregister_install(key, &handle);
+        out
+    }
+
+    fn supervise_install(
+        &self,
+        handle: &ActiveRun,
+        log_id: Option<&str>,
+        bin: &Path,
+        argv: &[String],
+        cwd: &Path,
+        timeout: Duration,
+    ) -> InstallOutput {
+        let mut cmd = Command::new(bin);
+        cmd.env_clear()
+            .envs(build_runner_env(None, false))
+            .args(argv)
+            .current_dir(cwd)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        #[cfg(windows)]
+        cmd.env("NoDefaultCurrentDirectoryInExePath", "1");
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            cmd.process_group(0);
+        }
+        let mut child = match cmd.spawn() {
+            Ok(child) => child,
+            Err(err) => {
+                return InstallOutput {
+                    stdout: String::new(),
+                    stderr: err.to_string(),
+                    end: ChildEnd {
+                        exit_code: -1,
+                        timed_out: false,
+                        stopped: false,
+                    },
+                };
+            }
+        };
+        *handle.child_pid.lock().expect("dep child_pid mutex") = Some(child.id());
+
+        let stdout = Arc::new(Mutex::new(String::new()));
+        let stderr = Arc::new(Mutex::new(String::new()));
+        let out_thread = self.stream_install(child.stdout.take(), "stdout", log_id, &stdout);
+        let err_thread = self.stream_install(child.stderr.take(), "stderr", log_id, &stderr);
+        // Supervision also sees a stop that arrived before the child id was stored.
+        let end = supervise_child(
+            &mut child,
+            Some((&handle.cancelled, &handle.child_pid)),
+            Instant::now() + timeout,
+            &[&out_thread, &err_thread],
+        );
+        let stdout = stdout.lock().expect("dep stdout mutex").clone();
+        let stderr = stderr.lock().expect("dep stderr mutex").clone();
+        InstallOutput {
+            stdout,
+            stderr,
+            end,
+        }
+    }
+
+    fn stream_install<R: Read + Send + 'static>(
+        &self,
+        pipe: Option<R>,
+        stream: &'static str,
+        log_id: Option<&str>,
+        sink: &Arc<Mutex<String>>,
+    ) -> thread::JoinHandle<()> {
+        let push = Arc::clone(&self.push);
+        let log_id = log_id.map(str::to_string);
+        let sink = Arc::clone(sink);
+        thread::spawn(move || {
+            stream_text(pipe, |text| {
+                append_bounded(&sink, text, MAX_INSTALL_OUTPUT_BYTES);
+                if let Some(run_id) = &log_id {
+                    push(
+                        "dependencies:js:install:log",
+                        json!({ "runId": run_id, "stream": stream, "chunk": text }),
+                    );
+                }
+            });
+        })
+    }
+
+    /// The normalized path, or why nothing may be installed next to it.
+    fn approved_file(&self, raw: &str) -> Result<PathBuf, &'static str> {
+        let file = normalize_lexical_path(Path::new(raw));
+        if self.sandbox.is_blocked_lexical_or_real(&file) {
+            Err("outside-link")
+        } else if !self.sandbox.path_inside_approved_scope(&file) {
+            Err("unopened-folder")
+        } else if !self.sandbox.real_path_inside_approved_scope(&file) {
+            Err("outside-link")
+        } else {
+            Ok(file)
+        }
+    }
+
+    fn register_install(&self, key: String, handle: Arc<ActiveRun>) {
         let mut guard = self
             .active_installs
             .lock()
@@ -134,7 +231,7 @@ impl DependenciesService {
         }
     }
 
-    fn unregister_install(&self, key: &str, handle: &Arc<ActiveInstall>) {
+    fn unregister_install(&self, key: &str, handle: &Arc<ActiveRun>) {
         let mut guard = self
             .active_installs
             .lock()
@@ -173,16 +270,10 @@ impl DependenciesService {
             });
         };
 
-        let abs_file = normalize_lexical_path(Path::new(raw_file));
-        if self.sandbox.is_blocked_lexical_or_real(&abs_file) {
-            return blocked_resolve_result(&specifiers, "outside-link");
-        }
-        if !self.sandbox.path_inside_approved_scope(&abs_file) {
-            return blocked_resolve_result(&specifiers, "unopened-folder");
-        }
-        if !self.sandbox.real_path_inside_approved_scope(&abs_file) {
-            return blocked_resolve_result(&specifiers, "outside-link");
-        }
+        let abs_file = match self.approved_file(raw_file) {
+            Ok(file) => file,
+            Err(block) => return blocked_resolve_result(&specifiers, block),
+        };
 
         let start_dir = if abs_file.is_dir() {
             abs_file.clone()
@@ -411,21 +502,12 @@ impl DependenciesService {
             return failed_js_install(&specifiers, "no-package-json", None, None);
         }
 
-        let abs_file = normalize_lexical_path(Path::new(file_path));
-        if self.sandbox.is_blocked_lexical_or_real(&abs_file) {
-            return failed_js_install(&specifiers, "no-package-json", None, Some("outside-link"));
-        }
-        if !self.sandbox.path_inside_approved_scope(&abs_file) {
-            return failed_js_install(
-                &specifiers,
-                "no-package-json",
-                None,
-                Some("unopened-folder"),
-            );
-        }
-        if !self.sandbox.real_path_inside_approved_scope(&abs_file) {
-            return failed_js_install(&specifiers, "no-package-json", None, Some("outside-link"));
-        }
+        let abs_file = match self.approved_file(file_path) {
+            Ok(file) => file,
+            Err(block) => {
+                return failed_js_install(&specifiers, "no-package-json", None, Some(block));
+            }
+        };
 
         let start_dir = if abs_file.is_dir() {
             abs_file.clone()
@@ -467,9 +549,6 @@ impl DependenciesService {
             );
         };
 
-        let handle = Arc::new(ActiveInstall::new());
-        self.register_install(run_id.to_string(), Arc::clone(&handle));
-
         let mut argv = vec![
             "install".to_string(),
             "--no-audit".to_string(),
@@ -478,23 +557,20 @@ impl DependenciesService {
         ];
         argv.extend(valid_specs.iter().cloned());
 
-        let outcome = run_streaming_install(
+        let outcome = self.run_install(
+            run_id,
+            Some(run_id),
             &npm_bin,
             &argv,
             &project_dir,
-            run_id,
-            JS_INSTALL_TIMEOUT,
-            &handle,
-            Arc::clone(&self.push),
+            PROJECT_INSTALL_TIMEOUT,
         );
 
-        self.unregister_install(run_id, &handle);
-
-        let (result_outcome, failure_reason, entry_status) = if outcome.cancelled {
+        let (result_outcome, failure_reason, entry_status) = if outcome.end.stopped {
             ("cancelled", Some("cancelled"), "cancelled")
-        } else if outcome.timed_out {
+        } else if outcome.end.timed_out {
             ("timed-out", Some("timeout"), "failed")
-        } else if outcome.exit_code == 0 {
+        } else if outcome.end.exit_code == 0 {
             if valid_specs.len() == specifiers.len() {
                 ("success", None, "installed")
             } else {
@@ -513,7 +589,7 @@ impl DependenciesService {
             "outcome": result_outcome,
             "failureReason": failure_reason,
             "cwd": project_dir.to_string_lossy(),
-            "exitCode": outcome.exit_code,
+            "exitCode": outcome.end.exit_code,
         })
     }
 
@@ -554,34 +630,15 @@ impl DependenciesService {
             });
         }
 
-        let abs_file = normalize_lexical_path(Path::new(file_path));
-        if file_path.is_empty() || self.sandbox.is_blocked_lexical_or_real(&abs_file) {
-            return json!({
-                "status": "error",
-                "stdout": "",
-                "stderr": "",
-                "exitCode": -1,
-                "installBlockedBy": "outside-link",
-            });
-        }
-        if !self.sandbox.path_inside_approved_scope(&abs_file) {
-            return json!({
-                "status": "error",
-                "stdout": "",
-                "stderr": "",
-                "exitCode": -1,
-                "installBlockedBy": "unopened-folder",
-            });
-        }
-        if !self.sandbox.real_path_inside_approved_scope(&abs_file) {
-            return json!({
-                "status": "error",
-                "stdout": "",
-                "stderr": "",
-                "exitCode": -1,
-                "installBlockedBy": "outside-link",
-            });
-        }
+        let approved = if file_path.is_empty() {
+            Err("outside-link")
+        } else {
+            self.approved_file(file_path)
+        };
+        let abs_file = match approved {
+            Ok(file) => file,
+            Err(block) => return blocked_native_install(block),
+        };
 
         let start_dir = if abs_file.is_dir() {
             abs_file.clone()
@@ -599,13 +656,7 @@ impl DependenciesService {
         };
 
         if let Some(block) = self.find_install_block(tool, &project_dir) {
-            return json!({
-                "status": "error",
-                "stdout": "",
-                "stderr": "",
-                "exitCode": -1,
-                "installBlockedBy": block,
-            });
+            return blocked_native_install(block);
         }
 
         let Some(bin) = find_executable(binary_name) else {
@@ -621,24 +672,18 @@ impl DependenciesService {
         let mut argv: Vec<String> = sub_args.iter().map(|s| (*s).to_string()).collect();
         argv.extend(specifiers);
 
-        let handle = Arc::new(ActiveInstall::new());
-        let track_key = format!("native-{}", generate_uuid_v4());
-        self.register_install(track_key.clone(), Arc::clone(&handle));
-        let noop_push: PushSender = Arc::new(|_, _| {});
-        let out = run_streaming_install(
+        let out = self.run_install(
+            &format!("native-{}", generate_uuid_v4()),
+            None,
             &bin,
             &argv,
             &project_dir,
-            "",
-            NATIVE_INSTALL_TIMEOUT,
-            &handle,
-            noop_push,
+            PROJECT_INSTALL_TIMEOUT,
         );
-        self.unregister_install(&track_key, &handle);
 
-        let status = if out.timed_out {
+        let status = if out.end.timed_out {
             "timeout"
-        } else if out.exit_code == 0 {
+        } else if out.end.exit_code == 0 {
             "success"
         } else {
             "error"
@@ -647,7 +692,7 @@ impl DependenciesService {
             "status": status,
             "stdout": out.stdout,
             "stderr": out.stderr,
-            "exitCode": out.exit_code,
+            "exitCode": out.end.exit_code,
         })
     }
 
@@ -699,25 +744,19 @@ impl DependenciesService {
         ];
         argv.extend(specs.iter().cloned());
 
-        let handle = Arc::new(ActiveInstall::new());
-        let track_key = format!("scratchpad-install-{}", generate_uuid_v4());
-        self.register_install(track_key.clone(), Arc::clone(&handle));
-        let noop_push: PushSender = Arc::new(|_, _| {});
-        let out = run_streaming_install(
+        let out = self.run_install(
+            &format!("scratchpad-install-{}", generate_uuid_v4()),
+            None,
             &npm_bin,
             &argv,
             &dir,
-            "",
-            JS_INSTALL_TIMEOUT,
-            &handle,
-            noop_push,
+            SCRATCHPAD_TIMEOUT,
         );
-        self.unregister_install(&track_key, &handle);
         let packages = read_scratchpad_packages(&dir);
-        if out.timed_out {
+        if out.end.timed_out {
             return json!({ "ok": false, "packages": packages, "reason": "timeout" });
         }
-        if out.exit_code != 0 {
+        if out.end.exit_code != 0 {
             return json!({
                 "ok": false,
                 "packages": packages,
@@ -771,25 +810,19 @@ impl DependenciesService {
             "--".to_string(),
             name.to_string(),
         ];
-        let handle = Arc::new(ActiveInstall::new());
-        let track_key = format!("scratchpad-remove-{}", generate_uuid_v4());
-        self.register_install(track_key.clone(), Arc::clone(&handle));
-        let noop_push: PushSender = Arc::new(|_, _| {});
-        let out = run_streaming_install(
+        let out = self.run_install(
+            &format!("scratchpad-remove-{}", generate_uuid_v4()),
+            None,
             &npm_bin,
             &argv,
             &dir,
-            "",
-            JS_INSTALL_TIMEOUT,
-            &handle,
-            noop_push,
+            SCRATCHPAD_TIMEOUT,
         );
-        self.unregister_install(&track_key, &handle);
         let packages = read_scratchpad_packages(&dir);
-        if out.timed_out {
+        if out.end.timed_out {
             return json!({ "ok": false, "packages": packages, "reason": "timeout" });
         }
-        if out.exit_code != 0 {
+        if out.end.exit_code != 0 {
             return json!({
                 "ok": false,
                 "packages": packages,
@@ -910,6 +943,16 @@ fn list_npm_workspace_folders(root: &Path) -> Vec<PathBuf> {
         }
     }
     folders
+}
+
+fn blocked_native_install(block: &str) -> Value {
+    json!({
+        "status": "error",
+        "stdout": "",
+        "stderr": "",
+        "exitCode": -1,
+        "installBlockedBy": block,
+    })
 }
 
 fn blocked_resolve_result(specifiers: &[String], block: &str) -> Value {
@@ -1123,205 +1166,6 @@ fn is_valid_native_specifier(language: &str, raw: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'@' | b'.')),
         _ => false,
     }
-}
-
-struct InstallOutput {
-    stdout: String,
-    stderr: String,
-    exit_code: i32,
-    timed_out: bool,
-    cancelled: bool,
-}
-
-fn run_streaming_install(
-    bin: &Path,
-    argv: &[String],
-    cwd: &Path,
-    run_id: &str,
-    timeout: Duration,
-    handle: &Arc<ActiveInstall>,
-    push: PushSender,
-) -> InstallOutput {
-    let mut cmd = Command::new(bin);
-    cmd.env_clear()
-        .envs(build_runner_env(None, false))
-        .args(argv)
-        .current_dir(cwd)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    #[cfg(windows)]
-    cmd.env("NoDefaultCurrentDirectoryInExePath", "1");
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt;
-        cmd.process_group(0);
-    }
-
-    let mut child = match cmd.spawn() {
-        Ok(c) => c,
-        Err(err) => {
-            return InstallOutput {
-                stdout: String::new(),
-                stderr: err.to_string(),
-                exit_code: -1,
-                timed_out: false,
-                cancelled: false,
-            };
-        }
-    };
-    let pid = child.id();
-    {
-        let mut pid_guard = handle.child_pid.lock().expect("dep child_pid mutex");
-        *pid_guard = Some(pid);
-        if handle.cancelled.load(Ordering::SeqCst) {
-            pid_guard.take();
-            kill_process_tree(pid);
-        }
-    }
-
-    let stdout_pipe = child.stdout.take();
-    let stderr_pipe = child.stderr.take();
-    let stdout_buf = Arc::new(Mutex::new(String::new()));
-    let stderr_buf = Arc::new(Mutex::new(String::new()));
-    let stdout_done = Arc::new(AtomicBool::new(false));
-    let stderr_done = Arc::new(AtomicBool::new(false));
-
-    let out_push = Arc::clone(&push);
-    let out_id = run_id.to_string();
-    let out_sink = Arc::clone(&stdout_buf);
-    let out_flag = Arc::clone(&stdout_done);
-    thread::spawn(move || {
-        let text = read_and_stream(stdout_pipe, "stdout", &out_id, out_push);
-        *out_sink.lock().expect("dep stdout sink") = text;
-        out_flag.store(true, Ordering::SeqCst);
-    });
-
-    let err_push = push;
-    let err_id = run_id.to_string();
-    let err_sink = Arc::clone(&stderr_buf);
-    let err_flag = Arc::clone(&stderr_done);
-    thread::spawn(move || {
-        let text = read_and_stream(stderr_pipe, "stderr", &err_id, err_push);
-        *err_sink.lock().expect("dep stderr sink") = text;
-        err_flag.store(true, Ordering::SeqCst);
-    });
-
-    let drained = || stdout_done.load(Ordering::SeqCst) && stderr_done.load(Ordering::SeqCst);
-    let forget_pid = || {
-        let _ = handle.child_pid.lock().expect("dep child_pid mutex").take();
-    };
-
-    let deadline = Instant::now() + timeout;
-    let mut exit_code: Option<i32> = None;
-    let mut timed_out = false;
-    let cancelled;
-
-    loop {
-        if exit_code.is_none() {
-            match child.try_wait() {
-                Ok(Some(status)) => {
-                    forget_pid();
-                    exit_code = Some(status.code().unwrap_or(-1));
-                }
-                Ok(None) => {}
-                Err(_) => {
-                    forget_pid();
-                    kill_process_tree(pid);
-                    exit_code = Some(-1);
-                }
-            }
-        }
-        let is_cancelled = handle.cancelled.load(Ordering::SeqCst);
-        if let Some(code) = exit_code
-            && drained()
-        {
-            cancelled = is_cancelled;
-            exit_code = Some(if is_cancelled { -1 } else { code });
-            break;
-        }
-        if is_cancelled || Instant::now() >= deadline {
-            cancelled = is_cancelled;
-            timed_out = !is_cancelled;
-            forget_pid();
-            if exit_code.is_none() {
-                kill_process_tree(pid);
-                let _ = child.kill();
-                let _ = child.wait();
-            } else {
-                kill_process_group(pid);
-            }
-            let grace = Instant::now() + KILL_DRAIN_GRACE;
-            while !drained() && Instant::now() < grace {
-                thread::sleep(Duration::from_millis(5));
-            }
-            exit_code = Some(-1);
-            break;
-        }
-        thread::sleep(Duration::from_millis(15));
-    }
-
-    let stdout = stdout_buf.lock().expect("dep stdout sink").clone();
-    let stderr = stderr_buf.lock().expect("dep stderr sink").clone();
-    InstallOutput {
-        stdout,
-        stderr,
-        exit_code: exit_code.unwrap_or(-1),
-        timed_out,
-        cancelled,
-    }
-}
-
-fn read_and_stream<R: Read>(
-    pipe: Option<R>,
-    stream: &'static str,
-    run_id: &str,
-    push: PushSender,
-) -> String {
-    let Some(mut reader) = pipe else {
-        return String::new();
-    };
-    let mut decoder = Utf8Stream::default();
-    let mut collected = String::new();
-    let mut buf = [0u8; 4096];
-    loop {
-        match reader.read(&mut buf) {
-            Ok(0) => break,
-            Ok(n) => {
-                let text = decoder.push(&buf[..n]);
-                if !text.is_empty() {
-                    if !run_id.is_empty() {
-                        push(
-                            "dependencies:js:install:log",
-                            json!({ "runId": run_id, "stream": stream, "chunk": text }),
-                        );
-                    }
-                    if collected.len() < MAX_INSTALL_OUTPUT_BYTES {
-                        let take = text.len().min(MAX_INSTALL_OUTPUT_BYTES - collected.len());
-                        let mut end = take;
-                        while end > 0 && !text.is_char_boundary(end) {
-                            end -= 1;
-                        }
-                        collected.push_str(&text[..end]);
-                    }
-                }
-            }
-            Err(_) => break,
-        }
-    }
-    let tail = decoder.finish();
-    if !tail.is_empty() {
-        if !run_id.is_empty() {
-            push(
-                "dependencies:js:install:log",
-                json!({ "runId": run_id, "stream": stream, "chunk": tail }),
-            );
-        }
-        if collected.len() < MAX_INSTALL_OUTPUT_BYTES {
-            collected.push_str(&tail);
-        }
-    }
-    collected
 }
 
 #[cfg(test)]
@@ -1547,5 +1391,58 @@ mod tests {
 
         let _ = fs::remove_dir_all(&user_data);
         let _ = fs::remove_dir_all(&mono);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn installs_stream_logs_only_for_a_log_id_and_stop_on_cancel() {
+        let user_data = env::temp_dir().join(format!("lingua-dep-run-{}", generate_uuid_v4()));
+        let logs = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&logs);
+        let push: PushSender = Arc::new(move |channel, payload| {
+            sink.lock().unwrap().push((channel.to_string(), payload));
+        });
+        let sandbox = Arc::new(FsSandbox::new(&user_data));
+        let svc = DependenciesService::new(user_data.clone(), sandbox, push);
+        let run = |key: &str, log_id: Option<&str>, script: &str| {
+            let argv = ["-c".to_string(), script.to_string()];
+            let limit = Duration::from_secs(20);
+            svc.run_install(
+                key,
+                log_id,
+                Path::new("/bin/sh"),
+                &argv,
+                Path::new("/"),
+                limit,
+            )
+        };
+
+        let quiet = run("native-1", None, "echo hidden; exit 3");
+        assert_eq!(
+            (quiet.stdout.as_str(), quiet.end.exit_code),
+            ("hidden\n", 3)
+        );
+        assert!(logs.lock().unwrap().is_empty());
+
+        thread::scope(|scope| {
+            let install = scope.spawn(|| run("run-1", Some("run-1"), "echo started; sleep 20"));
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while logs.lock().unwrap().is_empty() && Instant::now() < deadline {
+                thread::sleep(Duration::from_millis(10));
+            }
+            let cancelled = svc.cancel_install_js(&[json!("run-1")]);
+            assert_eq!(cancelled, json!({ "cancelled": true }));
+            let out = install.join().unwrap();
+            assert!(out.end.stopped && !out.end.timed_out);
+            assert_eq!(out.stdout, "started\n");
+        });
+        assert_eq!(
+            *logs.lock().unwrap(),
+            [(
+                "dependencies:js:install:log".to_string(),
+                json!({ "runId": "run-1", "stream": "stdout", "chunk": "started\n" })
+            )]
+        );
+        let _ = fs::remove_dir_all(&user_data);
     }
 }

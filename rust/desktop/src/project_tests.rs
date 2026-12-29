@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 use crate::fs_ops::PushSender;
 use crate::fs_permissions::{FsSandbox, normalize_lexical_path};
 use crate::runners::{build_runner_env, find_executable, kill_process_tree, supervise_child};
-use crate::utf8_stream::Utf8Stream;
+use crate::utf8_stream::{append_bounded, stream_text};
 
 const DEFAULT_TEST_TIMEOUT_MS: u64 = 5 * 60 * 1000;
 const CONFIG_READ_LIMIT_BYTES: u64 = 512 * 1024;
@@ -390,43 +390,18 @@ fn stream_pipe<R: Read>(
     ordered: Arc<Mutex<String>>,
     collected: &Mutex<String>,
 ) {
-    let Some(mut reader) = pipe else {
-        return;
-    };
-    let mut decoder = Utf8Stream::default();
-    let mut chunk = [0u8; 4096];
-    loop {
-        let read = reader.read(&mut chunk).unwrap_or(0);
-        let text = if read == 0 {
-            decoder.finish()
-        } else {
-            decoder.push(&chunk[..read])
-        };
-        if !text.is_empty() {
-            append_bounded(&ordered, &text);
-            append_bounded(collected, &text);
-            push(
-                "project-tests:output",
-                json!({
-                    "runId": run_id,
-                    "stream": stream_name,
-                    "chunk": text,
-                }),
-            );
-        }
-        if read == 0 {
-            break;
-        }
-    }
-}
-
-fn append_bounded(sink: &Mutex<String>, text: &str) {
-    let mut sink = sink.lock().expect("output mutex");
-    let mut end = text.len().min(MAX_OUTPUT_BYTES.saturating_sub(sink.len()));
-    while !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    sink.push_str(&text[..end]);
+    stream_text(pipe, |text| {
+        append_bounded(&ordered, text, MAX_OUTPUT_BYTES);
+        append_bounded(collected, text, MAX_OUTPUT_BYTES);
+        push(
+            "project-tests:output",
+            json!({
+                "runId": run_id,
+                "stream": stream_name,
+                "chunk": text,
+            }),
+        );
+    });
 }
 
 fn detect_candidates(root: &Path) -> Vec<DetectedCandidate> {

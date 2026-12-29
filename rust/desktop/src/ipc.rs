@@ -396,7 +396,7 @@ const POPOUT_ALLOWED_INVOKE_CHANNELS: &[&str] = &[
 
 /// Handle a raw JSON message posted from `window.ipc.postMessage(...)`.
 /// Returns `(optional_response_json_for_renderer, host_action)`.
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg(test)]
 pub fn handle_wire_message(state: &DesktopState, raw: &str) -> (Option<Value>, IpcAction) {
     handle_wire_message_from(state, raw, None)
 }
@@ -445,7 +445,7 @@ pub fn handle_wire_message_from(
             if sender_popout.is_some() {
                 return (None, IpcAction::None);
             }
-            let action = dispatch_send(state, sender_popout, channel, &args);
+            let action = dispatch_send(state, channel, &args);
             (None, action)
         }
         "smoke-probe-report" => {
@@ -507,12 +507,7 @@ fn handle_smoke_probe_report(state: &DesktopState, obj: &Map<String, Value>) -> 
     IpcAction::Quit(if ok { 0 } else { 1 })
 }
 
-fn dispatch_send(
-    state: &DesktopState,
-    sender_popout: Option<&str>,
-    channel: &str,
-    args: &[Value],
-) -> IpcAction {
+fn dispatch_send(state: &DesktopState, channel: &str, args: &[Value]) -> IpcAction {
     match channel {
         "app:force-close" => IpcAction::Quit(0),
         // The window stays open unless the renderer forces it, so cancelling needs no action.
@@ -526,9 +521,7 @@ fn dispatch_send(
         }
         _ => {
             if !state.lsp.handle_send(channel, args) && !state.terminal.handle_send(channel, args) {
-                let _ = state
-                    .utility_popout
-                    .handle_send_from(sender_popout, channel, args);
+                let _ = state.utility_popout.handle_send(channel, args);
             }
             IpcAction::None
         }

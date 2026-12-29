@@ -682,34 +682,29 @@ impl DebuggerService {
             "watches": watches,
             "programArgs": program_args,
         });
-        let first_reply = match session.send_and_read(&init_msg, DEBUG_COMMAND_TIMEOUT) {
-            Ok(v) => v,
-            Err(err) => {
-                let was_stopped = session.stopped.load(Ordering::SeqCst);
-                self.remove_session_if_same(&session_id, &session);
-                session.terminate();
-                return if was_stopped {
-                    json!({ "kind": "stopped", "sessionId": session_id })
-                } else {
-                    debug_error(
-                        if err == "process-exited" {
-                            "process-exited"
-                        } else {
-                            "command-failed"
-                        },
-                        &err,
-                    )
-                };
-            }
-        };
+        let reply = session.send_and_read(&init_msg, DEBUG_COMMAND_TIMEOUT);
+        self.settle(&session_id, &session, reply)
+    }
 
-        let is_paused = first_reply.get("kind").and_then(Value::as_str) == Some("paused");
-        let response = attach_session_id(first_reply, &session_id);
-        if !is_paused {
-            self.remove_session_if_same(&session_id, &session);
-            session.terminate();
+    /// Close the session unless its program is paused, and report why it ended.
+    fn settle(
+        &self,
+        sid: &str,
+        session: &Arc<ActivePythonSession>,
+        reply: Result<Value, String>,
+    ) -> Value {
+        if reply.as_ref().is_ok_and(|v| v["kind"] == "paused") {
+            return attach_session_id(reply.unwrap_or_default(), sid);
         }
-        response
+        let was_stopped = session.stopped.load(Ordering::SeqCst);
+        self.remove_session_if_same(sid, session);
+        session.terminate();
+        match reply {
+            Ok(v) => attach_session_id(v, sid),
+            Err(_) if was_stopped => json!({ "kind": "stopped", "sessionId": sid }),
+            Err(err) if err == "process-exited" => debug_error("process-exited", &err),
+            Err(err) => debug_error("command-failed", &err),
+        }
     }
 
     fn python_command(&self, args: &[Value]) -> Value {
@@ -732,34 +727,8 @@ impl DebuggerService {
             }
         };
 
-        let reply = match session.send_and_read(&json!({ "cmd": cmd_str }), DEBUG_COMMAND_TIMEOUT) {
-            Ok(v) => v,
-            Err(reason) => {
-                let was_stopped = session.stopped.load(Ordering::SeqCst);
-                self.remove_session_if_same(sid, &session);
-                session.terminate();
-                return if was_stopped {
-                    json!({ "kind": "stopped", "sessionId": sid })
-                } else {
-                    debug_error(
-                        if reason == "process-exited" {
-                            "process-exited"
-                        } else {
-                            "command-failed"
-                        },
-                        &reason,
-                    )
-                };
-            }
-        };
-
-        let is_paused = reply.get("kind").and_then(Value::as_str) == Some("paused");
-        let response = attach_session_id(reply, sid);
-        if !is_paused {
-            self.remove_session_if_same(sid, &session);
-            session.terminate();
-        }
-        response
+        let reply = session.send_and_read(&json!({ "cmd": cmd_str }), DEBUG_COMMAND_TIMEOUT);
+        self.settle(sid, &session, reply)
     }
 
     fn python_sync_breakpoints(&self, args: &[Value]) -> Value {

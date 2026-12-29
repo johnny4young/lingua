@@ -1,11 +1,8 @@
 use std::collections::HashMap;
 use std::env;
 use std::fs;
-use std::io::Read;
 use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
@@ -19,7 +16,7 @@ use crate::fs_permissions::{
 };
 use crate::http_ops::{is_blocked_hostname, is_private_ip};
 use crate::ipc::{generate_uuid_v4, write_private_file_atomic};
-use crate::runners::{build_runner_env, find_executable, kill_process_group, kill_process_tree};
+use crate::runners::{ActiveRun, build_runner_env, find_executable, run_command_bounded_limit};
 
 const CONNECTIONS_FILE: &str = "sql-connections.json";
 const MAX_SAVED_CONNECTIONS: usize = 64;
@@ -29,11 +26,9 @@ const MAX_TRUSTED_HOST_KEYS: usize = 256;
 const MAX_QUERY_BYTES: usize = 256 * 1024;
 const MAX_ENV_FILE_BYTES: u64 = 1024 * 1024;
 const MAX_SQLITE_STDOUT_BYTES: usize = 4 * 1024 * 1024;
-const MAX_SQLITE_STDERR_BYTES: usize = 256 * 1024;
 const DEFAULT_SQL_TIMEOUT_MS: u64 = 30_000;
 const MAX_SQL_TIMEOUT_MS: u64 = 300_000;
 const DNS_LOOKUP_TIMEOUT: Duration = Duration::from_secs(5);
-const KILL_DRAIN_GRACE: Duration = Duration::from_millis(200);
 
 const SQL_REMOTE_ENGINES: &[&str] = &[
     "postgres",
@@ -61,27 +56,6 @@ struct StoredSecrets {
     ssh: Option<String>,
 }
 
-struct ActiveSqlRun {
-    cancelled: AtomicBool,
-    child_pid: Mutex<Option<u32>>,
-}
-
-impl ActiveSqlRun {
-    fn new() -> Self {
-        Self {
-            cancelled: AtomicBool::new(false),
-            child_pid: Mutex::new(None),
-        }
-    }
-
-    fn stop(&self) {
-        self.cancelled.store(true, Ordering::SeqCst);
-        if let Some(pid) = self.child_pid.lock().expect("sql child_pid mutex").take() {
-            kill_process_tree(pid);
-        }
-    }
-}
-
 pub struct SqlService {
     user_data_dir: PathBuf,
     sandbox: Arc<FsSandbox>,
@@ -91,7 +65,7 @@ pub struct SqlService {
     adhoc_connections: Mutex<Vec<Value>>,
     session_secrets: Mutex<HashMap<String, StoredSecrets>>,
     trusted_host_keys: Mutex<HashMap<String, String>>,
-    active_runs: Mutex<HashMap<String, Arc<ActiveSqlRun>>>,
+    active_runs: Mutex<HashMap<String, Arc<ActiveRun>>>,
 }
 
 impl SqlService {
@@ -836,7 +810,7 @@ impl SqlService {
                 );
             };
 
-            let handle = Arc::new(ActiveSqlRun::new());
+            let handle = Arc::new(ActiveRun::new());
             let track_key = if run_id.is_empty() {
                 generate_uuid_v4()
             } else {
@@ -849,12 +823,16 @@ impl SqlService {
                 }
             }
 
-            let exec = run_sqlite_safe_readonly(
+            let real_path = real_p.to_string_lossy();
+            let exec = run_command_bounded_limit(
                 &sqlite_bin,
-                &real_p,
-                sql,
+                &["-safe", "-readonly", "-json", "--", real_path.as_ref(), sql],
+                None,
+                &build_runner_env(None, false),
+                None,
                 Duration::from_millis(timeout_ms),
-                &handle,
+                Some(&handle),
+                MAX_SQLITE_STDOUT_BYTES,
             );
 
             {
@@ -867,14 +845,15 @@ impl SqlService {
             }
 
             let elapsed = started.elapsed().as_millis() as u64;
-            if exec.cancelled {
+            let exec = match exec {
+                Ok(out) => out,
+                Err(err) => return failed_sql_run("sqlite", elapsed, "engine-load-failed", &err),
+            };
+            if exec.stopped {
                 return failed_sql_run("sqlite", elapsed, "cancelled", "Query cancelled.");
             }
             if exec.timed_out {
                 return failed_sql_run("sqlite", elapsed, "timeout", "SQLite query timed out.");
-            }
-            if let Some(spawn_err) = exec.spawn_error {
-                return failed_sql_run("sqlite", elapsed, "engine-load-failed", &spawn_err);
             }
             if exec.stdout_truncated {
                 return failed_sql_run(
@@ -885,7 +864,21 @@ impl SqlService {
                 );
             }
             if exec.exit_code == 0 {
-                let rows: Vec<Value> = serde_json::from_str(exec.stdout.trim()).unwrap_or_default();
+                let output = exec.stdout.trim();
+                // A statement without rows prints nothing at all.
+                let parsed = if output.is_empty() {
+                    Ok(Vec::new())
+                } else {
+                    serde_json::from_str::<Vec<Value>>(output)
+                };
+                let Ok(rows) = parsed else {
+                    return failed_sql_run(
+                        "sqlite",
+                        elapsed,
+                        "sql-error",
+                        "SQLite returned output that is not a single result. Run one statement at a time.",
+                    );
+                };
                 let columns: Vec<Value> = rows
                     .first()
                     .and_then(Value::as_object)
@@ -1030,175 +1023,6 @@ impl SqlService {
             "ok": ok,
             "count": if ok { count } else { 0 },
         })
-    }
-}
-
-struct SqliteExecOutput {
-    stdout: String,
-    stderr: String,
-    stdout_truncated: bool,
-    exit_code: i32,
-    timed_out: bool,
-    cancelled: bool,
-    spawn_error: Option<String>,
-}
-
-fn run_sqlite_safe_readonly(
-    sqlite_bin: &Path,
-    real_db_path: &Path,
-    sql: &str,
-    timeout: Duration,
-    handle: &Arc<ActiveSqlRun>,
-) -> SqliteExecOutput {
-    let mut cmd = Command::new(sqlite_bin);
-    cmd.env_clear()
-        .envs(build_runner_env(None, false))
-        .args(["-safe", "-readonly", "-json", "--"])
-        .arg(real_db_path)
-        .arg(sql)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt;
-        cmd.process_group(0);
-    }
-
-    let mut child = match cmd.spawn() {
-        Ok(c) => c,
-        Err(err) => {
-            return SqliteExecOutput {
-                stdout: String::new(),
-                stderr: String::new(),
-                stdout_truncated: false,
-                exit_code: -1,
-                timed_out: false,
-                cancelled: false,
-                spawn_error: Some(err.to_string()),
-            };
-        }
-    };
-
-    let pid = child.id();
-    {
-        let mut pid_guard = handle.child_pid.lock().expect("sql child_pid mutex");
-        *pid_guard = Some(pid);
-        if handle.cancelled.load(Ordering::SeqCst) {
-            pid_guard.take();
-            kill_process_tree(pid);
-        }
-    }
-
-    let stdout_buf = Arc::new(Mutex::new((Vec::<u8>::new(), false)));
-    let stderr_buf = Arc::new(Mutex::new((Vec::<u8>::new(), false)));
-    let stdout_done = Arc::new(AtomicBool::new(false));
-    let stderr_done = Arc::new(AtomicBool::new(false));
-
-    let out_pipe = child.stdout.take();
-    let out_sink = Arc::clone(&stdout_buf);
-    let out_flag = Arc::clone(&stdout_done);
-    thread::spawn(move || {
-        read_pipe_bounded(out_pipe, MAX_SQLITE_STDOUT_BYTES, &out_sink);
-        out_flag.store(true, Ordering::SeqCst);
-    });
-
-    let err_pipe = child.stderr.take();
-    let err_sink = Arc::clone(&stderr_buf);
-    let err_flag = Arc::clone(&stderr_done);
-    thread::spawn(move || {
-        read_pipe_bounded(err_pipe, MAX_SQLITE_STDERR_BYTES, &err_sink);
-        err_flag.store(true, Ordering::SeqCst);
-    });
-
-    let drained = || stdout_done.load(Ordering::SeqCst) && stderr_done.load(Ordering::SeqCst);
-    let forget_pid = || {
-        let _ = handle.child_pid.lock().expect("sql child_pid mutex").take();
-    };
-
-    let deadline = Instant::now() + timeout;
-    let mut exit_code: Option<i32> = None;
-    let mut timed_out = false;
-    let cancelled;
-
-    loop {
-        if exit_code.is_none() {
-            match child.try_wait() {
-                Ok(Some(status)) => {
-                    forget_pid();
-                    exit_code = Some(status.code().unwrap_or(-1));
-                }
-                Ok(None) => {}
-                Err(_) => {
-                    forget_pid();
-                    kill_process_tree(pid);
-                    exit_code = Some(-1);
-                }
-            }
-        }
-        let is_cancelled = handle.cancelled.load(Ordering::SeqCst);
-        if let Some(code) = exit_code
-            && drained()
-        {
-            cancelled = is_cancelled;
-            exit_code = Some(if is_cancelled { -1 } else { code });
-            break;
-        }
-        if is_cancelled || Instant::now() >= deadline {
-            cancelled = is_cancelled;
-            timed_out = !is_cancelled;
-            forget_pid();
-            if exit_code.is_none() {
-                kill_process_tree(pid);
-                let _ = child.kill();
-                let _ = child.wait();
-            } else {
-                kill_process_group(pid);
-            }
-            let grace = Instant::now() + KILL_DRAIN_GRACE;
-            while !drained() && Instant::now() < grace {
-                thread::sleep(Duration::from_millis(5));
-            }
-            exit_code = Some(-1);
-            break;
-        }
-        thread::sleep(Duration::from_millis(15));
-    }
-
-    let (out_bytes, out_trunc) = {
-        let g = stdout_buf.lock().expect("stdout_buf");
-        (g.0.clone(), g.1)
-    };
-    let (err_bytes, _) = {
-        let g = stderr_buf.lock().expect("stderr_buf");
-        (g.0.clone(), g.1)
-    };
-    SqliteExecOutput {
-        stdout: String::from_utf8_lossy(&out_bytes).into_owned(),
-        stderr: String::from_utf8_lossy(&err_bytes).into_owned(),
-        stdout_truncated: out_trunc,
-        exit_code: exit_code.unwrap_or(-1),
-        timed_out,
-        cancelled,
-        spawn_error: None,
-    }
-}
-
-fn read_pipe_bounded<R: Read>(pipe: Option<R>, max_bytes: usize, sink: &Mutex<(Vec<u8>, bool)>) {
-    let Some(mut reader) = pipe else {
-        return;
-    };
-    let mut chunk = [0u8; 8192];
-    while let Ok(n) = reader.read(&mut chunk) {
-        if n == 0 {
-            break;
-        }
-        let mut guard = sink.lock().expect("sql pipe sink mutex");
-        let remaining = max_bytes.saturating_sub(guard.0.len());
-        guard.0.extend_from_slice(&chunk[..n.min(remaining)]);
-        if n > remaining {
-            guard.1 = true;
-        }
     }
 }
 
@@ -1611,6 +1435,7 @@ fn read_ssh_alias_from_str(alias: &str, raw: &str) -> Option<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::process::Command;
     use std::time::UNIX_EPOCH;
 
     use crate::fs_ops::NativeDialogBackend;
@@ -1938,6 +1763,16 @@ Match host other
                 assert_eq!(ok_res["status"], "success");
                 assert_eq!(ok_res["rowCount"], 1);
                 assert_eq!(ok_res["rows"][0]["label"], "ok");
+
+                // Several results are not one JSON document, so they must not look empty.
+                let multi_res = svc
+                    .handle_invoke(
+                        "sql-db:execute",
+                        &[json!("r-multi"), json!(cid), json!("SELECT 1; SELECT 2;")],
+                    )
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(multi_res["status"], "sql-error");
 
                 // Dot-command rejected.
                 let dot_res = svc

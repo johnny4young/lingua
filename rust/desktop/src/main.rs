@@ -728,6 +728,15 @@ impl WorkerSemaphore {
     }
 }
 
+/// Pop-outs only hear about pop-outs. Terminal, project and install output stays in the main window.
+fn push_event(channel: &str, script: String) -> UserEvent {
+    if channel.starts_with("utility-popout:") {
+        UserEvent::BroadcastPushJs(script)
+    } else {
+        UserEvent::DeliverJs(script)
+    }
+}
+
 fn send_deliver_js(
     proxy: &tao::event_loop::EventLoopProxy<UserEvent>,
     sender_popout: Option<&str>,
@@ -806,7 +815,7 @@ fn main() {
             "payload": payload,
         });
         if let Some(js) = build_deliver_js(&msg) {
-            let _ = push_proxy.send_event(UserEvent::BroadcastPushJs(js));
+            let _ = push_proxy.send_event(push_event(channel, js));
         }
     });
 
@@ -1311,5 +1320,19 @@ mod tests {
             .collect();
         assert_eq!(seen, [0, 1, 2]);
         release.send(()).unwrap();
+    }
+
+    #[test]
+    fn popouts_only_receive_popout_pushes() {
+        for channel in [
+            "project-terminal:data",
+            "project-tests:output",
+            "dependencies:js:install:log",
+        ] {
+            let event = push_event(channel, String::new());
+            assert!(matches!(event, UserEvent::DeliverJs(_)), "{channel}");
+        }
+        let event = push_event("utility-popout:theme-changed", String::new());
+        assert!(matches!(event, UserEvent::BroadcastPushJs(_)));
     }
 }
