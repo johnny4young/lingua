@@ -129,8 +129,12 @@ fn chose_to_close(result: &rfd::MessageDialogResult, copy: &SilentPageCopy) -> b
 }
 
 /// Ask whether to close a window whose page does not answer. The first button, which is
-/// the default, keeps it open.
-pub fn confirm_close_silent_page(language: &str) -> bool {
+/// the default, keeps it open. `None` means that no dialog can be shown: rfd reports a
+/// missing `zenity` as a dismissed dialog.
+pub fn confirm_close_silent_page(language: &str) -> Option<bool> {
+    if cfg!(target_os = "linux") && !is_on_path("zenity") {
+        return None;
+    }
     let copy = silent_page_copy(language);
     let result = rfd::MessageDialog::new()
         .set_level(rfd::MessageLevel::Warning)
@@ -142,7 +146,12 @@ pub fn confirm_close_silent_page(language: &str) -> bool {
             copy.cancel.to_string(),
         ))
         .show();
-    chose_to_close(&result, copy)
+    Some(chose_to_close(&result, copy))
+}
+
+fn is_on_path(program: &str) -> bool {
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    std::env::split_paths(&path).any(|dir| dir.join(program).is_file())
 }
 
 impl DialogBackend for NativeDialogBackend {
@@ -2936,5 +2945,12 @@ mod tests {
                 assert!(!chose_to_close(&keeps, copy), "{keeps:?}");
             }
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_missing_dialog_program_is_noticed() {
+        assert!(is_on_path("sh"));
+        assert!(!is_on_path("lingua-no-such-program"));
     }
 }

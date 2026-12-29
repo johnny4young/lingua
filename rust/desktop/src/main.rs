@@ -468,6 +468,7 @@ struct PageLiveness {
     is_loaded: bool,
     unanswered_since: Option<Instant>,
     is_user_asked: bool,
+    is_dialog_missing: bool,
     language: Option<String>,
 }
 
@@ -475,11 +476,13 @@ impl PageLiveness {
     fn heard(&mut self) {
         self.is_loaded = true;
         self.unanswered_since = None;
+        self.is_dialog_missing = false;
     }
 
     /// A page that never loaded or crashed has nothing to ask about. wry reports a crash
     /// only on macOS. Elsewhere silence can be a crash or an open prompt of the page, so
-    /// a repeated request asks the user instead of closing.
+    /// a repeated request asks the user instead of closing. Without a dialog to ask in,
+    /// one more request closes, or a dead page could never be closed.
     fn on_close_request(&mut self, now: Instant, are_crashes_reported: bool) -> CloseStep {
         let since = *self.unanswered_since.get_or_insert(now);
         if !self.is_loaded {
@@ -488,6 +491,9 @@ impl PageLiveness {
             && !self.is_user_asked
             && now.duration_since(since) >= PAGE_ANSWER_LIMIT
         {
+            if self.is_dialog_missing {
+                return CloseStep::Close;
+            }
             self.is_user_asked = true;
             CloseStep::AskUser
         } else {
@@ -515,10 +521,13 @@ fn ask_to_close_silent_page(
     thread::spawn(move || {
         let language = page.lock().expect("page mutex").language.clone();
         let language = language.or_else(|| detect_system_languages().into_iter().next());
-        if confirm_close_silent_page(language.as_deref().unwrap_or("en")) {
+        let answer = confirm_close_silent_page(language.as_deref().unwrap_or("en"));
+        if answer == Some(true) {
             let _ = proxy.send_event(UserEvent::Exit(0));
         }
-        page.lock().expect("page mutex").is_user_asked = false;
+        let mut page = page.lock().expect("page mutex");
+        page.is_user_asked = false;
+        page.is_dialog_missing = answer.is_none();
     });
 }
 
@@ -974,6 +983,15 @@ mod tests {
         assert_eq!(page.on_close_request(at(106), false), CloseStep::AskPage);
         page.is_user_asked = false;
         assert_eq!(page.on_close_request(at(107), false), CloseStep::AskUser);
+
+        // No dialog could be shown: one more request closes, unless the page answers first.
+        page.is_user_asked = false;
+        page.is_dialog_missing = true;
+        assert_eq!(page.on_close_request(at(108), false), CloseStep::Close);
+        page.heard();
+        assert_eq!(page.on_close_request(at(120), false), CloseStep::AskPage);
+        assert_eq!(page.on_close_request(at(130), false), CloseStep::AskUser);
+        page.is_user_asked = false;
 
         // macOS reports crashes, so silence alone means nothing there.
         assert_eq!(page.on_close_request(at(200), true), CloseStep::AskPage);
