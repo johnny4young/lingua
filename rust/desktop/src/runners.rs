@@ -18,6 +18,10 @@ use crate::ipc::generate_uuid_v4;
 const DEFAULT_RUN_TIMEOUT_MS: u64 = 15_000;
 const MAX_RUN_TIMEOUT_MS: u64 = 120_000;
 const FORMAT_TIMEOUT_MS: u64 = 10_000;
+const NODE_INLINE_CODE_MAX_BYTES: usize = 4 * 1024;
+const MAX_PROJECT_LOOKUP_DEPTH: usize = 8;
+/// How long a killed run may keep its output pipes before the result is returned without them.
+const KILL_DRAIN_GRACE: Duration = Duration::from_millis(200);
 const MAX_STREAM_BYTES: usize = 512 * 1024;
 const MAX_FORMAT_SOURCE_BYTES: usize = 2 * 1024 * 1024;
 const TOOLCHAIN_PREFS_FILE: &str = "toolchain-binaries.json";
@@ -728,13 +732,28 @@ impl RunnerService {
         let Some(bin) = find_executable_in_env("node", &env_map) else {
             return missing_binary_run("Node.js binary not found on PATH.", timeout_ms);
         };
-        let ext = opts
-            .and_then(|o| o.get("filePath"))
-            .and_then(Value::as_str)
-            .and_then(|p| Path::new(p).extension().and_then(|e| e.to_str()))
-            .filter(|e| matches!(*e, "js" | "mjs" | "cjs" | "ts" | "mts" | "cts"))
-            .unwrap_or("mjs");
-        self.run_script("node", &bin, &[], source, ext, opts, timeout_ms)
+        let file = saved_file_path(opts);
+        let module_type = node_module_type(source, file.as_deref());
+        // `--eval` resolves packages from the working folder; a staged file cannot.
+        let inline_args = (source.len() <= NODE_INLINE_CODE_MAX_BYTES).then(|| {
+            let mut args: Vec<String> = module_type
+                .map(|kind| format!("--input-type={kind}"))
+                .into_iter()
+                .collect();
+            args.push(format!("--eval={source}"));
+            args
+        });
+        let script = Script {
+            prefix_args: &[],
+            extension: match module_type {
+                Some("module") => "mjs",
+                Some(_) => "cjs",
+                None => "js",
+            },
+            cwd: file.as_deref().map(node_project_dir),
+            inline_args,
+        };
+        self.run_script("node", &bin, script, source, opts, timeout_ms)
     }
 
     // ---------------------------------------------------------- Deno / Bun
@@ -787,7 +806,13 @@ impl RunnerService {
         } else {
             &["run"]
         };
-        self.run_script(name, &bin, prefix_args, source, ext, opts, timeout_ms)
+        let script = Script {
+            prefix_args,
+            extension: ext,
+            cwd: None,
+            inline_args: None,
+        };
+        self.run_script(name, &bin, script, source, opts, timeout_ms)
     }
 
     // ---------------------------------------------------------------- Ruby
@@ -839,17 +864,21 @@ impl RunnerService {
         let Some(bin) = find_executable_in_env("ruby", &env_map) else {
             return missing_binary_run("Ruby binary not found on PATH.", timeout_ms);
         };
-        self.run_script("ruby", &bin, &[], source, "rb", opts, timeout_ms)
+        let script = Script {
+            prefix_args: &[],
+            extension: "rb",
+            cwd: saved_file_path(opts).and_then(|file| file.parent().map(Path::to_path_buf)),
+            inline_args: None,
+        };
+        self.run_script("ruby", &bin, script, source, opts, timeout_ms)
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn run_script(
         &self,
         runner_name: &str,
         bin: &Path,
-        prefix_args: &[&str],
+        script: Script<'_>,
         source: &str,
-        extension: &str,
         opts: Option<&Map<String, Value>>,
         timeout_ms: u64,
     ) -> Value {
@@ -872,8 +901,10 @@ impl RunnerService {
             });
         }
         let _cleanup = TempDirGuard(temp_dir.clone());
-        let script_path = temp_dir.join(format!("main.{extension}"));
-        if let Err(err) = fs::write(&script_path, source) {
+        let script_path = temp_dir.join(format!("main.{}", script.extension));
+        if script.inline_args.is_none()
+            && let Err(err) = fs::write(&script_path, source)
+        {
             return json!({
                 "kind": "error",
                 "stdout": "",
@@ -886,8 +917,15 @@ impl RunnerService {
         }
 
         let env_map = build_runner_env(user_env.as_ref(), false);
-        let mut cmd_args: Vec<String> = prefix_args.iter().map(|s| (*s).to_string()).collect();
-        cmd_args.push(script_path.to_string_lossy().into_owned());
+        let mut cmd_args: Vec<String> = script
+            .prefix_args
+            .iter()
+            .map(|s| (*s).to_string())
+            .collect();
+        match script.inline_args {
+            Some(args) => cmd_args.extend(args),
+            None => cmd_args.push(script_path.to_string_lossy().into_owned()),
+        }
         let arg_refs: Vec<&str> = cmd_args.iter().map(String::as_str).collect();
 
         let (key, handle) = self.register_run(runner_name, run_id);
@@ -895,7 +933,7 @@ impl RunnerService {
         let res = run_command_bounded(
             bin,
             &arg_refs,
-            Some(&temp_dir),
+            Some(script.cwd.as_deref().unwrap_or(&temp_dir)),
             &env_map,
             stdin_data,
             Duration::from_millis(timeout_ms),
@@ -1251,6 +1289,82 @@ fn is_safe_executable_file(path: &Path) -> bool {
     }
 }
 
+/// How to hand a source to its interpreter.
+struct Script<'a> {
+    prefix_args: &'a [&'a str],
+    extension: &'a str,
+    /// The run's own temporary folder when absent.
+    cwd: Option<PathBuf>,
+    /// Replaces the staged file when the interpreter takes the source as an argument.
+    inline_args: Option<Vec<String>>,
+}
+
+fn saved_file_path(opts: Option<&Map<String, Value>>) -> Option<PathBuf> {
+    let file = PathBuf::from(opts?.get("filePath")?.as_str()?);
+    (file.is_absolute() && file.parent()?.is_dir()).then_some(file)
+}
+
+fn read_manifest(dir: &Path) -> Option<Value> {
+    let text = fs::read_to_string(dir.join("package.json")).ok()?;
+    serde_json::from_str(&text).ok()
+}
+
+/// The nearest `node_modules` folder, unless a closer manifest owns the file. A manifest
+/// that only sets `type` marks a dialect, not a project.
+fn node_project_dir(file: &Path) -> PathBuf {
+    let start = file.parent().unwrap_or(file);
+    let boundaries = [
+        env::var_os("HOME").map(PathBuf::from),
+        Some(env::temp_dir()),
+    ];
+    let mut manifest_dir = None;
+    let mut dialect_dir = None;
+    for dir in start.ancestors().take(MAX_PROJECT_LOOKUP_DEPTH) {
+        if dir != start && boundaries.iter().flatten().any(|b| b.as_path() == dir) {
+            break;
+        }
+        let has_manifest = dir.join("package.json").is_file();
+        let only_type = read_manifest(dir)
+            .and_then(|m| {
+                m.as_object()
+                    .map(|o| o.len() == 1 && o.contains_key("type"))
+            })
+            .unwrap_or(false);
+        let is_project = has_manifest && !only_type;
+        if dir.join("node_modules").is_dir() && (manifest_dir.is_none() || is_project) {
+            return dir.to_path_buf();
+        }
+        if is_project {
+            manifest_dir.get_or_insert(dir);
+        } else if has_manifest {
+            dialect_dir.get_or_insert(dir);
+        }
+    }
+    manifest_dir.or(dialect_dir).unwrap_or(start).to_path_buf()
+}
+
+/// `None` lets Node detect module syntax itself, so no JavaScript parser is needed here.
+fn node_module_type(source: &str, file: Option<&Path>) -> Option<&'static str> {
+    let extension = file
+        .and_then(Path::extension)
+        .map(|e| e.to_string_lossy().to_lowercase());
+    match extension.as_deref() {
+        Some("mjs" | "mts") => return Some("module"),
+        Some("cjs" | "cts") => return Some("commonjs"),
+        _ => {}
+    }
+    let looks_common_js = ["require(", "exports.", "__dirname", "__filename"]
+        .iter()
+        .any(|token| source.contains(token));
+    let manifest = file?
+        .ancestors()
+        .skip(1)
+        .take(MAX_PROJECT_LOOKUP_DEPTH)
+        .find(|dir| dir.join("package.json").exists())
+        .and_then(read_manifest)?;
+    (manifest["type"] == "module" && !looks_common_js).then_some("module")
+}
+
 struct BoundedOutput {
     stdout: String,
     stderr: String,
@@ -1333,107 +1447,165 @@ fn run_command_bounded_limit(
 
     let stdout_pipe = child.stdout.take();
     let stderr_pipe = child.stderr.take();
-    let out_thread = thread::spawn(move || read_bounded(stdout_pipe, max_stdout_bytes));
-    let err_thread = thread::spawn(move || read_bounded(stderr_pipe, MAX_STREAM_BYTES));
+    let stdout = Arc::new(Mutex::new(Captured::default()));
+    let stderr = Arc::new(Mutex::new(Captured::default()));
+    let (out_sink, err_sink) = (Arc::clone(&stdout), Arc::clone(&stderr));
+    let out_thread = thread::spawn(move || read_bounded(stdout_pipe, max_stdout_bytes, &out_sink));
+    let err_thread = thread::spawn(move || read_bounded(stderr_pipe, MAX_STREAM_BYTES, &err_sink));
 
-    let deadline = Instant::now() + timeout;
-    let mut timed_out = false;
-    let mut stopped = false;
-    let exit_code = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => {
-                if let Some(handle) = active {
-                    *handle.child_pid.lock().expect("child_pid mutex") = None;
-                }
-                break status.code().unwrap_or(-1);
-            }
-            Ok(None) => {
-                if active.is_some_and(|h| h.cancelled.load(Ordering::SeqCst)) {
-                    stopped = true;
-                    if let Some(handle) = active {
-                        *handle.child_pid.lock().expect("child_pid mutex") = None;
-                    }
-                    kill_process_tree(pid);
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    break -1;
-                }
-                if Instant::now() >= deadline {
-                    timed_out = true;
-                    if let Some(handle) = active {
-                        *handle.child_pid.lock().expect("child_pid mutex") = None;
-                    }
-                    kill_process_tree(pid);
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    break -1;
-                }
-                thread::sleep(Duration::from_millis(15));
-            }
-            Err(_) => {
-                if let Some(handle) = active {
-                    *handle.child_pid.lock().expect("child_pid mutex") = None;
-                }
-                kill_process_tree(pid);
-                let _ = child.kill();
-                let _ = child.wait();
-                break -1;
-            }
-        }
-    };
+    let end = supervise_child(
+        &mut child,
+        active.map(|handle| (&*handle.cancelled, &*handle.child_pid)),
+        Instant::now() + timeout,
+        &[&out_thread, &err_thread],
+    );
 
-    let (stdout, stdout_truncated) = out_thread.join().unwrap_or_default();
-    let (stderr, _) = err_thread.join().unwrap_or_default();
+    let (stdout, stdout_truncated) = stdout.lock().expect("stdout mutex").text();
+    let (stderr, _) = stderr.lock().expect("stderr mutex").text();
     Ok(BoundedOutput {
         stdout,
         stderr,
-        exit_code,
-        timed_out,
-        stopped,
+        exit_code: end.exit_code,
+        timed_out: end.timed_out,
+        stopped: end.stopped,
         stdout_truncated,
     })
 }
 
-fn read_bounded<R: Read>(pipe: Option<R>, max_bytes: usize) -> (String, bool) {
-    let Some(mut reader) = pipe else {
-        return (String::new(), false);
+pub struct ChildEnd {
+    pub exit_code: i32,
+    pub timed_out: bool,
+    pub stopped: bool,
+}
+
+/// Wait until the child exits and its pipes close, a stop is requested or the deadline
+/// passes. A background process can hold the pipes long after the child itself is gone.
+pub fn supervise_child(
+    child: &mut Child,
+    active: Option<(&AtomicBool, &Mutex<Option<u32>>)>,
+    deadline: Instant,
+    readers: &[&thread::JoinHandle<()>],
+) -> ChildEnd {
+    let pid = child.id();
+    let drained = || readers.iter().all(|reader| reader.is_finished());
+    let is_stopped = || active.is_some_and(|(cancelled, _)| cancelled.load(Ordering::SeqCst));
+    // The process id may be reused once the child is reaped, so a later stop must not see it.
+    let forget_pid = || {
+        if let Some((_, child_pid)) = active {
+            *child_pid.lock().expect("child_pid mutex") = None;
+        }
     };
-    let mut buf = Vec::new();
-    let mut truncated = false;
-    let mut chunk = [0u8; 8192];
+    let mut exit_code = None;
     loop {
-        match reader.read(&mut chunk) {
-            Ok(0) => break,
-            Ok(n) => {
-                let remaining = max_bytes.saturating_sub(buf.len());
-                if remaining > 0 {
-                    buf.extend_from_slice(&chunk[..n.min(remaining)]);
+        if exit_code.is_none() {
+            match child.try_wait() {
+                Ok(Some(status)) => {
+                    forget_pid();
+                    exit_code = Some(status.code().unwrap_or(-1));
                 }
-                if n > remaining {
-                    truncated = true;
+                Ok(None) => {}
+                Err(_) => {
+                    forget_pid();
+                    kill_process_tree(pid);
+                    exit_code = Some(-1);
                 }
             }
-            Err(_) => break,
         }
+        let stopped = is_stopped();
+        if let Some(code) = exit_code
+            && drained()
+        {
+            return ChildEnd {
+                exit_code: if stopped { -1 } else { code },
+                timed_out: false,
+                stopped,
+            };
+        }
+        if stopped || Instant::now() >= deadline {
+            forget_pid();
+            if exit_code.is_none() {
+                kill_process_tree(pid);
+                let _ = child.kill();
+                let _ = child.wait();
+            } else {
+                kill_process_group(pid);
+            }
+            let grace = Instant::now() + KILL_DRAIN_GRACE;
+            while !drained() && Instant::now() < grace {
+                thread::sleep(Duration::from_millis(5));
+            }
+            return ChildEnd {
+                exit_code: -1,
+                timed_out: !stopped,
+                stopped,
+            };
+        }
+        thread::sleep(Duration::from_millis(15));
     }
-    (String::from_utf8_lossy(&buf).into_owned(), truncated)
+}
+
+#[derive(Default)]
+struct Captured {
+    bytes: Vec<u8>,
+    truncated: bool,
+}
+
+impl Captured {
+    fn text(&self) -> (String, bool) {
+        (
+            String::from_utf8_lossy(&self.bytes).into_owned(),
+            self.truncated,
+        )
+    }
+}
+
+fn read_bounded<R: Read>(pipe: Option<R>, max_bytes: usize, sink: &Mutex<Captured>) {
+    let Some(mut reader) = pipe else {
+        return;
+    };
+    let mut chunk = [0u8; 8192];
+    while let Ok(n) = reader.read(&mut chunk) {
+        if n == 0 {
+            break;
+        }
+        let mut captured = sink.lock().expect("capture mutex");
+        let remaining = max_bytes.saturating_sub(captured.bytes.len());
+        captured.bytes.extend_from_slice(&chunk[..n.min(remaining)]);
+        captured.truncated |= n > remaining;
+    }
+}
+
+#[cfg(unix)]
+fn send_sigkill(target: i32) {
+    unsafe extern "C" {
+        fn kill(pid: i32, sig: i32) -> i32;
+    }
+    unsafe {
+        let _ = kill(target, 9);
+    }
+}
+
+/// Kill what is left of a finished child's group. Its own id is not signalled: once the
+/// child is reaped, that id can belong to another program.
+fn kill_process_group(pid: u32) {
+    #[cfg(unix)]
+    if let Ok(pgid) = i32::try_from(pid)
+        && pgid > 0
+    {
+        send_sigkill(-pgid);
+    }
+    #[cfg(not(unix))]
+    let _ = pid;
 }
 
 pub fn kill_process_tree(pid: u32) {
     #[cfg(unix)]
     {
-        unsafe extern "C" {
-            fn kill(pid: i32, sig: i32) -> i32;
-        }
-        if let Ok(pgid) = i32::try_from(pid)
-            && pgid > 0
+        kill_process_group(pid);
+        if let Ok(pid) = i32::try_from(pid)
+            && pid > 0
         {
-            const SIGKILL: i32 = 9;
-            // Signal the entire process group (-pgid), then fallback to direct pid.
-            unsafe {
-                let _ = kill(-pgid, SIGKILL);
-                let _ = kill(pgid, SIGKILL);
-            }
+            send_sigkill(pid);
         }
     }
     #[cfg(windows)]
@@ -1637,6 +1809,138 @@ mod tests {
             );
         }
 
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_background_child_cannot_outlive_the_deadline_or_a_stop() {
+        let shell = |timeout_ms: u64, active: Option<&Arc<ActiveRun>>| {
+            let began = Instant::now();
+            let out = run_command_bounded(
+                Path::new("/bin/sh"),
+                &["-c", "echo started; sleep 4 & exit 0"],
+                None,
+                &HashMap::new(),
+                None,
+                Duration::from_millis(timeout_ms),
+                active,
+            )
+            .unwrap();
+            assert!(
+                began.elapsed() < Duration::from_secs(2),
+                "{:?}",
+                began.elapsed()
+            );
+            assert_eq!(out.stdout, "started\n");
+            out
+        };
+        let out = shell(400, None);
+        assert!(out.timed_out && !out.stopped);
+
+        let handle = Arc::new(ActiveRun::new());
+        let stopper = Arc::clone(&handle);
+        let stop = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(300));
+            stopper.stop();
+        });
+        let out = shell(10_000, Some(&handle));
+        assert!(out.stopped && !out.timed_out);
+        stop.join().unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_stopped_run_is_reported_as_stopped() {
+        for _ in 0..5 {
+            let handle = Arc::new(ActiveRun::new());
+            let stopper = Arc::clone(&handle);
+            let stop = thread::spawn(move || {
+                thread::sleep(Duration::from_millis(60));
+                stopper.stop();
+            });
+            let out = run_command_bounded(
+                Path::new("/bin/sleep"),
+                &["5"],
+                None,
+                &HashMap::new(),
+                None,
+                Duration::from_secs(10),
+                Some(&handle),
+            )
+            .unwrap();
+            assert!(out.stopped);
+            stop.join().unwrap();
+        }
+    }
+
+    #[test]
+    fn a_saved_file_runs_from_its_project() {
+        let (svc, dir) = make_service();
+        let project = dir.join("project");
+        let nested = project.join("src/deep");
+        fs::create_dir_all(&nested).unwrap();
+        fs::create_dir_all(project.join("node_modules/dep")).unwrap();
+        fs::write(project.join("package.json"), r#"{"name":"p"}"#).unwrap();
+        fs::write(
+            project.join("node_modules/dep/index.js"),
+            "module.exports = 'dep-loaded';",
+        )
+        .unwrap();
+        let run = |channel: &str, source: &str, file: PathBuf| {
+            svc.handle_invoke(
+                channel,
+                &[json!(source), json!({ "filePath": file.to_string_lossy() })],
+            )
+            .unwrap()
+            .unwrap()
+        };
+        let root = fs::canonicalize(&project).unwrap();
+        if find_executable("node").is_some() {
+            let cwd = format!("{}\n", root.display());
+            let common = "console.log(process.cwd()); console.log(require('dep'));";
+            let cases = [
+                (common, "a.js", format!("{cwd}dep-loaded\n")),
+                (
+                    "import dep from 'dep'; console.log(await dep);",
+                    "a.js",
+                    "dep-loaded\n".to_string(),
+                ),
+                (
+                    "console.log(typeof require, typeof import.meta.url);",
+                    "a.mjs",
+                    "undefined string\n".to_string(),
+                ),
+                (
+                    "console.log(typeof require);",
+                    "a.cjs",
+                    "function\n".to_string(),
+                ),
+            ];
+            for (source, name, expected) in cases {
+                let res = run("node:run", source, nested.join(name));
+                assert_eq!(res["stdout"], json!(expected), "{name}: {res}");
+            }
+            let res = run(
+                "node:run",
+                &format!("console.log(process.cwd());//{}", "x".repeat(5_000)),
+                nested.join("a.js"),
+            );
+            assert_eq!(res["stdout"], json!(cwd), "{res}");
+
+            fs::write(nested.join("package.json"), r#"{"type":"module"}"#).unwrap();
+            let res = run(
+                "node:run",
+                "console.log(typeof require);",
+                nested.join("a.js"),
+            );
+            assert_eq!(res["stdout"], "undefined\n", "{res}");
+        }
+        if find_executable("ruby").is_some() {
+            let res = run("ruby:run", "puts Dir.pwd", nested.join("a.rb"));
+            let expected = format!("{}\n", fs::canonicalize(&nested).unwrap().display());
+            assert_eq!(res["stdout"], json!(expected), "{res}");
+        }
         let _ = fs::remove_dir_all(&dir);
     }
 }

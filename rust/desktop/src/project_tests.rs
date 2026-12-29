@@ -12,9 +12,10 @@ use serde_json::{Value, json};
 
 use crate::fs_ops::PushSender;
 use crate::fs_permissions::{FsSandbox, normalize_lexical_path};
-use crate::runners::{build_runner_env, find_executable, kill_process_tree};
+use crate::runners::{build_runner_env, find_executable, kill_process_tree, supervise_child};
+use crate::utf8_stream::Utf8Stream;
 
-const DEFAULT_TEST_TIMEOUT_MS: u64 = 60_000;
+const DEFAULT_TEST_TIMEOUT_MS: u64 = 5 * 60 * 1000;
 const MAX_OUTPUT_BYTES: usize = 512 * 1024;
 
 #[derive(Debug, Clone)]
@@ -296,57 +297,40 @@ impl ProjectTestsService {
         let stdout_pipe = child.stdout.take();
         let stderr_pipe = child.stderr.take();
 
-        let out_ordered = Arc::clone(&ordered);
-        let out_push = Arc::clone(&self.push);
-        let out_run_id = run_id.to_string();
-        let out_thread = thread::spawn(move || {
-            stream_pipe(stdout_pipe, "stdout", &out_run_id, out_push, out_ordered)
-        });
-
-        let err_ordered = Arc::clone(&ordered);
-        let err_push = Arc::clone(&self.push);
-        let err_run_id = run_id.to_string();
-        let err_thread = thread::spawn(move || {
-            stream_pipe(stderr_pipe, "stderr", &err_run_id, err_push, err_ordered)
-        });
-
-        let deadline = Instant::now() + Duration::from_millis(DEFAULT_TEST_TIMEOUT_MS);
-        let mut timed_out = false;
-        let mut stopped = false;
-        let exit_code = loop {
-            match child.try_wait() {
-                Ok(Some(status)) => {
-                    *handle.child_pid.lock().expect("test child_pid mutex") = None;
-                    break status.code().unwrap_or(-1);
+        // Closed with the run, so a leftover process cannot write into the next one.
+        let is_open = Arc::new(AtomicBool::new(true));
+        let push: PushSender = {
+            let (push, is_open) = (Arc::clone(&self.push), Arc::clone(&is_open));
+            Arc::new(move |channel, payload| {
+                if is_open.load(Ordering::SeqCst) {
+                    push(channel, payload);
                 }
-                Ok(None) => {
-                    if handle.cancelled.load(Ordering::SeqCst) {
-                        stopped = true;
-                        *handle.child_pid.lock().expect("test child_pid mutex") = None;
-                        kill_process_tree(child_pid);
-                        let _ = child.kill();
-                        let _ = child.wait();
-                        break -1;
-                    }
-                    if Instant::now() >= deadline {
-                        timed_out = true;
-                        *handle.child_pid.lock().expect("test child_pid mutex") = None;
-                        kill_process_tree(child_pid);
-                        let _ = child.kill();
-                        let _ = child.wait();
-                        break -1;
-                    }
-                    thread::sleep(Duration::from_millis(20));
-                }
-                Err(_) => {
-                    *handle.child_pid.lock().expect("test child_pid mutex") = None;
-                    kill_process_tree(child_pid);
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    break -1;
-                }
-            }
+            })
         };
+        let stdout = Arc::new(Mutex::new(String::new()));
+        let stderr = Arc::new(Mutex::new(String::new()));
+        let out_thread = {
+            let (push, ordered) = (Arc::clone(&push), Arc::clone(&ordered));
+            let (run_id, sink) = (run_id.to_string(), Arc::clone(&stdout));
+            thread::spawn(move || {
+                stream_pipe(stdout_pipe, "stdout", &run_id, push, ordered, &sink);
+            })
+        };
+        let err_thread = {
+            let (push, ordered) = (push, Arc::clone(&ordered));
+            let (run_id, sink) = (run_id.to_string(), Arc::clone(&stderr));
+            thread::spawn(move || {
+                stream_pipe(stderr_pipe, "stderr", &run_id, push, ordered, &sink);
+            })
+        };
+
+        let end = supervise_child(
+            &mut child,
+            Some((&handle.cancelled, &handle.child_pid)),
+            Instant::now() + Duration::from_millis(DEFAULT_TEST_TIMEOUT_MS),
+            &[&out_thread, &err_thread],
+        );
+        is_open.store(false, Ordering::SeqCst);
 
         {
             let mut guard = self
@@ -358,16 +342,16 @@ impl ProjectTestsService {
             }
         }
 
-        let stdout = out_thread.join().unwrap_or_default();
-        let stderr = err_thread.join().unwrap_or_default();
+        let stdout = stdout.lock().expect("stdout mutex").clone();
+        let stderr = stderr.lock().expect("stderr mutex").clone();
         let ordered_output = ordered.lock().expect("ordered mutex").clone();
         let elapsed = started.elapsed().as_millis() as u64;
 
-        let kind = if stopped {
+        let kind = if end.stopped {
             "stopped"
-        } else if timed_out {
+        } else if end.timed_out {
             "timed-out"
-        } else if exit_code == 0 {
+        } else if end.exit_code == 0 {
             "success"
         } else {
             "failed"
@@ -380,7 +364,7 @@ impl ProjectTestsService {
             "orderedOutput": ordered_output,
             "stdout": stdout,
             "stderr": stderr,
-            "exitCode": exit_code,
+            "exitCode": end.exit_code,
             "executionTime": elapsed,
             "timeoutMs": DEFAULT_TEST_TIMEOUT_MS,
             "scope": scope.to_json(),
@@ -394,43 +378,45 @@ fn stream_pipe<R: Read>(
     run_id: &str,
     push: PushSender,
     ordered: Arc<Mutex<String>>,
-) -> String {
+    collected: &Mutex<String>,
+) {
     let Some(mut reader) = pipe else {
-        return String::new();
+        return;
     };
-    let mut collected = Vec::new();
+    let mut decoder = Utf8Stream::default();
     let mut chunk = [0u8; 4096];
     loop {
-        match reader.read(&mut chunk) {
-            Ok(0) => break,
-            Ok(n) => {
-                let text = String::from_utf8_lossy(&chunk[..n]).into_owned();
-                push(
-                    "project-tests:output",
-                    json!({
-                        "runId": run_id,
-                        "stream": stream_name,
-                        "chunk": text,
-                    }),
-                );
-                let remaining = MAX_OUTPUT_BYTES.saturating_sub(collected.len());
-                if remaining > 0 {
-                    collected.extend_from_slice(&chunk[..n.min(remaining)]);
-                }
-                let mut ord = ordered.lock().expect("ordered mutex");
-                if ord.len() < MAX_OUTPUT_BYTES {
-                    let take = text.len().min(MAX_OUTPUT_BYTES - ord.len());
-                    let mut end = take;
-                    while end > 0 && !text.is_char_boundary(end) {
-                        end -= 1;
-                    }
-                    ord.push_str(&text[..end]);
-                }
-            }
-            Err(_) => break,
+        let read = reader.read(&mut chunk).unwrap_or(0);
+        let text = if read == 0 {
+            decoder.finish()
+        } else {
+            decoder.push(&chunk[..read])
+        };
+        if !text.is_empty() {
+            append_bounded(&ordered, &text);
+            append_bounded(collected, &text);
+            push(
+                "project-tests:output",
+                json!({
+                    "runId": run_id,
+                    "stream": stream_name,
+                    "chunk": text,
+                }),
+            );
+        }
+        if read == 0 {
+            break;
         }
     }
-    String::from_utf8_lossy(&collected).into_owned()
+}
+
+fn append_bounded(sink: &Mutex<String>, text: &str) {
+    let mut sink = sink.lock().expect("output mutex");
+    let mut end = text.len().min(MAX_OUTPUT_BYTES.saturating_sub(sink.len()));
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    sink.push_str(&text[..end]);
 }
 
 fn detect_candidates(root: &Path) -> Vec<DetectedCandidate> {
@@ -875,5 +861,47 @@ mod tests {
 
         let _ = fs::remove_dir_all(&user_data);
         let _ = fs::remove_dir_all(&proj);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn split_characters_reach_the_output_whole() {
+        use std::io::Write;
+        let (reader, mut writer) = std::io::pipe().unwrap();
+        let chunks = Arc::new(Mutex::new(String::new()));
+        let sink = Arc::clone(&chunks);
+        let push: PushSender = Arc::new(move |_, payload| {
+            sink.lock()
+                .unwrap()
+                .push_str(payload["chunk"].as_str().unwrap());
+        });
+        let writing = thread::spawn(move || {
+            for part in [&b"pass \xe2\x9c"[..], b"\x93 ok", b"\xe2"] {
+                writer.write_all(part).unwrap();
+                thread::sleep(Duration::from_millis(60));
+            }
+        });
+        let ordered = Arc::new(Mutex::new(String::new()));
+        let text = Mutex::new(String::new());
+        stream_pipe(
+            Some(reader),
+            "stdout",
+            "run",
+            push,
+            Arc::clone(&ordered),
+            &text,
+        );
+        writing.join().unwrap();
+        let expected = "pass \u{2713} ok\u{fffd}";
+        assert_eq!(*chunks.lock().unwrap(), expected);
+        assert_eq!(*ordered.lock().unwrap(), expected);
+        assert_eq!(*text.lock().unwrap(), expected);
+    }
+
+    #[test]
+    fn the_time_limit_matches_the_electron_runner() {
+        let electron = include_str!("../../../src/main/projectTests.ts");
+        assert!(electron.contains("const PROJECT_TEST_TIMEOUT_MS = 5 * 60 * 1000;"));
+        assert_eq!(DEFAULT_TEST_TIMEOUT_MS, 5 * 60 * 1000);
     }
 }
