@@ -578,13 +578,13 @@ mod tests {
         fn save_file(&self, _default_name: &str, _default_dir: Option<&Path>) -> Option<PathBuf> {
             self.save_to.clone()
         }
-        fn confirm_delete(&self, _name: &str, _is_directory: bool) -> bool {
+        fn confirm_delete(&self, _copy: &crate::fs_ops::ConfirmDialogCopy) -> bool {
             false
         }
-        fn confirm_three_way(&self, _title: &str, _message: &str, _detail: &str) -> i32 {
+        fn confirm_three_way(&self, _copy: &crate::fs_ops::ThreeWayDialogCopy) -> i32 {
             2
         }
-        fn confirm_yes_no(&self, _title: &str, _message: &str) -> i32 {
+        fn confirm_yes_no(&self, _copy: &crate::fs_ops::ConfirmDialogCopy) -> i32 {
             1
         }
     }

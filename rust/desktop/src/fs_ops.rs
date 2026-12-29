@@ -1,3 +1,4 @@
+use std::cell::OnceCell;
 use std::collections::HashMap;
 use std::fs::{self, OpenOptions};
 use std::io::{Read, Write};
@@ -7,9 +8,11 @@ use std::process::Command;
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use fancy_regex::{
+    Captures as FancyCaptures, Regex as FancyRegex, RegexBuilder as FancyRegexBuilder, RegexInput,
+};
 use notify::event::ModifyKind;
 use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
-use regex::{Regex, RegexBuilder};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
@@ -21,9 +24,19 @@ const OWN_MOVE_LIFETIME: Duration = Duration::from_secs(5);
 const MAX_INDEXED_FILES: usize = 20_000;
 const MAX_DOCUMENT_BYTES: usize = 16 * 1024 * 1024;
 const MAX_READ_BYTES: usize = 64 * 1024 * 1024;
+const MAX_QUERY_BYTES: usize = 65_536;
+const MAX_LANGUAGE_BYTES: usize = 64;
 const MAX_REPLACEMENT_BYTES: usize = 1_000_000;
 const MAX_PREVIEW_REPLACEMENT_BYTES: usize = 4 * 1024;
 const MAX_PROJECT_REPLACE_MATCHES: usize = 5_000;
+const MAX_REGEX_TIMEOUTS: usize = 3;
+/// Backtracks allowed to one start position at first; each later step allows four times more.
+const REGEX_FIRST_BACKTRACK_LIMIT: usize = 1_000;
+const REGEX_BACKTRACK_STEPS: usize = 8;
+const REGEX_MAX_PROG_SIZE: usize = 10_000;
+const REGEX_DELEGATE_SIZE_LIMIT: usize = 10 * 1024 * 1024;
+const REGEX_DELEGATE_DFA_SIZE_LIMIT: usize = 2 * 1024 * 1024;
+const REGEX_FILE_BUDGET: Duration = Duration::from_secs(2);
 const PREVIEW_MAX_CHARS: usize = 200;
 
 const OPENABLE_FILE_EXTENSIONS: &[&str] = &[
@@ -53,6 +66,25 @@ const HIDDEN_ENTRIES: &[&str] = &[
 pub type PushSender = Arc<dyn Fn(&str, Value) + Send + Sync>;
 pub type MainThreadDispatcher = Arc<dyn Fn(Box<dyn FnOnce() + Send>) + Send + Sync>;
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConfirmDialogCopy {
+    pub title: String,
+    pub message: String,
+    pub detail: String,
+    pub confirm_label: String,
+    pub cancel_label: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ThreeWayDialogCopy {
+    pub title: String,
+    pub message: String,
+    pub detail: String,
+    pub primary_label: String,
+    pub secondary_label: String,
+    pub cancel_label: String,
+}
+
 pub trait DialogBackend: Send + Sync {
     fn pick_directory(&self) -> Option<PathBuf>;
     fn pick_file(&self) -> Option<PathBuf>;
@@ -60,9 +92,9 @@ pub trait DialogBackend: Send + Sync {
         self.pick_file()
     }
     fn save_file(&self, default_name: &str, default_dir: Option<&Path>) -> Option<PathBuf>;
-    fn confirm_delete(&self, name: &str, is_directory: bool) -> bool;
-    fn confirm_three_way(&self, title: &str, message: &str, detail: &str) -> i32;
-    fn confirm_yes_no(&self, title: &str, message: &str) -> i32;
+    fn confirm_delete(&self, copy: &ConfirmDialogCopy) -> bool;
+    fn confirm_three_way(&self, copy: &ThreeWayDialogCopy) -> i32;
+    fn confirm_yes_no(&self, copy: &ConfirmDialogCopy) -> i32;
 }
 
 pub struct NativeDialogBackend {
@@ -84,6 +116,30 @@ impl NativeDialogBackend {
         } else {
             Some(f())
         }
+    }
+}
+
+/// rfd reports the pressed custom button by its label, and a dismissed or failed dialog as Cancel.
+fn is_confirmed(result: &rfd::MessageDialogResult, confirm_label: &str) -> bool {
+    match result {
+        rfd::MessageDialogResult::Ok | rfd::MessageDialogResult::Yes => true,
+        rfd::MessageDialogResult::Custom(label) => label == confirm_label,
+        _ => false,
+    }
+}
+
+/// 0 for the primary button, 1 for the secondary one, and 2 for anything else.
+fn three_way_choice(
+    result: &rfd::MessageDialogResult,
+    primary_label: &str,
+    secondary_label: &str,
+) -> i32 {
+    match result {
+        rfd::MessageDialogResult::Yes => 0,
+        rfd::MessageDialogResult::No => 1,
+        rfd::MessageDialogResult::Custom(label) if label == primary_label => 0,
+        rfd::MessageDialogResult::Custom(label) if label == secondary_label => 1,
+        _ => 2,
     }
 }
 
@@ -119,8 +175,7 @@ fn silent_page_copy(language: &str) -> &'static SilentPageCopy {
     }
 }
 
-/// Only the button that closes counts. Windows may show Yes, No and Cancel instead of the
-/// custom labels, and a dismissed or failed dialog reports Cancel.
+/// Only the button that closes counts: a dismissed or failed dialog reports Cancel.
 fn chose_to_close(result: &rfd::MessageDialogResult, copy: &SilentPageCopy) -> bool {
     match result {
         rfd::MessageDialogResult::No => true,
@@ -188,78 +243,61 @@ impl DialogBackend for NativeDialogBackend {
         .flatten()
     }
 
-    fn confirm_delete(&self, name: &str, is_directory: bool) -> bool {
-        let title = if is_directory {
-            "Delete Folder"
-        } else {
-            "Delete File"
-        };
-        let description = if is_directory {
-            format!("Delete folder \"{name}\" and all of its contents? This cannot be undone.")
-        } else {
-            format!("Delete \"{name}\"? This cannot be undone.")
-        };
+    fn confirm_delete(&self, copy: &ConfirmDialogCopy) -> bool {
+        let title = copy.title.clone();
+        let desc = format_dialog_description(&copy.message, &copy.detail);
+        let confirm = copy.confirm_label.clone();
+        let cancel = copy.cancel_label.clone();
         self.run_on_ui(move || {
             let result = rfd::MessageDialog::new()
                 .set_level(rfd::MessageLevel::Warning)
                 .set_title(title)
-                .set_description(description)
-                .set_buttons(rfd::MessageButtons::OkCancelCustom(
-                    "Delete".to_string(),
-                    "Cancel".to_string(),
-                ))
+                .set_description(desc)
+                .set_buttons(rfd::MessageButtons::OkCancelCustom(confirm.clone(), cancel))
                 .show();
-            match result {
-                rfd::MessageDialogResult::Ok | rfd::MessageDialogResult::Yes => true,
-                rfd::MessageDialogResult::Custom(ref s) if s == "Delete" => true,
-                _ => false,
-            }
+            is_confirmed(&result, &confirm)
         })
         .unwrap_or(false)
     }
 
-    fn confirm_three_way(&self, title: &str, message: &str, detail: &str) -> i32 {
-        let title = title.to_string();
-        let desc = if detail.is_empty() {
-            message.to_string()
-        } else {
-            format!("{message}\n\n{detail}")
-        };
+    fn confirm_three_way(&self, copy: &ThreeWayDialogCopy) -> i32 {
+        let title = copy.title.clone();
+        let desc = format_dialog_description(&copy.message, &copy.detail);
+        let primary = copy.primary_label.clone();
+        let secondary = copy.secondary_label.clone();
+        let cancel = copy.cancel_label.clone();
         self.run_on_ui(move || {
             let result = rfd::MessageDialog::new()
                 .set_level(rfd::MessageLevel::Warning)
                 .set_title(title)
                 .set_description(desc)
                 .set_buttons(rfd::MessageButtons::YesNoCancelCustom(
-                    "Save".to_string(),
-                    "Discard".to_string(),
-                    "Cancel".to_string(),
+                    primary.clone(),
+                    secondary.clone(),
+                    cancel,
                 ))
                 .show();
-            match result {
-                rfd::MessageDialogResult::Yes => 0,
-                rfd::MessageDialogResult::No => 1,
-                rfd::MessageDialogResult::Custom(ref s) if s == "Save" => 0,
-                rfd::MessageDialogResult::Custom(ref s) if s == "Discard" => 1,
-                _ => 2,
-            }
+            three_way_choice(&result, &primary, &secondary)
         })
         .unwrap_or(2)
     }
 
-    fn confirm_yes_no(&self, title: &str, message: &str) -> i32 {
-        let title = title.to_string();
-        let message = message.to_string();
+    fn confirm_yes_no(&self, copy: &ConfirmDialogCopy) -> i32 {
+        let title = copy.title.clone();
+        let desc = format_dialog_description(&copy.message, &copy.detail);
+        let confirm = copy.confirm_label.clone();
+        let cancel = copy.cancel_label.clone();
         self.run_on_ui(move || {
             let result = rfd::MessageDialog::new()
                 .set_level(rfd::MessageLevel::Warning)
                 .set_title(title)
-                .set_description(message)
-                .set_buttons(rfd::MessageButtons::OkCancel)
+                .set_description(desc)
+                .set_buttons(rfd::MessageButtons::OkCancelCustom(confirm.clone(), cancel))
                 .show();
-            match result {
-                rfd::MessageDialogResult::Ok | rfd::MessageDialogResult::Yes => 0,
-                _ => 1,
+            if is_confirmed(&result, &confirm) {
+                0
+            } else {
+                1
             }
         })
         .unwrap_or(1)
@@ -503,6 +541,7 @@ pub struct FsService {
     pub dialogs: Arc<dyn DialogBackend>,
     pub push: PushSender,
     pub allow_reveal: bool,
+    default_language: Mutex<String>,
     doc_locks: Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>,
 }
 
@@ -514,8 +553,28 @@ impl FsService {
             dialogs,
             push,
             allow_reveal: true,
+            default_language: Mutex::new("en".to_string()),
             doc_locks: Mutex::new(HashMap::new()),
         }
+    }
+
+    pub fn set_default_language(&self, language: &str) {
+        if language.is_empty() || language.len() > MAX_LANGUAGE_BYTES {
+            return;
+        }
+        if let Ok(mut guard) = self.default_language.lock() {
+            *guard = language.to_string();
+        }
+    }
+
+    fn effective_language(&self, arg: Option<&Value>) -> String {
+        if let Some(lang) = arg.and_then(Value::as_str).filter(|s| !s.is_empty()) {
+            return lang.to_string();
+        }
+        self.default_language
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_else(|_| "en".to_string())
     }
 
     fn lock_for_path(&self, path: &Path) -> Arc<Mutex<()>> {
@@ -1084,7 +1143,9 @@ impl FsService {
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_else(|| rel.to_string());
-        if !self.dialogs.confirm_delete(&name, is_directory) {
+        let lang = self.effective_language(args.get(3));
+        let copy = build_delete_dialog_copy(&name, is_directory, &lang);
+        if !self.dialogs.confirm_delete(&copy) {
             return Ok(Value::Bool(false));
         }
 
@@ -1200,7 +1261,7 @@ impl FsService {
         let opts = args.get(3).and_then(Value::as_object);
         let abs = self.resolve_or_err(root_id, rel)?;
 
-        if query.is_empty() {
+        if query.is_empty() || query.len() > MAX_QUERY_BYTES {
             return Ok(json!({ "results": [] }));
         }
 
@@ -1254,7 +1315,10 @@ impl FsService {
                 let mut file_matches: Vec<Value> = Vec::new();
                 for (line_idx, line) in text.split('\n').enumerate() {
                     let line = line.strip_suffix('\r').unwrap_or(line);
-                    for mat in pattern.find_iter(line) {
+                    for mat_res in pattern.regex.find_iter(line) {
+                        let Ok(mat) = mat_res else {
+                            break;
+                        };
                         if file_matches.len() >= max_per_file || total_matches >= max_total {
                             break;
                         }
@@ -1300,7 +1364,7 @@ impl FsService {
         let opts = args.get(4).and_then(Value::as_object);
         let abs = self.resolve_or_err(root_id, rel)?;
 
-        if query.is_empty() {
+        if query.is_empty() || query.len() > MAX_QUERY_BYTES {
             return Ok(Value::Array(Vec::new()));
         }
 
@@ -1323,6 +1387,7 @@ impl FsService {
 
         let mut results: Vec<Value> = Vec::new();
         let mut total_preview_matches = 0usize;
+        let mut regex_timeouts = 0usize;
         let mut files_scanned = 0usize;
         let mut files_capped = false;
 
@@ -1333,7 +1398,7 @@ impl FsService {
             &mut files_scanned,
             &mut files_capped,
             |file_path, file_rel| {
-                if total_preview_matches >= max_total {
+                if total_preview_matches >= max_total || regex_timeouts >= MAX_REGEX_TIMEOUTS {
                     return false;
                 }
                 let Ok(meta) = fs::metadata(file_path) else {
@@ -1354,16 +1419,37 @@ impl FsService {
 
                 let mut file_matches: Vec<Value> = Vec::new();
                 let mut file_total_matches = 0usize;
-                for (line_idx, line) in text.split('\n').enumerate() {
-                    let line = line.strip_suffix('\r').unwrap_or(line);
-                    for caps in pattern.captures_iter(line) {
+                let mut file_timed_out = false;
+                let file_deadline = Instant::now() + REGEX_FILE_BUDGET;
+                'lines: for (line_idx, (line, _ending)) in
+                    split_lines_with_endings(text).enumerate()
+                {
+                    if is_regex && Instant::now() >= file_deadline {
+                        file_timed_out = true;
+                        break 'lines;
+                    }
+                    for caps_res in pattern.captures_iter(line, file_deadline) {
+                        if is_regex && Instant::now() >= file_deadline {
+                            file_timed_out = true;
+                            break 'lines;
+                        }
+                        let caps = match caps_res {
+                            Ok(c) => c,
+                            Err(_) => {
+                                file_timed_out = true;
+                                break 'lines;
+                            }
+                        };
                         let Some(mat) = caps.get(0) else {
                             continue;
                         };
                         file_total_matches += 1;
+                        if file_total_matches > MAX_PROJECT_REPLACE_MATCHES {
+                            break 'lines;
+                        }
                         if file_matches.len() < max_per_file && total_preview_matches < max_total {
                             let (repl_text, _) = expand_replacement(
-                                &pattern,
+                                &pattern.regex,
                                 &caps,
                                 line,
                                 replacement,
@@ -1398,7 +1484,10 @@ impl FsService {
                     }
                 }
 
-                if file_total_matches > 0 {
+                if file_timed_out {
+                    regex_timeouts += 1;
+                }
+                if file_total_matches > 0 || file_timed_out {
                     let mut entry = json!({
                         "relativePath": file_rel,
                         "matches": file_matches,
@@ -1411,9 +1500,12 @@ impl FsService {
                     if file_total_matches > MAX_PROJECT_REPLACE_MATCHES {
                         entry["tooManyMatches"] = Value::Bool(true);
                     }
+                    if file_timed_out {
+                        entry["regexTimedOut"] = Value::Bool(true);
+                    }
                     results.push(entry);
                 }
-                total_preview_matches < max_total
+                total_preview_matches < max_total && regex_timeouts < MAX_REGEX_TIMEOUTS
             },
         );
 
@@ -1430,6 +1522,9 @@ impl FsService {
 
         if query.is_empty() {
             return Ok(json!({ "ok": false, "replaced": 0, "reason": "no-matches" }));
+        }
+        if query.len() > MAX_QUERY_BYTES {
+            return Ok(json!({ "ok": false, "replaced": 0, "reason": "invalid-regex" }));
         }
         if replacement.len() > MAX_REPLACEMENT_BYTES {
             return Ok(json!({ "ok": false, "replaced": 0, "reason": "too-large" }));
@@ -1482,19 +1577,29 @@ impl FsService {
                 return Ok(json!({ "ok": false, "replaced": 0, "reason": "binary" }));
             };
 
-            // Match line-by-line to stay aligned with `replace_in_files` previews.
+            // Match line-by-line with the same splitter as `replace_in_files` previews.
             let mut count = 0usize;
             let mut out = String::with_capacity(text.len());
-            for segment in text.split_inclusive('\n') {
-                let (line_body, ending) = if let Some(stripped) = segment.strip_suffix("\r\n") {
-                    (stripped, "\r\n")
-                } else if let Some(stripped) = segment.strip_suffix('\n') {
-                    (stripped, "\n")
-                } else {
-                    (segment, "")
-                };
+            let file_deadline = Instant::now() + REGEX_FILE_BUDGET;
+            for (line_body, ending) in split_lines_with_endings(text) {
+                if is_regex && Instant::now() >= file_deadline {
+                    return Ok(json!({ "ok": false, "replaced": 0, "reason": "regex-timeout" }));
+                }
                 let mut last = 0usize;
-                for caps in pattern.captures_iter(line_body) {
+                for caps_res in pattern.captures_iter(line_body, file_deadline) {
+                    if is_regex && Instant::now() >= file_deadline {
+                        return Ok(
+                            json!({ "ok": false, "replaced": 0, "reason": "regex-timeout" }),
+                        );
+                    }
+                    let caps = match caps_res {
+                        Ok(c) => c,
+                        Err(_) => {
+                            return Ok(
+                                json!({ "ok": false, "replaced": 0, "reason": "regex-timeout" }),
+                            );
+                        }
+                    };
                     let Some(mat) = caps.get(0) else {
                         continue;
                     };
@@ -1506,7 +1611,7 @@ impl FsService {
                     }
                     let budget = max_output_bytes.saturating_sub(out.len() + mat.start() - last);
                     let (repl, complete) = expand_replacement(
-                        &pattern,
+                        &pattern.regex,
                         &caps,
                         line_body,
                         replacement,
@@ -1611,25 +1716,20 @@ impl FsService {
                     .collect()
             })
             .unwrap_or_default();
-        let detail = files.join(", ");
-        let msg = format!(
-            "You have {} unsaved file(s). Save before closing?",
-            files.len()
-        );
-        let choice = self
-            .dialogs
-            .confirm_three_way("Unsaved Changes", &msg, &detail);
+        let lang = self.effective_language(args.get(1));
+        let mut copy = build_close_app_dialog_copy(&files, &lang);
+        if cfg!(windows) {
+            ask_to_save(&mut copy, &lang);
+        }
+        let choice = self.dialogs.confirm_three_way(&copy);
         Ok(json!(choice))
     }
 
     fn confirm_close_tab(&self, args: &[Value]) -> Result<Value, String> {
         let name = args.first().and_then(Value::as_str).unwrap_or("Untitled");
-        let msg = format!("Save changes to \"{name}\" before closing?");
-        let choice = self.dialogs.confirm_three_way(
-            "Unsaved Tab",
-            &msg,
-            "Your changes will be lost if you discard them.",
-        );
+        let lang = self.effective_language(args.get(1));
+        let copy = build_close_tab_dialog_copy(name, &lang);
+        let choice = self.dialogs.confirm_three_way(&copy);
         Ok(json!(choice))
     }
 
@@ -1644,10 +1744,9 @@ impl FsService {
             .and_then(|v| v.get("envVars"))
             .and_then(Value::as_u64)
             .unwrap_or(0);
-        let msg = format!(
-            "Replace current profile ({snippets} snippets, {env_vars} environment variables)?"
-        );
-        let choice = self.dialogs.confirm_yes_no("Replace Profile", &msg);
+        let lang = self.effective_language(args.get(1));
+        let copy = build_profile_replace_dialog_copy(snippets, env_vars, &lang);
+        let choice = self.dialogs.confirm_yes_no(&copy);
         Ok(json!({ "ok": true, "data": choice }))
     }
 
@@ -1657,8 +1756,9 @@ impl FsService {
             "settings" | "snippets" | "envVars" | "session" | "factory" => raw_scope,
             _ => "settings",
         };
-        let msg = format!("Reset local {scope} data? This cannot be undone.");
-        let choice = self.dialogs.confirm_yes_no("Reset Data", &msg);
+        let lang = self.effective_language(args.get(1));
+        let copy = build_recovery_reset_dialog_copy(scope, &lang);
+        let choice = self.dialogs.confirm_yes_no(&copy);
         Ok(json!({ "ok": true, "data": choice }))
     }
 }
@@ -1858,20 +1958,356 @@ fn is_probably_binary(bytes: &[u8]) -> bool {
     probe.contains(&0)
 }
 
+fn is_spanish(language: &str) -> bool {
+    language.to_ascii_lowercase().starts_with("es")
+}
+
+fn format_dialog_description(message: &str, detail: &str) -> String {
+    if detail.is_empty() {
+        message.to_string()
+    } else {
+        format!("{message}\n\n{detail}")
+    }
+}
+
+fn build_delete_dialog_copy(name: &str, is_directory: bool, language: &str) -> ConfirmDialogCopy {
+    if is_spanish(language) {
+        ConfirmDialogCopy {
+            title: "Confirmar eliminación".to_string(),
+            message: format!("¿Eliminar \"{name}\"?"),
+            detail: if is_directory {
+                "Esto eliminará permanentemente la carpeta y todo su contenido. Esta acción no se puede deshacer."
+            } else {
+                "Esta acción no se puede deshacer."
+            }
+            .to_string(),
+            confirm_label: "Eliminar".to_string(),
+            cancel_label: "Cancelar".to_string(),
+        }
+    } else {
+        ConfirmDialogCopy {
+            title: "Confirm Delete".to_string(),
+            message: format!("Delete \"{name}\"?"),
+            detail: if is_directory {
+                "This will permanently delete the folder and all its contents. This action cannot be undone."
+            } else {
+                "This action cannot be undone."
+            }
+            .to_string(),
+            confirm_label: "Delete".to_string(),
+            cancel_label: "Cancel".to_string(),
+        }
+    }
+}
+
+fn build_close_app_dialog_copy(files: &[String], language: &str) -> ThreeWayDialogCopy {
+    let count = files.len();
+    let detail = files.join(", ");
+    if is_spanish(language) {
+        let message = if count == 1 {
+            "Tienes cambios sin guardar en 1 archivo.".to_string()
+        } else {
+            format!("Tienes cambios sin guardar en {count} archivos.")
+        };
+        ThreeWayDialogCopy {
+            title: "Cambios sin guardar".to_string(),
+            message,
+            detail,
+            primary_label: "Guardar todo".to_string(),
+            secondary_label: "Descartar".to_string(),
+            cancel_label: "Cancelar".to_string(),
+        }
+    } else {
+        let message = if count == 1 {
+            "You have unsaved changes in 1 file.".to_string()
+        } else {
+            format!("You have unsaved changes in {count} files.")
+        };
+        ThreeWayDialogCopy {
+            title: "Unsaved Changes".to_string(),
+            message,
+            detail,
+            primary_label: "Save All".to_string(),
+            secondary_label: "Discard".to_string(),
+            cancel_label: "Cancel".to_string(),
+        }
+    }
+}
+
+/// Windows quit prompts end with the question that their buttons answer.
+fn ask_to_save(copy: &mut ThreeWayDialogCopy, language: &str) {
+    let question = build_close_tab_dialog_copy("", language).detail;
+    copy.detail = format_dialog_description(&copy.detail, &question);
+}
+
+fn build_close_tab_dialog_copy(name: &str, language: &str) -> ThreeWayDialogCopy {
+    if is_spanish(language) {
+        ThreeWayDialogCopy {
+            title: "Cambios sin guardar".to_string(),
+            message: format!("\"{name}\" tiene cambios sin guardar."),
+            detail: "¿Quieres guardar antes de cerrar?".to_string(),
+            primary_label: "Guardar".to_string(),
+            secondary_label: "Descartar".to_string(),
+            cancel_label: "Cancelar".to_string(),
+        }
+    } else {
+        ThreeWayDialogCopy {
+            title: "Unsaved Changes".to_string(),
+            message: format!("\"{name}\" has unsaved changes."),
+            detail: "Do you want to save before closing?".to_string(),
+            primary_label: "Save".to_string(),
+            secondary_label: "Discard".to_string(),
+            cancel_label: "Cancel".to_string(),
+        }
+    }
+}
+
+fn build_profile_replace_dialog_copy(
+    snippets: u64,
+    env_vars: u64,
+    language: &str,
+) -> ConfirmDialogCopy {
+    if is_spanish(language) {
+        ConfirmDialogCopy {
+            title: "¿Reemplazar los datos del perfil?".to_string(),
+            message: "Reemplazar descartará los datos actuales.".to_string(),
+            detail: format!(
+                "{snippets} fragmentos, {env_vars} variables de entorno y los ajustes del editor serán reemplazados."
+            ),
+            confirm_label: "Reemplazar".to_string(),
+            cancel_label: "Cancelar".to_string(),
+        }
+    } else {
+        ConfirmDialogCopy {
+            title: "Replace profile data?".to_string(),
+            message: "Replace will discard the current data.".to_string(),
+            detail: format!(
+                "{snippets} snippets, {env_vars} env vars, and editor settings will be replaced."
+            ),
+            confirm_label: "Replace".to_string(),
+            cancel_label: "Cancel".to_string(),
+        }
+    }
+}
+
+fn build_recovery_reset_dialog_copy(scope: &str, language: &str) -> ConfirmDialogCopy {
+    if is_spanish(language) {
+        let (scope_label, hint) = match scope {
+            "snippets" => ("los fragmentos", "Elimina cada fragmento guardado."),
+            "envVars" => (
+                "las variables de entorno",
+                "Limpia las variables de ámbito global, de proyecto y de pestaña.",
+            ),
+            "session" => (
+                "la sesión y el estado reciente",
+                "Limpia proyectos recientes, historial de ejecución y restauración de pestañas.",
+            ),
+            "factory" => (
+                "todo excepto la licencia",
+                "Borra todos los almacenes excepto tu licencia. Reinicia después.",
+            ),
+            _ => (
+                "los ajustes del editor",
+                "Restaura tema, fuente, diseño y atajos de teclado.",
+            ),
+        };
+        ConfirmDialogCopy {
+            title: format!("¿Restablecer {scope_label}?"),
+            message: "Esta acción no se puede deshacer.".to_string(),
+            detail: hint.to_string(),
+            confirm_label: "Restablecer".to_string(),
+            cancel_label: "Cancelar".to_string(),
+        }
+    } else {
+        let (scope_label, hint) = match scope {
+            "snippets" => ("snippets", "Removes every saved snippet."),
+            "envVars" => (
+                "environment variables",
+                "Clears global, project, and tab-scoped env vars.",
+            ),
+            "session" => (
+                "session and recent state",
+                "Clears recent projects, execution history, and tab restore data.",
+            ),
+            "factory" => (
+                "everything except license",
+                "Wipes every store except your license. Restart afterwards.",
+            ),
+            _ => (
+                "editor settings",
+                "Restores theme, font, layout, and keyboard shortcuts.",
+            ),
+        };
+        ConfirmDialogCopy {
+            title: format!("Reset {scope_label}?"),
+            message: "This action cannot be undone.".to_string(),
+            detail: hint.to_string(),
+            confirm_label: "Reset".to_string(),
+            cancel_label: "Cancel".to_string(),
+        }
+    }
+}
+
+/// Splits `text` into `(line_body, line_ending)` pairs matching JS `matchLines`
+/// (including a trailing empty line after a final `\n` and a single empty line for `""`).
+fn split_lines_with_endings(text: &str) -> impl Iterator<Item = (&str, &str)> {
+    let mut rest = Some(text);
+    std::iter::from_fn(move || {
+        let current = rest?;
+        match current.find('\n') {
+            Some(lf) => {
+                rest = Some(&current[lf + 1..]);
+                if lf > 0 && current.as_bytes()[lf - 1] == b'\r' {
+                    Some((&current[..lf - 1], "\r\n"))
+                } else {
+                    Some((&current[..lf], "\n"))
+                }
+            }
+            None => {
+                rest = None;
+                Some((current, ""))
+            }
+        }
+    })
+}
+
+/// Lookaround and backreferences run on a backtracking engine that cannot be interrupted, so
+/// those patterns are tried one start position at a time, with the clock checked in between.
+struct SearchRegex {
+    body: String,
+    case_sensitive: bool,
+    /// Built with `REGEX_FIRST_BACKTRACK_LIMIT`; `later_steps` holds the larger limits.
+    regex: FancyRegex,
+    later_steps: [OnceCell<FancyRegex>; REGEX_BACKTRACK_STEPS - 1],
+    is_linear: bool,
+}
+
+struct RegexTimedOut;
+
+impl SearchRegex {
+    fn captures_iter<'a>(
+        &'a self,
+        line: &'a str,
+        deadline: Instant,
+    ) -> Box<dyn Iterator<Item = Result<FancyCaptures<'a, str>, RegexTimedOut>> + 'a> {
+        if self.is_linear {
+            let matches = self.regex.captures_iter(line);
+            return Box::new(matches.map(|caps| caps.map_err(|_| RegexTimedOut)));
+        }
+        let after = |at: usize| at + line[at..].chars().next().map_or(1, char::len_utf8);
+        let mut pos = 0usize;
+        let mut last_end = None;
+        Box::new(std::iter::from_fn(move || {
+            while pos <= line.len() {
+                let caps = match self.captures_at(line, pos, deadline) {
+                    Ok(Some(caps)) => caps,
+                    Ok(None) => {
+                        pos = after(pos);
+                        continue;
+                    }
+                    Err(timed_out) => {
+                        pos = line.len() + 1;
+                        return Some(Err(timed_out));
+                    }
+                };
+                let (start, end) = caps.get(0).map_or((pos, pos), |m| (m.start(), m.end()));
+                pos = if start == end { after(end) } else { end };
+                // An empty match right after another match is not a new one.
+                if start == end && last_end == Some(end) {
+                    continue;
+                }
+                last_end = Some(end);
+                return Some(Ok(caps));
+            }
+            None
+        }))
+    }
+
+    fn captures_at<'a>(
+        &self,
+        line: &'a str,
+        pos: usize,
+        deadline: Instant,
+    ) -> Result<Option<FancyCaptures<'a, str>>, RegexTimedOut> {
+        let mut started = Instant::now();
+        for step in 0..REGEX_BACKTRACK_STEPS {
+            if started >= deadline {
+                break;
+            }
+            let input = RegexInput::new(line).from_pos(pos).anchored(true);
+            if let Ok(caps) = self.at_step(step)?.captures_input(input) {
+                return Ok(caps);
+            }
+            let now = Instant::now();
+            // Each backtrack can rescan the line, so four times more of them can take 16 times as long.
+            if now + (now - started) * 16 > deadline {
+                break;
+            }
+            started = now;
+        }
+        Err(RegexTimedOut)
+    }
+
+    fn at_step(&self, step: usize) -> Result<&FancyRegex, RegexTimedOut> {
+        let Some(later) = step.checked_sub(1) else {
+            return Ok(&self.regex);
+        };
+        if let Some(regex) = self.later_steps[later].get() {
+            return Ok(regex);
+        }
+        let limit = REGEX_FIRST_BACKTRACK_LIMIT << (2 * step);
+        let regex =
+            build_regex(&self.body, self.case_sensitive, limit).map_err(|_| RegexTimedOut)?;
+        Ok(self.later_steps[later].get_or_init(|| regex))
+    }
+}
+
 fn compile_search_regex(
     query: &str,
     is_regex: bool,
     case_sensitive: bool,
-) -> Result<Regex, regex::Error> {
-    let pattern = if is_regex {
+) -> Result<SearchRegex, fancy_regex::Error> {
+    let body = if is_regex {
         query.to_string()
     } else {
-        regex::escape(query)
+        fancy_regex::escape(query).into_owned()
     };
-    RegexBuilder::new(&pattern)
-        .case_insensitive(!case_sensitive)
+    let regex = build_regex(&body, case_sensitive, REGEX_FIRST_BACKTRACK_LIMIT)?;
+    Ok(SearchRegex {
+        is_linear: is_linear_regex(&regex),
+        body,
+        case_sensitive,
+        regex,
+        later_steps: Default::default(),
+    })
+}
+
+fn build_regex(
+    body: &str,
+    case_sensitive: bool,
+    backtrack_limit: usize,
+) -> Result<FancyRegex, fancy_regex::Error> {
+    FancyRegexBuilder::new(body)
         .multi_line(true)
+        .case_insensitive(!case_sensitive)
+        .backtrack_limit(backtrack_limit)
+        .max_prog_size(REGEX_MAX_PROG_SIZE)
+        .delegate_size_limit(REGEX_DELEGATE_SIZE_LIMIT)
+        .delegate_dfa_size_limit(REGEX_DELEGATE_DFA_SIZE_LIMIT)
+        .delegate_dfa_skip_cache_capacity_check(false)
         .build()
+}
+
+/// Whether fancy-regex hands the whole pattern to the `regex` engine. Only its debug
+/// output tells.
+fn is_linear_regex(regex: &FancyRegex) -> bool {
+    struct Program<'a>(&'a FancyRegex);
+    impl std::fmt::Display for Program<'_> {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            self.0.debug_print(f)
+        }
+    }
+    Program(regex).to_string().starts_with("wrapped Regex")
 }
 
 /// Append as much of `part` as fits in `max_bytes`; false when it had to be cut.
@@ -1893,8 +2329,8 @@ fn push_bounded(out: &mut String, part: &str, max_bytes: usize) -> bool {
 /// reads `$1New` as a group named `1New` and would drop the captured text.
 /// Returns the text and whether it is complete within `max_bytes`.
 fn expand_replacement(
-    pattern: &Regex,
-    caps: &regex::Captures<'_>,
+    pattern: &FancyRegex,
+    caps: &FancyCaptures<'_, str>,
     line: &str,
     replacement: &str,
     is_regex: bool,
@@ -2133,13 +2569,13 @@ mod tests {
         fn save_file(&self, _default_name: &str, _default_dir: Option<&Path>) -> Option<PathBuf> {
             self.save.clone()
         }
-        fn confirm_delete(&self, _name: &str, _is_directory: bool) -> bool {
+        fn confirm_delete(&self, _copy: &ConfirmDialogCopy) -> bool {
             self.confirm_delete
         }
-        fn confirm_three_way(&self, _title: &str, _message: &str, _detail: &str) -> i32 {
+        fn confirm_three_way(&self, _copy: &ThreeWayDialogCopy) -> i32 {
             0
         }
-        fn confirm_yes_no(&self, _title: &str, _message: &str) -> i32 {
+        fn confirm_yes_no(&self, _copy: &ConfirmDialogCopy) -> i32 {
             0
         }
     }
@@ -2698,9 +3134,9 @@ mod tests {
 
     #[test]
     fn replacement_growth_stops_at_the_byte_budget() {
-        let pattern = Regex::new("b").unwrap();
+        let pattern = FancyRegex::new("b").unwrap();
         let line = format!("{}b", "é".repeat(50_000));
-        let caps = pattern.captures(&line).unwrap();
+        let caps = pattern.captures(line.as_str()).unwrap().unwrap();
         let template = "$`".repeat(10_000);
         let (text, complete) = expand_replacement(&pattern, &caps, &line, &template, true, 4_097);
         assert!(!complete);
@@ -2971,5 +3407,459 @@ mod tests {
     fn a_missing_dialog_program_is_noticed() {
         assert!(is_on_path("sh"));
         assert!(!is_on_path("lingua-no-such-program"));
+    }
+
+    #[test]
+    fn regex_replace_supports_lookaround_backreferences_and_bounds_backtracking() {
+        let (svc, root_id, project, user_data) = approved_project("lingua-fancy-regex");
+        fs::write(
+            project.join("sample.ts"),
+            "const foo = 100px;\nconst dup = 'word word';\n",
+        )
+        .unwrap();
+
+        // Lookahead + lookbehind preview and apply.
+        let preview = svc
+            .handle_invoke(
+                "fs:replaceInFiles",
+                &[
+                    json!(root_id),
+                    json!(""),
+                    json!(r"(?<=\b)\d+(?=px)"),
+                    json!("200"),
+                    json!({ "regex": true, "caseSensitive": true }),
+                ],
+            )
+            .unwrap()
+            .unwrap();
+        let files = preview.as_array().unwrap();
+        assert_eq!(files.len(), 1);
+        assert_eq!(files[0]["matches"][0]["replacement"], "200");
+        assert!(
+            files[0]["matches"][0]["replacedPreview"]
+                .as_str()
+                .unwrap()
+                .contains("200px")
+        );
+
+        // Backreference (\1) preview and apply.
+        let back_applied = svc
+            .handle_invoke(
+                "fs:applyReplaceInFile",
+                &[
+                    json!(root_id),
+                    json!("sample.ts"),
+                    json!(r"\b(\w+)\s+\1\b"),
+                    json!("$1"),
+                    json!({ "regex": true }),
+                ],
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(back_applied, json!({ "ok": true, "replaced": 1 }));
+        assert!(
+            fs::read_to_string(project.join("sample.ts"))
+                .unwrap()
+                .contains("const dup = 'word';")
+        );
+
+        // Catastrophic backtracking in fancy-regex VM stops safely with regexTimedOut / regex-timeout.
+        fs::write(project.join("evil.txt"), format!("{}!", "a".repeat(35))).unwrap();
+        let evil_preview = svc
+            .handle_invoke(
+                "fs:replaceInFiles",
+                &[
+                    json!(root_id),
+                    json!(""),
+                    json!(r"(a+)+\1$"),
+                    json!("b"),
+                    json!({ "regex": true }),
+                ],
+            )
+            .unwrap()
+            .unwrap();
+        let evil_entry = evil_preview
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["relativePath"] == "evil.txt")
+            .expect("evil.txt timeout entry");
+        assert_eq!(evil_entry["regexTimedOut"], true);
+
+        let evil_apply = svc
+            .handle_invoke(
+                "fs:applyReplaceInFile",
+                &[
+                    json!(root_id),
+                    json!("evil.txt"),
+                    json!(r"(a+)+\1$"),
+                    json!("b"),
+                    json!({ "regex": true }),
+                ],
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(evil_apply["reason"], "regex-timeout");
+
+        let _ = fs::remove_dir_all(&project);
+        let _ = fs::remove_dir_all(&user_data);
+    }
+
+    #[test]
+    fn a_long_line_does_not_count_as_a_regex_timeout() {
+        let line = "const alpha=bar(12em,$x);b.baz;return someLongIdentifier+value;".repeat(15_800);
+        assert!((990_000..1_000_000).contains(&line.len()));
+        // Generous, because this only checks that no limit but the clock stops the search.
+        let deadline = Instant::now() + Duration::from_secs(120);
+        for query in [
+            r"(?<!\.)foo",
+            r"(?!a)\d+px",
+            r"\b(\w+)\s+\1\b",
+            r"(\w+) \1",
+            r"\d+px",
+        ] {
+            let pattern = compile_search_regex(query, true, true).unwrap();
+            let mut matches = pattern.captures_iter(&line, deadline);
+            assert!(matches.all(|m| m.is_ok()), "{query}");
+        }
+    }
+
+    #[test]
+    fn one_slow_search_stops_near_the_file_budget() {
+        let line = "const alpha=bar(12em,$x);b.baz;return someLongIdentifier+value;".repeat(3_200);
+        for query in [r"(?=.*zzz)const", r"(?!.*const)\w+"] {
+            let pattern = compile_search_regex(query, true, true).unwrap();
+            let started = Instant::now();
+            let last = pattern
+                .captures_iter(&line, started + REGEX_FILE_BUDGET)
+                .last();
+            assert!(matches!(last, Some(Err(_))), "{query}");
+            assert!(started.elapsed() < REGEX_FILE_BUDGET * 2, "{query}");
+        }
+    }
+
+    #[test]
+    fn stepping_through_a_line_finds_what_the_engine_finds() {
+        let line = "a1 áé a1a1  x\u{301}foo bar bar, ab";
+        let deadline = Instant::now() + Duration::from_secs(60);
+        for (query, is_linear) in [
+            (r"\w+", true),
+            (r"(?=\w)", true),
+            (r"(?<=a)\d?", false),
+            (r"(?<!b)", false),
+            (r"(\w+) \1", false),
+            (r"(?!a)\w*", false),
+            (r"^(?=a)|(?<=b)$", false),
+        ] {
+            let pattern = compile_search_regex(query, true, true).unwrap();
+            assert_eq!(pattern.is_linear, is_linear, "{query}");
+            let range = |caps: FancyCaptures<'_, str>| {
+                let found = caps.get(0).unwrap();
+                (found.start(), found.end())
+            };
+            let engine: Vec<_> = pattern
+                .regex
+                .captures_iter(line)
+                .map(|caps| range(caps.unwrap()))
+                .collect();
+            let stepped: Vec<_> = pattern
+                .captures_iter(line, deadline)
+                .map(|caps| range(caps.ok().unwrap()))
+                .collect();
+            assert_eq!(stepped, engine, "{query}");
+            assert!(!engine.is_empty(), "{query}");
+        }
+    }
+
+    #[test]
+    fn only_the_button_that_acts_counts_in_every_dialog() {
+        use rfd::MessageDialogResult::{Cancel, Custom};
+        let pressed = |label: &str| Custom(label.to_string());
+        for language in ["en", "es"] {
+            for copy in [
+                build_delete_dialog_copy("a.ts", false, language),
+                build_profile_replace_dialog_copy(1, 1, language),
+                build_recovery_reset_dialog_copy("factory", language),
+            ] {
+                let confirm = &copy.confirm_label;
+                assert!(is_confirmed(&pressed(confirm), confirm));
+                assert!(!is_confirmed(&pressed(&copy.cancel_label), confirm));
+                assert!(!is_confirmed(&Cancel, confirm));
+            }
+            let files = ["a.ts".to_string()];
+            for copy in [
+                build_close_app_dialog_copy(&files, language),
+                build_close_tab_dialog_copy("a.ts", language),
+            ] {
+                let choice =
+                    |result| three_way_choice(&result, &copy.primary_label, &copy.secondary_label);
+                assert_eq!(choice(pressed(&copy.primary_label)), 0);
+                assert_eq!(choice(pressed(&copy.secondary_label)), 1);
+                assert_eq!(choice(pressed(&copy.cancel_label)), 2);
+                assert_eq!(choice(Cancel), 2);
+            }
+            let copy = silent_page_copy(language);
+            assert!(chose_to_close(&pressed(copy.close), copy));
+            assert!(!chose_to_close(&pressed(copy.keep), copy));
+            assert!(!chose_to_close(&pressed(copy.cancel), copy));
+            assert!(!chose_to_close(&Cancel, copy));
+        }
+    }
+
+    #[test]
+    fn the_windows_quit_prompt_asks_a_question() {
+        for (language, question) in [
+            ("en", "Do you want to save before closing?"),
+            ("es", "¿Quieres guardar antes de cerrar?"),
+        ] {
+            let mut copy = build_close_app_dialog_copy(&["a.ts".to_string()], language);
+            ask_to_save(&mut copy, language);
+            assert_eq!(copy.detail, format!("a.ts\n\n{question}"));
+        }
+    }
+
+    #[test]
+    fn native_dialog_copy_matches_the_electron_catalogs() {
+        let catalogs = [
+            (
+                "en-US",
+                include_str!("../../../src/renderer/i18n/locales/en/common.json"),
+            ),
+            (
+                "es-CO",
+                include_str!("../../../src/renderer/i18n/locales/es/common.json"),
+            ),
+        ];
+        for (language, catalog) in catalogs {
+            let catalog: Value = serde_json::from_str(catalog).unwrap();
+            let t = |key: &str, vars: &[(&str, &str)]| {
+                let text = catalog[key].as_str().expect(key).to_string();
+                vars.iter().fold(text, |text, (name, value)| {
+                    text.replace(&format!("{{{{{name}}}}}"), value)
+                })
+            };
+
+            for (is_directory, detail) in [(false, "file"), (true, "directory")] {
+                assert_eq!(
+                    build_delete_dialog_copy("a.ts", is_directory, language),
+                    ConfirmDialogCopy {
+                        title: t("dialogs.delete.title", &[]),
+                        message: t("dialogs.delete.message", &[("name", "a.ts")]),
+                        detail: t(&format!("dialogs.delete.detail.{detail}"), &[]),
+                        confirm_label: t("dialogs.actions.delete", &[]),
+                        cancel_label: t("dialogs.actions.cancel", &[]),
+                    }
+                );
+            }
+
+            let files = ["a.ts".to_string(), "b.ts".to_string()];
+            for (count, plural) in [(1, "one"), (2, "other")] {
+                assert_eq!(
+                    build_close_app_dialog_copy(&files[..count], language),
+                    ThreeWayDialogCopy {
+                        title: t("dialogs.closeApp.title", &[]),
+                        message: t(
+                            &format!("dialogs.closeApp.message_{plural}"),
+                            &[("count", &count.to_string())]
+                        ),
+                        detail: files[..count].join(", "),
+                        primary_label: t("dialogs.actions.saveAll", &[]),
+                        secondary_label: t("dialogs.actions.discard", &[]),
+                        cancel_label: t("dialogs.actions.cancel", &[]),
+                    }
+                );
+            }
+
+            assert_eq!(
+                build_close_tab_dialog_copy("a.ts", language),
+                ThreeWayDialogCopy {
+                    title: t("dialogs.closeTab.title", &[]),
+                    message: t("dialogs.closeTab.message", &[("name", "a.ts")]),
+                    detail: t("dialogs.closeTab.detail", &[]),
+                    primary_label: t("dialogs.actions.save", &[]),
+                    secondary_label: t("dialogs.actions.discard", &[]),
+                    cancel_label: t("dialogs.actions.cancel", &[]),
+                }
+            );
+
+            assert_eq!(
+                build_profile_replace_dialog_copy(3, 2, language),
+                ConfirmDialogCopy {
+                    title: t("profile.replaceConfirm.title", &[]),
+                    message: t("profile.replaceConfirm.message", &[]),
+                    detail: t(
+                        "profile.replaceConfirm.detail",
+                        &[("snippets", "3"), ("envVars", "2")]
+                    ),
+                    confirm_label: t("profile.replaceConfirm.replace", &[]),
+                    cancel_label: t("profile.replaceConfirm.cancel", &[]),
+                }
+            );
+
+            for scope in ["settings", "snippets", "envVars", "session", "factory"] {
+                let label = t(&format!("recovery.scope.{scope}"), &[]);
+                let hint = t(&format!("recovery.action.{scope}.hint"), &[]);
+                assert_eq!(
+                    build_recovery_reset_dialog_copy(scope, language),
+                    ConfirmDialogCopy {
+                        title: t("recovery.confirm.title", &[("scope", &label)]),
+                        message: t("recovery.confirm.message", &[]),
+                        detail: t("recovery.confirm.detail", &[("hint", &hint)]),
+                        confirm_label: t("recovery.confirm.reset", &[]),
+                        cancel_label: t("recovery.confirm.cancel", &[]),
+                    }
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn regex_replace_aligns_trailing_newlines_alternation_and_safety_caps() {
+        let (svc, root_id, project, user_data) = approved_project("lingua-regex-safety");
+
+        // Preview and apply agree on trailing-newline empty-line matches (^$).
+        fs::write(project.join("nl.txt"), "foo\n").unwrap();
+        let preview = svc
+            .handle_invoke(
+                "fs:replaceInFiles",
+                &[
+                    json!(root_id),
+                    json!(""),
+                    json!("^$"),
+                    json!("x"),
+                    json!({ "regex": true }),
+                ],
+            )
+            .unwrap()
+            .unwrap();
+        let nl_entry = preview
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["relativePath"] == "nl.txt")
+            .expect("nl.txt preview");
+        assert_eq!(nl_entry["totalMatches"], 1);
+        let applied = svc
+            .handle_invoke(
+                "fs:applyReplaceInFile",
+                &[
+                    json!(root_id),
+                    json!("nl.txt"),
+                    json!("^$"),
+                    json!("x"),
+                    json!({ "regex": true }),
+                ],
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(applied, json!({ "ok": true, "replaced": 1 }));
+        assert_eq!(
+            fs::read_to_string(project.join("nl.txt")).unwrap(),
+            "foo\nx"
+        );
+
+        // Case-insensitive alternation applies to every branch, not only the first.
+        fs::write(project.join("alt.txt"), "BAR\n").unwrap();
+        let alt_applied = svc
+            .handle_invoke(
+                "fs:applyReplaceInFile",
+                &[
+                    json!(root_id),
+                    json!("alt.txt"),
+                    json!("foo|bar"),
+                    json!("ok"),
+                    json!({ "regex": true, "caseSensitive": false }),
+                ],
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(alt_applied, json!({ "ok": true, "replaced": 1 }));
+
+        // Oversized fancy-regex VM program is rejected at compile time by max_prog_size.
+        let complex_pattern = "a(?=a)".repeat(4_000);
+        let complex_res = svc
+            .handle_invoke(
+                "fs:applyReplaceInFile",
+                &[
+                    json!(root_id),
+                    json!("alt.txt"),
+                    json!(complex_pattern),
+                    json!("x"),
+                    json!({ "regex": true }),
+                ],
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(complex_res["reason"], "invalid-regex");
+
+        // Oversized query (> 65_536 bytes) is rejected without compiling.
+        let huge_query = "a".repeat(70_000);
+        let huge_res = svc
+            .handle_invoke(
+                "fs:applyReplaceInFile",
+                &[
+                    json!(root_id),
+                    json!("alt.txt"),
+                    json!(huge_query),
+                    json!("x"),
+                    json!({ "regex": true }),
+                ],
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(huge_res["reason"], "invalid-regex");
+
+        // Preview breaks early on tooManyMatches instead of counting every match in a huge file.
+        fs::write(project.join("many.txt"), "a".repeat(8_000)).unwrap();
+        let many_preview = svc
+            .handle_invoke(
+                "fs:replaceInFiles",
+                &[
+                    json!(root_id),
+                    json!(""),
+                    json!("a"),
+                    json!("b"),
+                    json!({ "regex": true }),
+                ],
+            )
+            .unwrap()
+            .unwrap();
+        let many_entry = many_preview
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["relativePath"] == "many.txt")
+            .expect("many.txt preview");
+        assert_eq!(many_entry["tooManyMatches"], true);
+        assert_eq!(many_entry["totalMatches"], MAX_PROJECT_REPLACE_MATCHES + 1);
+
+        // Preview caps timed-out files across the project at 3 (MAX_REGEX_TIMEOUTS).
+        let evil_content = format!("{}!", "a".repeat(35));
+        for i in 0..5 {
+            fs::write(project.join(format!("evil_{i}.txt")), &evil_content).unwrap();
+        }
+        let timeout_preview = svc
+            .handle_invoke(
+                "fs:replaceInFiles",
+                &[
+                    json!(root_id),
+                    json!(""),
+                    json!(r"(a+)+\1$"),
+                    json!("b"),
+                    json!({ "regex": true }),
+                ],
+            )
+            .unwrap()
+            .unwrap();
+        let timed_out_count = timeout_preview
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|e| e["regexTimedOut"] == true)
+            .count();
+        assert_eq!(timed_out_count, 3);
+
+        let _ = fs::remove_dir_all(&project);
+        let _ = fs::remove_dir_all(&user_data);
     }
 }

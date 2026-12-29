@@ -1,4 +1,5 @@
 mod bundle_ops;
+mod cargo_workspace;
 mod debugger_ops;
 mod dependencies_ops;
 mod fs_ops;
@@ -9,6 +10,7 @@ mod ipc;
 mod license_ops;
 mod local_mcp;
 mod lsp_ops;
+mod project_test_reports;
 mod project_tests;
 mod protocol;
 mod runners;
@@ -280,6 +282,8 @@ enum UserEvent {
     },
     FocusMain(mpsc::SyncSender<bool>),
     CloseAllPopouts,
+    #[cfg(target_os = "macos")]
+    RequestClose,
     Exit(i32),
 }
 
@@ -602,9 +606,11 @@ impl PageLiveness {
     }
 }
 
+const MAX_PAGE_ALIVE_BYTES: usize = 4_096;
+
 /// The language in a `page-alive` message, or `None` for any other message.
 fn page_alive_language(body: &str) -> Option<Option<String>> {
-    if !body.starts_with(r#"{"kind":"page-alive""#) {
+    if body.len() > MAX_PAGE_ALIVE_BYTES || !body.starts_with(r#"{"kind":"page-alive""#) {
         return None;
     }
     let message: Value = serde_json::from_str(body).ok()?;
@@ -817,6 +823,64 @@ fn dispatch_wire_body(
     }
 }
 
+#[cfg(target_os = "macos")]
+const MACOS_QUIT_MENU_ID: &str = "lingua.quit";
+
+/// Build the standard macOS menu bar so WKWebView clipboard and undo/redo shortcuts
+/// (`Cmd+C/V/X/A/Z/Shift+Z`) route through Cocoa's responder chain.
+/// Uses a custom Quit item instead of `PredefinedMenuItem::quit` so `Cmd+Q` runs
+/// the unsaved-changes close guard and `DesktopState::shutdown`.
+#[cfg(target_os = "macos")]
+fn build_macos_menu() -> Result<muda::Menu, muda::Error> {
+    use muda::accelerator::{Accelerator, Code, Modifiers};
+    use muda::{Menu, MenuItem, PredefinedMenuItem, Submenu};
+
+    let menu = Menu::new();
+    let quit_item = MenuItem::with_id(
+        MACOS_QUIT_MENU_ID,
+        "Quit Lingua",
+        true,
+        Some(Accelerator::new(Modifiers::META, Code::KeyQ)),
+    );
+    let app_menu = Submenu::new("Lingua", true);
+    app_menu.append_items(&[
+        &PredefinedMenuItem::about(Some("About Lingua"), None),
+        &PredefinedMenuItem::separator(),
+        &PredefinedMenuItem::services(None),
+        &PredefinedMenuItem::separator(),
+        &PredefinedMenuItem::hide(None),
+        &PredefinedMenuItem::hide_others(None),
+        &PredefinedMenuItem::show_all(None),
+        &PredefinedMenuItem::separator(),
+        &quit_item,
+    ])?;
+
+    let file_menu = Submenu::new("File", true);
+    file_menu.append(&PredefinedMenuItem::close_window(None))?;
+
+    let edit_menu = Submenu::new("Edit", true);
+    edit_menu.append_items(&[
+        &PredefinedMenuItem::undo(None),
+        &PredefinedMenuItem::redo(None),
+        &PredefinedMenuItem::separator(),
+        &PredefinedMenuItem::cut(None),
+        &PredefinedMenuItem::copy(None),
+        &PredefinedMenuItem::paste(None),
+        &PredefinedMenuItem::select_all(None),
+    ])?;
+
+    let window_menu = Submenu::new("Window", true);
+    window_menu.append_items(&[
+        &PredefinedMenuItem::minimize(None),
+        &PredefinedMenuItem::maximize(None),
+        &PredefinedMenuItem::separator(),
+        &PredefinedMenuItem::fullscreen(None),
+    ])?;
+
+    menu.append_items(&[&app_menu, &file_menu, &edit_menu, &window_menu])?;
+    Ok(menu)
+}
+
 fn main() {
     let options = match parse_launch_options() {
         Ok(opts) => opts,
@@ -830,6 +894,17 @@ fn main() {
 
     let event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
     let proxy = event_loop.create_proxy();
+
+    #[cfg(target_os = "macos")]
+    let _macos_menu = build_macos_menu().ok().inspect(|menu| {
+        let menu_proxy = proxy.clone();
+        muda::MenuEvent::set_event_handler(Some(Arc::new(move |event: muda::MenuEvent| {
+            if event.id.0 == MACOS_QUIT_MENU_ID {
+                let _ = menu_proxy.send_event(UserEvent::RequestClose);
+            }
+        })));
+        menu.init_for_nsapp();
+    });
 
     let push_proxy = proxy.clone();
     let push_sender: PushSender = Arc::new(move |channel, payload| {
@@ -950,6 +1025,9 @@ fn main() {
                 let mut page = ipc_page.lock().expect("page mutex");
                 page.heard();
                 if let Some(language) = page_alive_language(&body) {
+                    if let Some(lang) = language.as_deref() {
+                        ipc_state.fs.set_default_language(lang);
+                    }
                     page.language = language;
                     return;
                 }
@@ -1020,23 +1098,9 @@ fn main() {
 
     event_loop.run(move |event, target, control_flow| {
         *control_flow = ControlFlow::Wait;
-        match event {
-            Event::WindowEvent {
-                window_id,
-                event: WindowEvent::CloseRequested,
-                ..
-            } => {
-                if window_id != window.id() {
-                    let closed_id = popouts
-                        .iter()
-                        .find(|(_, (w, _))| w.id() == window_id)
-                        .map(|(k, _)| k.clone());
-                    if let Some(uid) = closed_id {
-                        popouts.remove(&uid);
-                        shutdown_state.utility_popout.notify_closed(&uid);
-                    }
-                    return;
-                }
+        let request_main_close =
+            |popouts: &mut HashMap<String, (tao::window::Window, wry::WebView)>,
+             control_flow: &mut ControlFlow| {
                 let step = if is_smoke_probe {
                     CloseStep::Close
                 } else {
@@ -1056,6 +1120,29 @@ fn main() {
                         close_push("app:before-close", Value::Null);
                     }
                 }
+            };
+        match event {
+            Event::WindowEvent {
+                window_id,
+                event: WindowEvent::CloseRequested,
+                ..
+            } => {
+                if window_id != window.id() {
+                    let closed_id = popouts
+                        .iter()
+                        .find(|(_, (w, _))| w.id() == window_id)
+                        .map(|(k, _)| k.clone());
+                    if let Some(uid) = closed_id {
+                        popouts.remove(&uid);
+                        shutdown_state.utility_popout.notify_closed(&uid);
+                    }
+                    return;
+                }
+                request_main_close(&mut popouts, control_flow);
+            }
+            #[cfg(target_os = "macos")]
+            Event::UserEvent(UserEvent::RequestClose) => {
+                request_main_close(&mut popouts, control_flow);
             }
             Event::UserEvent(UserEvent::DeliverJs(script)) => {
                 let _ = webview.evaluate_script(&script);
@@ -1204,6 +1291,10 @@ fn main() {
                 popouts.clear();
                 shutdown_state.shutdown();
                 *control_flow = ControlFlow::ExitWithCode(code);
+            }
+            Event::LoopDestroyed => {
+                popouts.clear();
+                shutdown_state.shutdown();
             }
             _ => {}
         }
@@ -1388,5 +1479,14 @@ mod tests {
         drop(waiting);
         keep_if_awaited(&mut open, "uuid".to_string(), (), &reply);
         assert_eq!(open.keys().collect::<Vec<_>>(), ["json"]);
+    }
+
+    #[test]
+    fn page_alive_ignores_oversized_bodies() {
+        let huge = format!(
+            r#"{{"kind":"page-alive","language":"es","pad":"{}"}}"#,
+            "x".repeat(8192)
+        );
+        assert_eq!(page_alive_language(&huge), None);
     }
 }

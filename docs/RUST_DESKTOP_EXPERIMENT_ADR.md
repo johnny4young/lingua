@@ -25,24 +25,40 @@ migration.
 
 ## Current state
 
-- Hosted CI (`rust-desktop` on Linux and `windows-path-hardening` on Windows)
-  checks `wry-bridge.js` drift, `cargo fmt --check`, `cargo clippy -D warnings`,
-  and `cargo test` for `rust/desktop`, in addition to license auditing.
-- Live WebView `--smoke-probe` has been verified on macOS; interactive GUI
-  parity on Windows and Linux still needs manual confirmation.
-- No startup, memory or size comparison with Electron is recorded here, so this
-  ADR claims no gain.
+- Hosted CI (`rust-desktop` on Linux, `windows-path-hardening` on Windows, and
+  `desktop-bundles-macos` on macOS dispatch) checks `wry-bridge.js` drift,
+  `cargo fmt --check`, `cargo clippy -D warnings`, and `cargo test` for
+  `rust/desktop`, in addition to license auditing.
+- Live WebView `--smoke-probe` has been verified on macOS (including the native
+  macOS Edit/File/Window menu bar via `muda`); interactive GUI parity on Windows
+  and Linux still needs manual confirmation.
+- Baseline local macOS (`arm64`) measurement via `pnpm run bench:desktop:rust --runs=3`:
+  - Host binary vs Electron runtime on disk: `8.34 MiB` (`rust/desktop` LTO
+    release binary) vs `257.86 MiB` (`node_modules/electron/dist`).
+  - Combined shell + `.vite/renderer/main_window` (`155.99 MiB`): `164.34 MiB`
+    vs `413.85 MiB`.
+  - Cold launch + full live IPC `--smoke-probe` (median of 3): `2403.3 ms`;
+    host-process peak RSS (excluding the separate OS-managed WKWebView
+    WebContent XPC process): `105.52 MiB`.
+- Project test runs parse per-test structured cases (`cases` / `casesTruncated`)
+  for Cargo, Go (`go test -json`), pytest (`junit_family=xunit1`), Vitest, and
+  Jest with project-root path containment and assertion `expected`/`received`
+  extraction. In a Cargo workspace, `cargo metadata` maps each test binary to
+  its member, so file and single-test runs reach only that package and target.
+  When the members cannot be read, those runs are refused and full runs still work.
+- Regex replace preview and apply use `fancy-regex` with a 2-second budget per
+  file, supporting lookaround and backreferences and reporting `regexTimedOut`
+  / `regex-timeout` when a search exceeds it.
+- Native confirmation dialogs (delete, unsaved app/tab close, profile replace,
+  recovery reset, and silent-page close) localize titles, messages, details, and
+  button labels in English and Latin American Spanish (`es`). On Windows the
+  labels need comctl32 version 6, which `build.rs` requests by embedding
+  `windows.manifest` in MSVC builds; a GNU build does not start without it.
 
 Known gaps against the Electron app:
 
 - The preview iframe is blocked on Linux, where the WebView does not report
   which frame sent an IPC message.
-- Project test runs return the command output without per-test results.
-- The regex replace preview shows no matches, and no error, for patterns with
-  lookaround or backreferences.
-- The native save and discard buttons and the delete dialog are always in English.
-- The macOS Edit menu, and the clipboard shortcuts that depend on it, are
-  unconfirmed.
 - Go and Rust debugging has no DAP stepping. Python steps through an embedded
   `bdb` driver.
 - Local SQL has no native DuckDB engine. `sql-local:status` reports it as
@@ -51,7 +67,8 @@ Known gaps against the Electron app:
 - Database connections can be saved, exported and tested, but no engine runs
   their queries, SQLite included. A test checks the file, or DNS and TCP, and
   does not cover SSH or Cloudflare D1. There is no introspection, streaming, write estimate, row edit, remote staging, file
-  or `.env` import, or SSH tunnel, and passwords last only for the session.
+  or `.env` import, or SSH tunnel, and passwords last only for the session
+  (no OS Keychain persistence yet).
 
 ## Before a promotion decision
 

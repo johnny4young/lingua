@@ -3,6 +3,8 @@ use std::fs;
 use std::path::Path;
 
 fn main() {
+    embed_windows_manifest();
+
     let repo_root = Path::new("../..");
     let pkg_path = repo_root.join("package.json");
     println!("cargo:rerun-if-changed={}", pkg_path.display());
@@ -73,6 +75,23 @@ fn main() {
 
     let license_server = resolve_build_time_env_var(&file_env, "LINGUA_LICENSE_SERVER_URL");
     emit_env("LINGUA_DESKTOP_LICENSE_SERVER_URL", &license_server);
+}
+
+/// rfd's custom buttons import `TaskDialogIndirect`, which only comctl32 version 6 has. Without
+/// this manifest Windows loads version 5 and no binary starts, test binaries included.
+fn embed_windows_manifest() {
+    println!("cargo:rerun-if-changed=windows.manifest");
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
+        return;
+    }
+    if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() != Ok("msvc") {
+        println!("cargo:warning=windows.manifest is embedded only by the MSVC linker");
+        return;
+    }
+    let folder = std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR");
+    let manifest = Path::new(&folder).join("windows.manifest");
+    println!("cargo:rustc-link-arg=/MANIFEST:EMBED");
+    println!("cargo:rustc-link-arg=/MANIFESTINPUT:{}", manifest.display());
 }
 
 fn resolve_build_time_env_var(file_env: &HashMap<String, String>, name: &str) -> String {
