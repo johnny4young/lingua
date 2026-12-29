@@ -157,7 +157,7 @@ const SMOKE_PROBE_SCRIPT: &str = r#"
         httpPrivateBlocked.kind === 'network-error' &&
         badLicense &&
         badLicense.ok === false &&
-        badLicense.error === 'malformed' &&
+        badLicense.reason === 'malformed' &&
         lspGoStatus &&
         lspGoStatus.kind === 'unknown' &&
         lspRustStatus &&
