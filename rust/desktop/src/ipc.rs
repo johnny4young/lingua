@@ -133,7 +133,12 @@ impl DesktopState {
         ));
         let utility_popout = Arc::new(UtilityPopoutService::new(popout_host, push));
         let debugger = Arc::new(DebuggerService::new(Arc::clone(&sandbox)));
-        let sql = Arc::new(SqlService::new(user_data_dir.clone(), sandbox, dialogs));
+        let sql = Arc::new(SqlService::new(
+            user_data_dir.clone(),
+            sandbox,
+            dialogs,
+            Arc::clone(&license),
+        ));
         Self {
             user_data_dir,
             #[cfg(test)]

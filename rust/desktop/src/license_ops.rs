@@ -101,6 +101,14 @@ impl LicenseService {
         })
     }
 
+    /// Whether the stored token grants a paid plan right now.
+    pub fn is_paid(&self) -> bool {
+        let guard = self.state.lock().expect("license mutex");
+        let status = self.verify_status(guard.token.as_deref());
+        matches!(status["kind"].as_str(), Some("active" | "grace"))
+            && status["verification"]["payload"]["tier"] != "free"
+    }
+
     fn snapshot(&self) -> Value {
         let guard = self.state.lock().expect("license mutex");
         self.build_snapshot(&guard)
@@ -556,6 +564,7 @@ mod tests {
             .unwrap();
         assert_eq!(applied["ok"], true);
         assert_eq!(applied["data"]["status"]["kind"], "active");
+        assert!(svc.is_paid());
 
         // Tampered token fails signature verification with `reason`.
         let tampered = format!("{}x", valid_token);
@@ -623,6 +632,7 @@ mod tests {
         let cleared = svc.handle_invoke("license:clear", &[]).unwrap().unwrap();
         assert_eq!(cleared["ok"], true);
         assert_eq!(cleared["data"]["snapshot"]["status"]["kind"], "free");
+        assert!(!svc.is_paid());
 
         let _ = fs::remove_dir_all(&dir);
     }

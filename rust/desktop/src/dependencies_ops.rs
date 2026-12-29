@@ -14,14 +14,18 @@ use crate::fs_permissions::{
     FsSandbox, is_path_within_project, normalize_lexical_path, without_macos_temp_firmlink,
 };
 use crate::ipc::generate_uuid_v4;
-use crate::runners::{ActiveRun, ChildEnd, build_runner_env, find_executable, supervise_child};
+use crate::runners::{
+    ActiveRun, ChildEnd, build_runner_env, find_executable, run_command_bounded, supervise_child,
+};
 use crate::utf8_stream::{append_bounded, stream_text};
 
 const MAX_SPECIFIERS: usize = 64;
 const MAX_INSTALL_OUTPUT_BYTES: usize = 256 * 1024;
 const PROJECT_INSTALL_TIMEOUT: Duration = Duration::from_secs(300);
+/// rustup may fetch the toolchain a project pins before cargo answers.
+const CARGO_LOCATE_TIMEOUT: Duration = Duration::from_secs(60);
 const SCRATCHPAD_TIMEOUT: Duration = Duration::from_secs(120);
-const SCRATCHPAD_DIR_NAME: &str = "scratchpad-packages";
+pub(crate) const SCRATCHPAD_DIR_NAME: &str = "scratchpad-packages";
 
 const NPM_INSTALL_FILES: &[&str] = &[
     "package.json",
@@ -88,7 +92,7 @@ impl DependenciesService {
             "dependencies:scratchpad:list" => Some(Ok(self.scratchpad_list())),
             "dependencies:scratchpad:install" => Some(Ok(self.scratchpad_install(args))),
             "dependencies:scratchpad:remove" => Some(Ok(self.scratchpad_remove(args))),
-            "dependencies:scratchpad:clear" => Some(Ok(self.scratchpad_clear())),
+            "dependencies:scratchpad:clear" => Some(self.scratchpad_clear()),
             _ => None,
         }
     }
@@ -255,10 +259,12 @@ impl DependenciesService {
         let mut statuses = Map::new();
         let Some(raw_file) = file_path else {
             for spec in specifiers {
-                let status = if is_valid_npm_package_name(&spec) {
-                    "detected"
-                } else {
+                let status = if !is_valid_npm_package_name(&spec) {
                     "invalid"
+                } else if is_npm_package_installed(&self.scratchpad_dir(), &spec) {
+                    "installed"
+                } else {
+                    "detected"
                 };
                 statuses.insert(spec, Value::String(status.to_string()));
             }
@@ -287,7 +293,7 @@ impl DependenciesService {
         };
 
         let install_blocked_by = if has_package_json {
-            self.find_install_block(InstallTool::Npm, &cwd_dir)
+            self.npm_install_block(&cwd_dir)
         } else {
             None
         };
@@ -297,7 +303,8 @@ impl DependenciesService {
                 statuses.insert(spec, Value::String("invalid".to_string()));
                 continue;
             }
-            let installed = is_npm_package_installed(&cwd_dir, &spec);
+            let installed = is_npm_package_installed(&cwd_dir, &spec)
+                || (!has_package_json && is_npm_package_installed(&self.scratchpad_dir(), &spec));
             statuses.insert(
                 spec,
                 Value::String(if installed { "installed" } else { "detected" }.to_string()),
@@ -313,8 +320,13 @@ impl DependenciesService {
     }
 
     fn find_nearest_manifest_dir(&self, start_dir: &Path, manifest_name: &str) -> Option<PathBuf> {
-        let mut cursor = Some(normalize_lexical_path(start_dir));
+        let start = normalize_lexical_path(start_dir);
+        let mut cursor = Some(start.clone());
         while let Some(dir) = cursor {
+            // The file's own folder counts even when only the file was opened.
+            if dir == start && dir.join(manifest_name).is_file() {
+                return Some(dir);
+            }
             if !self.sandbox.path_inside_approved_scope(&dir)
                 || !self.sandbox.real_path_inside_approved_scope(&dir)
             {
@@ -355,30 +367,43 @@ impl DependenciesService {
                 && self.sandbox.real_path_inside_approved_scope(&real_entry))
     }
 
-    fn find_install_root(&self, tool: InstallTool, cwd: &Path) -> Option<PathBuf> {
-        let real_cwd = real_path_or_ancestor(cwd)?;
+    fn find_install_root(&self, tool: InstallTool, cwd: &Path) -> Result<Option<PathBuf>, String> {
+        let Some(real_cwd) = real_path_or_ancestor(cwd) else {
+            return Ok(None);
+        };
         let workspace_root = match tool {
             InstallTool::Npm => find_npm_workspace_root(&real_cwd),
-            InstallTool::Rust => find_cargo_workspace_root(&real_cwd),
+            InstallTool::Rust => find_cargo_workspace_root(&real_cwd)?,
             InstallTool::Go | InstallTool::Ruby => None,
         };
-        match workspace_root {
+        Ok(match workspace_root {
             Some(found) => real_path_or_ancestor(&found),
             None => Some(real_cwd),
-        }
+        })
     }
 
-    fn find_install_block(&self, tool: InstallTool, cwd: &Path) -> Option<&'static str> {
-        let real_cwd = real_path_or_ancestor(cwd)?;
-        let Some(root) = self.find_install_root(tool, cwd) else {
-            return Some("outside-link");
+    fn npm_install_block(&self, cwd: &Path) -> Option<&'static str> {
+        self.find_install_block(InstallTool::Npm, cwd)
+            .unwrap_or(Some("outside-link"))
+    }
+
+    fn find_install_block(
+        &self,
+        tool: InstallTool,
+        cwd: &Path,
+    ) -> Result<Option<&'static str>, String> {
+        let (Some(real_cwd), Some(root)) = (
+            real_path_or_ancestor(cwd),
+            self.find_install_root(tool, cwd)?,
+        ) else {
+            return Ok(Some("outside-link"));
         };
         if root != real_cwd
             && (!self.sandbox.path_inside_approved_scope(&root)
                 || !self.sandbox.real_path_inside_approved_scope(&root)
                 || self.sandbox.is_blocked_lexical_or_real(&root))
         {
-            return Some("unopened-folder");
+            return Ok(Some("unopened-folder"));
         }
         let mut dirs = vec![cwd.to_path_buf()];
         if root != real_cwd {
@@ -387,11 +412,11 @@ impl DependenciesService {
         for dir in dirs {
             for file in tool.install_files() {
                 if !self.is_entry_contained(&dir.join(file)) {
-                    return Some("outside-link");
+                    return Ok(Some("outside-link"));
                 }
             }
         }
-        None
+        Ok(None)
     }
 
     fn has_outside_link(&self, folder: &Path, seen: &mut HashSet<PathBuf>) -> bool {
@@ -435,7 +460,7 @@ impl DependenciesService {
     }
 
     fn has_outside_npm_member(&self, cwd: &Path) -> bool {
-        let Some(root) = self.find_install_root(InstallTool::Npm, cwd) else {
+        let Ok(Some(root)) = self.find_install_root(InstallTool::Npm, cwd) else {
             return true;
         };
         let mut seen = HashSet::new();
@@ -523,7 +548,7 @@ impl DependenciesService {
             );
         };
 
-        if let Some(block) = self.find_install_block(InstallTool::Npm, &project_dir) {
+        if let Some(block) = self.npm_install_block(&project_dir) {
             return failed_js_install(
                 &specifiers,
                 "no-package-json",
@@ -655,8 +680,18 @@ impl DependenciesService {
             });
         };
 
-        if let Some(block) = self.find_install_block(tool, &project_dir) {
-            return blocked_native_install(block);
+        match self.find_install_block(tool, &project_dir) {
+            Ok(None) => {}
+            Ok(Some(block)) => return blocked_native_install(block),
+            Err(message) => {
+                return json!({
+                    "status": "error",
+                    "stdout": "",
+                    "stderr": "",
+                    "exitCode": -1,
+                    "error": message,
+                });
+            }
         }
 
         let Some(bin) = find_executable(binary_name) else {
@@ -837,16 +872,12 @@ impl DependenciesService {
         })
     }
 
-    fn scratchpad_clear(&self) -> Value {
+    fn scratchpad_clear(&self) -> Result<Value, String> {
         let _cache_guard = self.scratchpad_lock.lock().expect("scratchpad mutex");
-        let dir = self.scratchpad_dir();
-        if dir.exists() {
-            let _ = fs::remove_dir_all(&dir);
+        match fs::remove_dir_all(self.scratchpad_dir()) {
+            Err(err) if err.kind() != std::io::ErrorKind::NotFound => Err(err.to_string()),
+            _ => Ok(json!({ "ok": true, "packages": [] })),
         }
-        json!({
-            "ok": true,
-            "packages": Vec::<Value>::new(),
-        })
     }
 }
 
@@ -867,82 +898,85 @@ fn real_path_or_ancestor(path: &Path) -> Option<PathBuf> {
     }
 }
 
+/// Folder patterns as npm reads them, except that an excluded folder still counts as a member.
+fn npm_workspace_patterns(dir: &Path) -> Vec<String> {
+    let manifest = fs::read_to_string(dir.join("package.json"))
+        .ok()
+        // npm accepts a byte order mark.
+        .and_then(|raw| serde_json::from_str::<Value>(raw.trim_start_matches('\u{feff}')).ok());
+    let Some(workspaces) = manifest.as_ref().and_then(|m| m.get("workspaces")) else {
+        return Vec::new();
+    };
+    let patterns = workspaces
+        .as_array()
+        .or_else(|| workspaces["packages"].as_array());
+    patterns
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(|pattern| {
+            let pattern = pattern.replace('\\', "/");
+            let pattern = pattern.trim_start_matches('!');
+            let pattern = pattern
+                .strip_prefix('.')
+                .filter(|p| p.starts_with('/'))
+                .unwrap_or(pattern);
+            pattern.trim_matches('/').to_string()
+        })
+        .collect()
+}
+
 fn find_npm_workspace_root(real_cwd: &Path) -> Option<PathBuf> {
-    let mut cursor = real_cwd.parent().map(Path::to_path_buf);
-    while let Some(dir) = cursor {
-        let pkg = dir.join("package.json");
-        if pkg.is_file()
-            && let Ok(raw) = fs::read_to_string(&pkg)
-            && let Ok(val) = serde_json::from_str::<Value>(&raw)
-            && val.get("workspaces").is_some_and(|w| {
-                w.as_array().is_some_and(|a| !a.is_empty())
-                    || w.get("packages")
-                        .and_then(Value::as_array)
-                        .is_some_and(|a| !a.is_empty())
-            })
-        {
-            return Some(dir);
-        }
-        cursor = dir.parent().map(Path::to_path_buf);
-    }
-    None
+    real_cwd
+        .ancestors()
+        .skip(1)
+        .find(|dir| !npm_workspace_patterns(dir).is_empty())
+        .map(Path::to_path_buf)
 }
 
-fn find_cargo_workspace_root(real_cwd: &Path) -> Option<PathBuf> {
-    let mut cursor = real_cwd.parent().map(Path::to_path_buf);
-    while let Some(dir) = cursor {
-        let manifest = dir.join("Cargo.toml");
-        if manifest.is_file()
-            && let Ok(raw) = fs::read_to_string(&manifest)
-            && raw
-                .lines()
-                .any(|line| line.trim().starts_with("[workspace]"))
-        {
-            return Some(dir);
+/// Asks cargo, so its own TOML, `exclude` and `package.workspace` rules apply.
+/// `None` when cargo is not installed.
+fn find_cargo_workspace_root(real_cwd: &Path) -> Result<Option<PathBuf>, String> {
+    let Some(cargo) = find_executable("cargo") else {
+        return Ok(None);
+    };
+    let out = run_command_bounded(
+        &cargo,
+        &["locate-project", "--workspace", "--message-format", "plain"],
+        Some(real_cwd),
+        &build_runner_env(None, false),
+        None,
+        CARGO_LOCATE_TIMEOUT,
+        None,
+    )?;
+    let manifest = Path::new(out.stdout.trim());
+    match manifest.parent() {
+        Some(root) if out.exit_code == 0 && manifest.is_absolute() => Ok(Some(root.to_path_buf())),
+        _ if out.stderr.trim().is_empty() => {
+            Err("cargo did not report a workspace root.".to_string())
         }
-        cursor = dir.parent().map(Path::to_path_buf);
+        _ => Err(out.stderr.trim().to_string()),
     }
-    None
 }
 
+/// Folders directly in `root`, or `root` itself, that hold every member npm can write to.
 fn list_npm_workspace_folders(root: &Path) -> Vec<PathBuf> {
-    let pkg = root.join("package.json");
-    let Ok(raw) = fs::read_to_string(pkg) else {
-        return Vec::new();
-    };
-    let Ok(val) = serde_json::from_str::<Value>(&raw) else {
-        return Vec::new();
-    };
-    let patterns: Vec<&str> = match val.get("workspaces") {
-        Some(Value::Array(arr)) => arr.iter().filter_map(Value::as_str).collect(),
-        Some(Value::Object(obj)) => obj
-            .get("packages")
-            .and_then(Value::as_array)
-            .map(|arr| arr.iter().filter_map(Value::as_str).collect())
-            .unwrap_or_default(),
-        _ => Vec::new(),
-    };
-    let mut folders = Vec::new();
-    for pattern in patterns {
-        let trimmed = pattern.trim().trim_start_matches("./");
-        if trimmed.is_empty() || trimmed.starts_with('!') || trimmed.contains("..") {
-            continue;
-        }
-        let base = trimmed
-            .split('*')
-            .next()
-            .unwrap_or("")
-            .trim_end_matches('/');
-        let candidate = if base.is_empty() {
-            root.to_path_buf()
-        } else {
-            root.join(base)
-        };
-        if fs::symlink_metadata(&candidate).is_ok() {
-            folders.push(candidate);
-        }
-    }
-    folders
+    npm_workspace_patterns(root)
+        .iter()
+        .map(|pattern| {
+            let first = pattern.split('/').next().unwrap_or("");
+            // Braces can spell `..`, so neither is trusted to stay in the first folder.
+            let is_plain = !first.is_empty()
+                && !first.contains(['*', '?', '[', ']', '(', ')', '!', '+'])
+                && !pattern.contains("..")
+                && !pattern.contains('{');
+            if is_plain {
+                root.join(first)
+            } else {
+                root.to_path_buf()
+            }
+        })
+        .collect()
 }
 
 fn blocked_native_install(block: &str) -> Value {
@@ -1342,7 +1376,8 @@ mod tests {
             "[package]\nname = \"app\"\nversion = \"0.1.0\"\n",
         )
         .expect("child cargo");
-        let rust_file = child_pkg.join("main.rs");
+        let rust_file = child_pkg.join("src/main.rs");
+        fs::create_dir_all(child_pkg.join("src")).expect("src");
         fs::write(&rust_file, "fn main() {}\n").expect("rust file");
         let blocked_cargo = svc
             .handle_invoke(
@@ -1444,5 +1479,122 @@ mod tests {
             )]
         );
         let _ = fs::remove_dir_all(&user_data);
+    }
+
+    fn service(name: &str) -> (DependenciesService, Arc<FsSandbox>, PathBuf) {
+        let base = env::temp_dir().join(format!("lingua-dep-{name}-{}", generate_uuid_v4()));
+        fs::create_dir_all(&base).unwrap();
+        let base =
+            without_macos_temp_firmlink(&normalize_lexical_path(&fs::canonicalize(&base).unwrap()));
+        let sandbox = Arc::new(FsSandbox::new(&base.join("data")));
+        let push: PushSender = Arc::new(|_, _| {});
+        let svc = DependenciesService::new(base.join("data"), Arc::clone(&sandbox), push);
+        (svc, sandbox, base)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn npm_members_linked_outside_block_an_install() {
+        let (svc, sandbox, base) = service("members");
+        let (root, outside) = (base.join("mono"), base.join("outside"));
+        fs::create_dir_all(root.join("packages")).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+        std::os::unix::fs::symlink(&outside, root.join("packages/lib-x")).unwrap();
+        sandbox.remember_approved_root(&root);
+        for pattern in [
+            "packages/*",
+            "packages/lib-*",
+            "pack*/*",
+            "packages/{app,lib-x}",
+            "{apps,packages}/*",
+            "!packages/lib-x",
+            "./apps/../packages/*",
+        ] {
+            let manifest = json!({ "workspaces": [pattern] }).to_string();
+            for text in [manifest.clone(), format!("\u{feff}{manifest}")] {
+                fs::write(root.join("package.json"), text).unwrap();
+                assert!(svc.has_outside_npm_member(&root), "{pattern}");
+            }
+        }
+        fs::write(root.join("package.json"), r#"{"workspaces":["apps/*"]}"#).unwrap();
+        assert!(!svc.has_outside_npm_member(&root));
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn cargo_decides_which_workspace_an_install_changes() {
+        let (svc, sandbox, base) = service("cargo");
+        let write = |path: &str, text: &str| {
+            let path = base.join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        };
+        let package = |name: &str| format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\n");
+        write("ws/Cargo.toml", "[workspace]\nmembers = [\"../linked\"]\n");
+        write(
+            "linked/Cargo.toml",
+            &format!("{}workspace = \"../ws\"\n", package("linked")),
+        );
+        write("linked/src/lib.rs", "");
+        write(
+            "ws/own/Cargo.toml",
+            &format!("{}[workspace]\n", package("own")),
+        );
+        write("ws/own/src/lib.rs", "");
+        let (linked, own) = (base.join("linked"), base.join("ws/own"));
+        sandbox.remember_approved_root(&linked);
+        sandbox.remember_approved_root(&own);
+        let block = |dir: &Path| svc.find_install_block(InstallTool::Rust, dir).unwrap();
+        assert_eq!(block(&linked), Some("unopened-folder"));
+        assert_eq!(block(&own), None);
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn a_file_opened_alone_uses_the_manifest_beside_it() {
+        let (svc, sandbox, base) = service("alone");
+        let file = base.join("app/index.ts");
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(&file, "").unwrap();
+        fs::write(base.join("app/package.json"), "{}").unwrap();
+        fs::write(base.join("package.json"), "{}").unwrap();
+        sandbox.remember_approved_file(&file);
+        let resolve = || svc.resolve_js(&[json!(["zod"]), json!(file.to_string_lossy())]);
+        assert_eq!(resolve()["hasPackageJson"], true);
+        // Folders above it were never opened.
+        fs::remove_file(base.join("app/package.json")).unwrap();
+        assert_eq!(resolve()["hasPackageJson"], false);
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn scratchpad_packages_count_as_installed_without_a_project() {
+        let (svc, sandbox, base) = service("cache");
+        let package = base.join("data/scratchpad-packages/node_modules/zod/package.json");
+        fs::create_dir_all(package.parent().unwrap()).unwrap();
+        fs::write(package, "{}").unwrap();
+        let file = base.join("app/index.ts");
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(&file, "").unwrap();
+        sandbox.remember_approved_file(&file);
+        let status = |args: &[Value]| svc.resolve_js(args)["statuses"]["zod"].clone();
+        let saved = [json!(["zod"]), json!(file.to_string_lossy())];
+        assert_eq!(status(&[json!(["zod"])]), "installed");
+        assert_eq!(status(&saved), "installed");
+        fs::write(base.join("app/package.json"), "{}").unwrap();
+        assert_eq!(status(&saved), "detected");
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn a_scratchpad_cache_that_stays_is_not_reported_as_cleared() {
+        let (svc, _, base) = service("clear");
+        let clear = || svc.handle_invoke("dependencies:scratchpad:clear", &[]);
+        fs::create_dir_all(base.join("data")).unwrap();
+        fs::write(base.join("data/scratchpad-packages"), "").unwrap();
+        assert!(clear().unwrap().is_err());
+        fs::remove_file(base.join("data/scratchpad-packages")).unwrap();
+        assert_eq!(clear().unwrap().unwrap()["ok"], true);
+        let _ = fs::remove_dir_all(&base);
     }
 }

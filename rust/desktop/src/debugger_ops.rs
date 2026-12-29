@@ -13,6 +13,7 @@ use serde_json::{Map, Value, json};
 
 use crate::fs_permissions::{FsSandbox, is_safe_entry_name};
 use crate::ipc::generate_uuid_v4;
+use crate::project_tests::venv_python;
 use crate::runners::{
     build_runner_env, create_private_temp_dir, find_executable, kill_process_tree,
 };
@@ -38,6 +39,14 @@ import traceback
 PROTOCOL_OUT = os.fdopen(os.dup(sys.stdout.fileno()), "w", encoding="utf-8", buffering=1)
 PROTOCOL_IN = os.fdopen(os.dup(sys.stdin.fileno()), "r", encoding="utf-8")
 
+# Child processes inherit fds 0 to 2, so those must not reach the protocol pipes.
+CHILD_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "child-output")
+os.dup2(os.open(os.devnull, os.O_RDONLY), 0)
+CHILD_WRITE = os.open(CHILD_FILE, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+os.dup2(CHILD_WRITE, 1)
+os.dup2(CHILD_WRITE, 2)
+CHILD_OUT = open(CHILD_FILE, "r", encoding="utf-8", errors="replace")
+
 class BoundedBuffer(io.StringIO):
     def __init__(self, limit=262144):
         super().__init__()
@@ -55,6 +64,7 @@ class BoundedBuffer(io.StringIO):
         return super().write(take)
 
     def drain(self):
+        self.write(CHILD_OUT.read(self.limit + 1))
         text = self.getvalue()
         trunc = self.truncated
         self.seek(0)
@@ -101,8 +111,8 @@ class LinguaDebugger(bdb.Bdb):
             try:
                 val = eval(expr, frame.f_globals, frame.f_locals)
                 out[expr] = {"value": repr(val)[:512]}
-            except Exception as exc:
-                out[expr] = {"error": str(exc)[:256]}
+            except BaseException as exc:
+                out[expr] = {"error": (str(exc) or type(exc).__name__)[:256]}
         return out
 
     def _call_stack(self, frame):
@@ -201,6 +211,11 @@ def main():
     breakpoints = cfg.get("breakpoints", [])
     watches = cfg.get("watches", [])
     program_args = cfg.get("programArgs", [])
+    # Added only now, so project files cannot replace the modules imported above.
+    python_path = [p for p in cfg.get("pythonPath", []) if p]
+    sys.path[0:1] = [os.path.dirname(target)] + python_path
+    if python_path:
+        os.environ["PYTHONPATH"] = os.pathsep.join(python_path)
 
     capture = BoundedBuffer()
     sys.stdin = io.StringIO("")
@@ -263,24 +278,10 @@ impl ActivePythonSession {
         python_bin: &Path,
         driver_file: &Path,
         cwd: &Path,
-        extra_pythonpath: Option<&Path>,
-        user_env: Option<&HashMap<String, String>>,
+        env_map: HashMap<String, String>,
         root_id: Option<String>,
         temp_dir: PathBuf,
     ) -> Result<Self, String> {
-        let mut env_map = build_runner_env(user_env, false);
-        if let Some(pp) = extra_pythonpath {
-            let pp_str = pp.to_string_lossy().into_owned();
-            let combined = match env_map.get("PYTHONPATH") {
-                Some(existing) if !existing.is_empty() => {
-                    let sep = if cfg!(windows) { ";" } else { ":" };
-                    format!("{pp_str}{sep}{existing}")
-                }
-                _ => pp_str,
-            };
-            env_map.insert("PYTHONPATH".to_string(), combined);
-        }
-
         let mut cmd = Command::new(python_bin);
         cmd.env_clear()
             .envs(env_map)
@@ -630,7 +631,8 @@ impl DebuggerService {
             }
         }
 
-        let Some(python_bin) = find_python_executable() else {
+        let project_python = cwd.as_deref().and_then(venv_python);
+        let Some(python_bin) = project_python.or_else(find_python_executable) else {
             return debug_error("binary-missing", "Python 3 binary not found on PATH.");
         };
 
@@ -641,22 +643,29 @@ impl DebuggerService {
                 "Failed to create debugger staging directory.",
             );
         }
-        let target_file = temp_dir.join(&file_name);
-        let driver_file = temp_dir.join(format!("_lingua_bdb_driver_{}.py", generate_uuid_v4()));
-        if fs::write(&target_file, source).is_err()
+        // Python puts the driver's folder first on its path, so the program lives in another one.
+        let program_dir = temp_dir.join("program");
+        let target_file = program_dir.join(&file_name);
+        let driver_file = temp_dir.join("driver.py");
+        if fs::create_dir(&program_dir).is_err()
+            || fs::write(&target_file, source).is_err()
             || fs::write(&driver_file, PYTHON_BDB_DRIVER).is_err()
         {
             let _ = fs::remove_dir_all(&temp_dir);
             return debug_error("command-failed", "Failed to write debugger staging files.");
         }
 
-        let effective_cwd = cwd.as_deref().unwrap_or(&temp_dir);
+        let effective_cwd = cwd.as_deref().unwrap_or(&program_dir);
+        let mut env_map = build_runner_env(user_env.as_ref(), false);
+        let mut python_path: Vec<PathBuf> = cwd.iter().cloned().collect();
+        if let Some(own) = env_map.remove("PYTHONPATH") {
+            python_path.extend(env::split_paths(&own));
+        }
         let session = match ActivePythonSession::spawn(
             &python_bin,
             &driver_file,
             effective_cwd,
-            cwd.as_deref(),
-            user_env.as_ref(),
+            env_map,
             root_id,
             temp_dir.clone(),
         ) {
@@ -675,12 +684,25 @@ impl DebuggerService {
             }
         }
 
+        // A project revoked before the insert found no session to stop.
+        if let Some(id) = &session.root_id
+            && self.sandbox.resolve_capability_path(id, "").is_err()
+        {
+            self.remove_session_if_same(&session_id, &session);
+            session.terminate();
+            return debug_error(
+                "unapproved-path",
+                "Debug working directory is outside the approved project.",
+            );
+        }
+
         let init_msg = json!({
             "target": target_file.to_string_lossy(),
             "tabId": tab_id,
             "breakpoints": breakpoints,
             "watches": watches,
             "programArgs": program_args,
+            "pythonPath": python_path,
         });
         let reply = session.send_and_read(&init_msg, DEBUG_COMMAND_TIMEOUT);
         self.settle(&session_id, &session, reply)
@@ -1057,5 +1079,115 @@ mod tests {
         }
 
         let _ = fs::remove_dir_all(&user_data);
+    }
+
+    fn project(name: &str) -> (DebuggerService, Arc<FsSandbox>, String, PathBuf) {
+        let root = env::temp_dir().join(format!("lingua-dbg-{name}-{}", generate_uuid_v4()));
+        fs::create_dir_all(&root).unwrap();
+        let sandbox = Arc::new(FsSandbox::new(&root.join("data")));
+        let (root_id, _) = sandbox.mint_root(&root);
+        (
+            DebuggerService::new(Arc::clone(&sandbox)),
+            sandbox,
+            root_id,
+            root,
+        )
+    }
+
+    fn start(svc: &DebuggerService, request: Value) -> Value {
+        let mut full =
+            json!({ "tabId": "t1", "fileName": "main.py", "breakpoints": [], "watches": [] });
+        for (key, value) in request.as_object().unwrap() {
+            full[key] = value.clone();
+        }
+        svc.python_start(&[full])
+    }
+
+    #[test]
+    fn child_output_and_watches_do_not_end_the_session() {
+        if find_python_executable().is_none() {
+            return;
+        }
+        let (svc, _, _, root) = project("child");
+        let paused = start(
+            &svc,
+            json!({
+                "source": "import subprocess, sys\nsubprocess.run([sys.executable, '-c', 'print(\"child\")'])\ny = 2\n",
+                "breakpoints": [3],
+                "watches": ["exit()"],
+            }),
+        );
+        assert_eq!(paused["kind"], "paused", "{paused}");
+        assert_eq!(paused["frame"]["line"], 3);
+        assert_eq!(paused["output"].as_str().unwrap().trim(), "child");
+        assert!(paused["frame"]["watchResults"]["exit()"]["error"].is_string());
+        svc.stop_all();
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_program_named_like_a_standard_module_still_starts() {
+        if find_python_executable().is_none() {
+            return;
+        }
+        let (svc, _, root_id, root) = project("shadow");
+        fs::write(root.join("bdb.py"), "raise RuntimeError('shadowed')\n").unwrap();
+        fs::write(root.join("helper.py"), "NAME = 'sibling'\n").unwrap();
+        let paused = start(
+            &svc,
+            json!({
+                "source": "import helper\nprint(helper.NAME)\n",
+                "fileName": "json.py",
+                "rootId": root_id,
+                "breakpoints": [2],
+            }),
+        );
+        assert_eq!(paused["kind"], "paused", "{paused}");
+        let done = svc.python_command(&[paused["sessionId"].clone(), json!("continue")]);
+        assert_eq!(done["output"], "sibling\n", "{done}");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_project_is_debugged_with_its_own_interpreter() {
+        use std::os::unix::fs::PermissionsExt;
+        if find_python_executable().is_none() {
+            return;
+        }
+        let (svc, _, root_id, root) = project("venv");
+        let python = root.join(".venv/bin/python");
+        fs::create_dir_all(python.parent().unwrap()).unwrap();
+        fs::write(&python, "#!/bin/sh\nFROM_VENV=yes exec python3 \"$@\"\n").unwrap();
+        fs::set_permissions(&python, fs::Permissions::from_mode(0o755)).unwrap();
+        let source = "import os\nprint(os.environ.get('FROM_VENV'))\nx = 1\n";
+        let paused = start(
+            &svc,
+            json!({ "source": source, "rootId": root_id, "breakpoints": [3] }),
+        );
+        assert_eq!(paused["output"], "yes\n", "{paused}");
+        svc.stop_all();
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_project_revoked_during_the_start_is_not_debugged() {
+        if find_python_executable().is_none() {
+            return;
+        }
+        let (svc, sandbox, root_id, root) = project("revoke");
+        let request = json!({ "source": "x = 1\n", "rootId": root_id });
+        thread::scope(|scope| {
+            // Stops the start between its project check and its registration.
+            let held = svc.python_sessions.lock().unwrap();
+            let starting = scope.spawn(|| start(&svc, request.clone()));
+            thread::sleep(Duration::from_millis(600));
+            sandbox.revoke_root(&root_id);
+            drop(held);
+            let result = starting.join().unwrap();
+            assert_eq!(result["reason"], "unapproved-path", "{result}");
+        });
+        assert!(svc.python_sessions.lock().unwrap().is_empty());
+        let _ = fs::remove_dir_all(&root);
     }
 }

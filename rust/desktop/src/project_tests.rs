@@ -607,18 +607,27 @@ fn pytest_evidence(root: &Path) -> Vec<String> {
     evidence
 }
 
-/// The project's own virtual environment first, since that is where pytest is installed.
-fn python_interpreter(root: &Path) -> Option<PathBuf> {
-    let (inside_venv, names) = if cfg!(windows) {
-        ("Scripts/python.exe", ["python", "py", "python3"].as_slice())
+/// The interpreter of the project's own virtual environment.
+pub(crate) fn venv_python(root: &Path) -> Option<PathBuf> {
+    let inside_venv = if cfg!(windows) {
+        "Scripts/python.exe"
     } else {
-        ("bin/python", ["python3", "python"].as_slice())
+        "bin/python"
     };
     [".venv", "venv"]
         .into_iter()
         .map(|venv| root.join(venv).join(inside_venv))
         .find(|python| python.is_file())
-        .or_else(|| names.iter().find_map(|name| find_executable(name)))
+}
+
+/// The virtual environment first, since that is where pytest is installed.
+fn python_interpreter(root: &Path) -> Option<PathBuf> {
+    let names = if cfg!(windows) {
+        ["python", "py", "python3"].as_slice()
+    } else {
+        ["python3", "python"].as_slice()
+    };
+    venv_python(root).or_else(|| names.iter().find_map(|name| find_executable(name)))
 }
 
 /// Invoke JS test runners directly through `node` (avoiding Windows `.cmd` / `cmd.exe`).

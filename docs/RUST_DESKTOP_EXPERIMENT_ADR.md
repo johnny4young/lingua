@@ -49,8 +49,8 @@ Known gaps against the Electron app:
   unavailable, so the renderer uses DuckDB-WASM, and folder mounts are metadata
   only.
 - Database connections can be saved, exported and tested, but no engine runs
-  their queries, SQLite included. A test checks the file, or DNS and TCP. There
-  is no introspection, streaming, write estimate, row edit, remote staging, file
+  their queries, SQLite included. A test checks the file, or DNS and TCP, and
+  does not cover SSH or Cloudflare D1. There is no introspection, streaming, write estimate, row edit, remote staging, file
   or `.env` import, or SSH tunnel, and passwords last only for the session.
 
 ## Before a promotion decision

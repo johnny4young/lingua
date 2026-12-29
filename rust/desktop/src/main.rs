@@ -274,6 +274,10 @@ enum UserEvent {
         always_on_top: bool,
         reply: mpsc::SyncSender<bool>,
     },
+    PopoutTitle {
+        utility_id: String,
+        title: String,
+    },
     FocusMain(mpsc::SyncSender<bool>),
     CloseAllPopouts,
     Exit(i32),
@@ -728,6 +732,26 @@ impl WorkerSemaphore {
     }
 }
 
+/// `set_focus` does nothing on a minimized or hidden window.
+fn bring_to_front(window: &tao::window::Window) {
+    window.set_minimized(false);
+    window.set_visible(true);
+    window.set_focus();
+}
+
+/// Keep a new window only while its opener still waits. After a timeout it was already
+/// reported as unavailable, and nothing would track it.
+fn keep_if_awaited<T>(
+    open: &mut HashMap<String, T>,
+    id: String,
+    item: T,
+    reply: &mpsc::SyncSender<bool>,
+) {
+    if reply.send(true).is_ok() {
+        open.insert(id, item);
+    }
+}
+
 /// Pop-outs only hear about pop-outs. Terminal, project and install output stays in the main window.
 fn push_event(channel: &str, script: String) -> UserEvent {
     if channel.starts_with("utility-popout:") {
@@ -873,6 +897,7 @@ fn main() {
     let renderer_root = Arc::new(options.renderer_dir);
     let protocol_root = Arc::clone(&renderer_root);
     let ipc_state = Arc::clone(&state);
+    let page_debugger = Arc::clone(&state.debugger);
     let ipc_proxy = proxy.clone();
 
     let lanes = IpcLanes::start();
@@ -909,6 +934,12 @@ fn main() {
         .with_navigation_handler(|url| is_allowed_navigation(&url))
         .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
         .with_initialization_script(&init_script)
+        .with_on_page_load_handler(move |event, _| {
+            // A reloaded page has forgotten its debug sessions, and nothing else would end them.
+            if matches!(event, wry::PageLoadEvent::Started) {
+                page_debugger.stop_all();
+            }
+        })
         .with_ipc_handler(move |request| {
             let origin_uri = request.uri().to_string();
             if !is_allowed_renderer_url(&origin_uri) {
@@ -1050,12 +1081,12 @@ fn main() {
             }) => {
                 if let Some((win, _)) = popouts.get(&utility_id) {
                     win.set_always_on_top(always_on_top);
-                    win.set_focus();
+                    bring_to_front(win);
                     let _ = reply.send(true);
                     return;
                 }
                 let Ok(pop_win) = WindowBuilder::new()
-                    .with_title(format!("Lingua — {utility_id}"))
+                    .with_title("Lingua")
                     .with_inner_size(LogicalSize::new(760.0, 640.0))
                     .with_min_inner_size(LogicalSize::new(440.0, 420.0))
                     .with_always_on_top(always_on_top)
@@ -1069,6 +1100,8 @@ fn main() {
                 let pop_ev_proxy = popout_proxy.clone();
                 let pop_sem = Arc::clone(&popout_worker_sem);
                 let sender_id = utility_id.clone();
+                let title_proxy = popout_proxy.clone();
+                let title_id = utility_id.clone();
                 let pop_url = format!("{}?utility-popout={utility_id}", build_entry_url());
                 let pop_wv_res = WebViewBuilder::new()
                     .with_custom_protocol(
@@ -1096,6 +1129,12 @@ fn main() {
                     .with_navigation_handler(|url| is_allowed_navigation(&url))
                     .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
                     .with_initialization_script(&popout_init_script)
+                    .with_document_title_changed_handler(move |title| {
+                        let _ = title_proxy.send_event(UserEvent::PopoutTitle {
+                            utility_id: title_id.clone(),
+                            title,
+                        });
+                    })
                     .with_ipc_handler(move |request| {
                         if !is_allowed_renderer_url(&request.uri().to_string()) {
                             return;
@@ -1130,8 +1169,7 @@ fn main() {
                     .build(&pop_win);
                 match pop_wv_res {
                     Ok(pop_wv) => {
-                        popouts.insert(utility_id, (pop_win, pop_wv));
-                        let _ = reply.send(true);
+                        keep_if_awaited(&mut popouts, utility_id, (pop_win, pop_wv), &reply);
                     }
                     Err(_) => {
                         let _ = reply.send(false);
@@ -1150,8 +1188,13 @@ fn main() {
                     let _ = reply.send(false);
                 }
             }
+            Event::UserEvent(UserEvent::PopoutTitle { utility_id, title }) => {
+                if let Some((win, _)) = popouts.get(&utility_id) {
+                    win.set_title(&title);
+                }
+            }
             Event::UserEvent(UserEvent::FocusMain(reply)) => {
-                window.set_focus();
+                bring_to_front(&window);
                 let _ = reply.send(true);
             }
             Event::UserEvent(UserEvent::CloseAllPopouts) => {
@@ -1334,5 +1377,16 @@ mod tests {
         }
         let event = push_event("utility-popout:theme-changed", String::new());
         assert!(matches!(event, UserEvent::BroadcastPushJs(_)));
+    }
+
+    #[test]
+    fn a_window_nobody_waits_for_is_not_kept() {
+        let mut open = HashMap::new();
+        let (reply, waiting) = mpsc::sync_channel(1);
+        keep_if_awaited(&mut open, "json".to_string(), (), &reply);
+        assert_eq!(waiting.recv(), Ok(true));
+        drop(waiting);
+        keep_if_awaited(&mut open, "uuid".to_string(), (), &reply);
+        assert_eq!(open.keys().collect::<Vec<_>>(), ["json"]);
     }
 }
