@@ -30,10 +30,12 @@ use url::Url;
 use wry::http::{Response, StatusCode, header};
 use wry::{NewWindowResponse, WebViewBuilder};
 
-use crate::fs_ops::{DialogBackend, MainThreadDispatcher, NativeDialogBackend, PushSender};
+use crate::fs_ops::{
+    DialogBackend, MainThreadDispatcher, NativeDialogBackend, PushSender, confirm_close_silent_page,
+};
 use crate::ipc::{
     DesktopState, IpcAction, SmokeProbeConfig, begin_lsp_request, desktop_platform_name,
-    handle_wire_message,
+    detect_system_languages, handle_wire_message,
 };
 use crate::lsp_ops::LspArrival;
 use crate::protocol::{DESKTOP_RENDERER_SCHEME, RENDERER_ENTRY_URL, handle_protocol_request};
@@ -360,8 +362,9 @@ fn build_initialization_script(include_smoke_probe: bool) -> String {
         "platform": desktop_platform_name(),
         "desktopSmokeEnabled": include_smoke_probe,
     });
-    let mut script =
-        format!("window.__linguaDesktopBootstrap = {bootstrap};\n{WRY_BRIDGE_SCRIPT}\n");
+    let mut script = format!(
+        "window.__linguaDesktopBootstrap = {bootstrap};\n{WRY_BRIDGE_SCRIPT}\n{PAGE_ALIVE_SCRIPT}"
+    );
     if include_smoke_probe {
         script.push_str(SMOKE_PROBE_SCRIPT);
         script.push('\n');
@@ -442,15 +445,30 @@ fn is_sandbox_frame_url(raw: &str) -> bool {
         && query.next().is_none()
 }
 
-/// Posted back by any page whose scripts still run, even while it saves or shows a prompt.
-const PAGE_ALIVE_MESSAGE: &str = r#"{"kind":"page-alive"}"#;
+/// Posted by a page whose scripts run, on request and when its language changes.
+const PAGE_ALIVE_SCRIPT: &str = "window.__linguaPageAlive = () => window.ipc.postMessage(
+  JSON.stringify({ kind: 'page-alive', language: document.documentElement?.lang }));
+new MutationObserver(() => window.__linguaPageAlive()).observe(document, {
+  attributeFilter: ['lang'], subtree: true });
+";
 const PAGE_ANSWER_LIMIT: Duration = Duration::from_secs(5);
+
+#[derive(Debug, PartialEq)]
+enum CloseStep {
+    /// The page shows its own unsaved-changes prompt.
+    AskPage,
+    /// The page is silent, so a native dialog asks the user.
+    AskUser,
+    Close,
+}
 
 /// Whether the page can still show the unsaved-changes prompt.
 #[derive(Default)]
 struct PageLiveness {
     is_loaded: bool,
     unanswered_since: Option<Instant>,
+    is_user_asked: bool,
+    language: Option<String>,
 }
 
 impl PageLiveness {
@@ -459,17 +477,49 @@ impl PageLiveness {
         self.unanswered_since = None;
     }
 
-    /// Whether to close without asking. A page that never loaded or crashed cannot answer.
-    /// wry reports a crash only on macOS; elsewhere a page is taken for dead when the user
-    /// asks again and the earlier check has had no answer for the whole limit.
-    fn closes_without_asking(&mut self, now: Instant, are_crashes_reported: bool) -> bool {
-        let is_silent = !are_crashes_reported
-            && self
-                .unanswered_since
-                .is_some_and(|since| now.duration_since(since) >= PAGE_ANSWER_LIMIT);
-        self.unanswered_since.get_or_insert(now);
-        !self.is_loaded || is_silent
+    /// A page that never loaded or crashed has nothing to ask about. wry reports a crash
+    /// only on macOS. Elsewhere silence can be a crash or an open prompt of the page, so
+    /// a repeated request asks the user instead of closing.
+    fn on_close_request(&mut self, now: Instant, are_crashes_reported: bool) -> CloseStep {
+        let since = *self.unanswered_since.get_or_insert(now);
+        if !self.is_loaded {
+            CloseStep::Close
+        } else if !are_crashes_reported
+            && !self.is_user_asked
+            && now.duration_since(since) >= PAGE_ANSWER_LIMIT
+        {
+            self.is_user_asked = true;
+            CloseStep::AskUser
+        } else {
+            CloseStep::AskPage
+        }
     }
+}
+
+/// The language in a `page-alive` message, or `None` for any other message.
+fn page_alive_language(body: &str) -> Option<Option<String>> {
+    if !body.starts_with(r#"{"kind":"page-alive""#) {
+        return None;
+    }
+    let message: Value = serde_json::from_str(body).ok()?;
+    Some(message["language"].as_str().map(str::to_string))
+}
+
+/// Ask on a thread of its own, so the page can still answer while the dialog is open.
+/// Never reached on macOS, whose dialogs need the main thread.
+fn ask_to_close_silent_page(
+    page: &Arc<Mutex<PageLiveness>>,
+    proxy: &tao::event_loop::EventLoopProxy<UserEvent>,
+) {
+    let (page, proxy) = (Arc::clone(page), proxy.clone());
+    thread::spawn(move || {
+        let language = page.lock().expect("page mutex").language.clone();
+        let language = language.or_else(|| detect_system_languages().into_iter().next());
+        if confirm_close_silent_page(language.as_deref().unwrap_or("en")) {
+            let _ = proxy.send_event(UserEvent::Exit(0));
+        }
+        page.lock().expect("page mutex").is_user_asked = false;
+    });
 }
 
 /// Build a JS snippet that delivers `msg` via `JSON.parse(...)` so `"__proto__"` keys
@@ -727,10 +777,14 @@ fn main() {
             if !is_allowed_renderer_url(&origin_uri) {
                 return;
             }
-            ipc_page.lock().expect("page mutex").heard();
             let body = request.into_body();
-            if body == PAGE_ALIVE_MESSAGE {
-                return;
+            {
+                let mut page = ipc_page.lock().expect("page mutex");
+                page.heard();
+                if let Some(language) = page_alive_language(&body) {
+                    page.language = language;
+                    return;
+                }
             }
             if body.len() > MAX_IPC_BODY_BYTES {
                 if let Some(id) = extract_invoke_id(&body) {
@@ -797,17 +851,23 @@ fn main() {
                 event: WindowEvent::CloseRequested,
                 ..
             } => {
-                let is_page_gone = page
-                    .lock()
-                    .expect("page mutex")
-                    .closes_without_asking(Instant::now(), cfg!(target_os = "macos"));
-                if is_smoke_probe || is_page_gone {
-                    shutdown_state.shutdown();
-                    *control_flow = ControlFlow::Exit;
+                let step = if is_smoke_probe {
+                    CloseStep::Close
                 } else {
-                    let ping = format!("window.ipc.postMessage({PAGE_ALIVE_MESSAGE:?});");
-                    let _ = webview.evaluate_script(&ping);
-                    close_push("app:before-close", Value::Null);
+                    page.lock()
+                        .expect("page mutex")
+                        .on_close_request(Instant::now(), cfg!(target_os = "macos"))
+                };
+                match step {
+                    CloseStep::Close => {
+                        shutdown_state.shutdown();
+                        *control_flow = ControlFlow::Exit;
+                    }
+                    CloseStep::AskUser => ask_to_close_silent_page(&page, &proxy),
+                    CloseStep::AskPage => {
+                        let _ = webview.evaluate_script("window.__linguaPageAlive();");
+                        close_push("app:before-close", Value::Null);
+                    }
                 }
             }
             Event::UserEvent(UserEvent::DeliverJs(script)) => {
@@ -891,28 +951,42 @@ mod tests {
     }
 
     #[test]
-    fn repeated_close_requests_keep_asking_a_live_page() {
+    fn a_silent_page_never_closes_without_asking() {
         let start = Instant::now();
         let at = |secs: u64| start + Duration::from_secs(secs);
-        assert!(PageLiveness::default().closes_without_asking(start, false));
+        assert_eq!(
+            PageLiveness::default().on_close_request(start, false),
+            CloseStep::Close
+        );
 
         // A slow Save All: the page answers every check but does not close yet.
         let mut page = PageLiveness::default();
         page.heard();
         for secs in [0, 1, 20, 21, 90] {
-            assert!(!page.closes_without_asking(at(secs), false));
+            assert_eq!(page.on_close_request(at(secs), false), CloseStep::AskPage);
             page.heard();
         }
 
-        // Impatient clicks inside the limit keep asking; the first check starts the clock.
-        assert!(!page.closes_without_asking(at(100), false));
-        assert!(!page.closes_without_asking(at(104), false));
-        assert!(page.closes_without_asking(at(105), false));
+        // Its own confirm blocks the page, or it crashed: the user decides, one dialog at a time.
+        assert_eq!(page.on_close_request(at(100), false), CloseStep::AskPage);
+        assert_eq!(page.on_close_request(at(104), false), CloseStep::AskPage);
+        assert_eq!(page.on_close_request(at(105), false), CloseStep::AskUser);
+        assert_eq!(page.on_close_request(at(106), false), CloseStep::AskPage);
+        page.is_user_asked = false;
+        assert_eq!(page.on_close_request(at(107), false), CloseStep::AskUser);
 
-        // macOS reports crashes, so silence alone never closes the window there.
-        assert!(!page.closes_without_asking(at(200), true));
+        // macOS reports crashes, so silence alone means nothing there.
+        assert_eq!(page.on_close_request(at(200), true), CloseStep::AskPage);
         page.is_loaded = false;
-        assert!(page.closes_without_asking(at(201), true));
+        assert_eq!(page.on_close_request(at(201), true), CloseStep::Close);
+    }
+
+    #[test]
+    fn page_alive_messages_carry_the_language_of_the_app() {
+        let alive = page_alive_language(r#"{"kind":"page-alive","language":"es"}"#);
+        assert_eq!(alive, Some(Some("es".to_string())));
+        assert_eq!(page_alive_language(r#"{"kind":"page-alive"}"#), Some(None));
+        assert_eq!(page_alive_language(r#"{"kind":"invoke","id":1}"#), None);
     }
 
     #[test]

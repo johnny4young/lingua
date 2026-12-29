@@ -38,7 +38,7 @@ Known gaps against the Electron app:
   which frame sent an IPC message.
 - Project test runs return the command output without per-test results.
 - Project search and replace reject regular expressions with lookaround.
-- The native confirmation buttons and the delete dialog are always in English.
+- The native save and discard buttons and the delete dialog are always in English.
 - The macOS Edit menu, and the clipboard shortcuts that depend on it, are
   unconfirmed.
 - Debuggers, remote and native local SQL, dependency installation and utility

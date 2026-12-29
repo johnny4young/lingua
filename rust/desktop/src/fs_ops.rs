@@ -87,6 +87,65 @@ impl NativeDialogBackend {
     }
 }
 
+struct SilentPageCopy {
+    title: &'static str,
+    message: &'static str,
+    keep: &'static str,
+    close: &'static str,
+    cancel: &'static str,
+}
+
+const SILENT_PAGE_EN: SilentPageCopy = SilentPageCopy {
+    title: "Lingua is not responding",
+    message: "Keep Lingua open? If you close it now, you lose unsaved changes.",
+    keep: "Keep open",
+    close: "Close without saving",
+    cancel: "Cancel",
+};
+
+const SILENT_PAGE_ES: SilentPageCopy = SilentPageCopy {
+    title: "Lingua no responde",
+    message: "¿Quieres mantener Lingua abierto? Si lo cierras ahora, pierdes los cambios sin guardar.",
+    keep: "Mantener abierto",
+    close: "Cerrar sin guardar",
+    cancel: "Cancelar",
+};
+
+fn silent_page_copy(language: &str) -> &'static SilentPageCopy {
+    if language.to_ascii_lowercase().starts_with("es") {
+        &SILENT_PAGE_ES
+    } else {
+        &SILENT_PAGE_EN
+    }
+}
+
+/// Only the button that closes counts. Windows may show Yes, No and Cancel instead of the
+/// custom labels, and a dismissed or failed dialog reports Cancel.
+fn chose_to_close(result: &rfd::MessageDialogResult, copy: &SilentPageCopy) -> bool {
+    match result {
+        rfd::MessageDialogResult::No => true,
+        rfd::MessageDialogResult::Custom(label) => label == copy.close,
+        _ => false,
+    }
+}
+
+/// Ask whether to close a window whose page does not answer. The first button, which is
+/// the default, keeps it open.
+pub fn confirm_close_silent_page(language: &str) -> bool {
+    let copy = silent_page_copy(language);
+    let result = rfd::MessageDialog::new()
+        .set_level(rfd::MessageLevel::Warning)
+        .set_title(copy.title)
+        .set_description(copy.message)
+        .set_buttons(rfd::MessageButtons::YesNoCancelCustom(
+            copy.keep.to_string(),
+            copy.close.to_string(),
+            copy.cancel.to_string(),
+        ))
+        .show();
+    chose_to_close(&result, copy)
+}
+
 impl DialogBackend for NativeDialogBackend {
     fn pick_directory(&self) -> Option<PathBuf> {
         self.run_on_ui(|| rfd::FileDialog::new().pick_folder())
@@ -2841,5 +2900,29 @@ mod tests {
         let seen = events.lock().unwrap().clone();
         assert!(expected.iter().all(|e| seen.contains(e)), "{seen:?}");
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn only_the_close_button_closes_a_silent_page() {
+        use rfd::MessageDialogResult as Choice;
+        for language in ["es", "es-CO", "en-US", "fr"] {
+            let copy = silent_page_copy(language);
+            assert_eq!(
+                copy.close == "Cerrar sin guardar",
+                language.starts_with("es")
+            );
+            for closes in [Choice::No, Choice::Custom(copy.close.to_string())] {
+                assert!(chose_to_close(&closes, copy), "{closes:?}");
+            }
+            for keeps in [
+                Choice::Yes,
+                Choice::Ok,
+                Choice::Cancel,
+                Choice::Custom(copy.keep.to_string()),
+                Choice::Custom(copy.cancel.to_string()),
+            ] {
+                assert!(!chose_to_close(&keeps, copy), "{keeps:?}");
+            }
+        }
     }
 }
