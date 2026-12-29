@@ -535,13 +535,15 @@ struct TempReportDir(PathBuf);
 impl TempReportDir {
     fn create() -> Option<Self> {
         let dir = std::env::temp_dir().join(format!("lingua-tests-{}", generate_uuid_v4()));
-        let mut builder = fs::DirBuilder::new();
         #[cfg(unix)]
         {
             use std::os::unix::fs::DirBuilderExt;
-            builder.mode(0o700);
+            fs::DirBuilder::new().mode(0o700).create(&dir).ok()?;
         }
-        builder.create(&dir).ok()?;
+        #[cfg(not(unix))]
+        {
+            fs::DirBuilder::new().create(&dir).ok()?;
+        }
         Some(Self(dir))
     }
 
