@@ -521,7 +521,14 @@ impl FsSandbox {
         self.resolve_capability(root_id, relative_path, true)
     }
 
-    /// Like `resolve_capability_path`, but the last segment is kept as named on disk.
+    /// Whether a real path that is about to be written stays inside the root and off the denylist.
+    pub fn is_real_path_authorized(&self, root_id: &str, real_path: &Path) -> bool {
+        self.resolve_capability(root_id, "", true)
+            .is_ok_and(|root| is_path_within_project(real_path, &root.absolute_path))
+            && !self.is_path_blocked_after_firmlink(real_path)
+    }
+
+    /// Like `resolve_capability_path`, but a link in the last segment is not followed.
     pub fn resolve_capability_entry(
         &self,
         root_id: &str,
@@ -592,11 +599,16 @@ impl FsSandbox {
         }
 
         // Resolve symlinks to defeat symlink-escape and dangling-symlink attacks.
-        let real_candidate = match (candidate.parent(), candidate.file_name()) {
-            (Some(parent), Some(name)) if !follow_leaf && candidate != root_path => {
-                resolve_real_candidate(&root_path, &real_root, parent)?.join(name)
+        let leaf_is_link = !follow_leaf
+            && candidate != root_path
+            && fs::symlink_metadata(&candidate).is_ok_and(|meta| meta.is_symlink());
+        let real_candidate = match candidate.parent().filter(|_| leaf_is_link) {
+            Some(parent) => {
+                let real_parent = resolve_real_candidate(&root_path, &real_root, parent)?;
+                let name = stored_link_name(&candidate).ok_or(CapabilityErrorCode::EscapesRoot)?;
+                real_parent.join(name)
             }
-            _ => resolve_real_candidate(&root_path, &real_root, &candidate)?,
+            None => resolve_real_candidate(&root_path, &real_root, &candidate)?,
         };
         if !is_path_within_project(&real_candidate, &real_root) {
             return Err(CapabilityErrorCode::EscapesRoot);
@@ -839,6 +851,30 @@ fn matches_approved_scope(
         }
     }
     false
+}
+
+/// The name a link has on disk: a short name or a case-folded spelling opens the
+/// same entry but would not match the denylist.
+fn stored_link_name(link: &Path) -> Option<std::ffi::OsString> {
+    let typed = link.file_name()?;
+    let names: Vec<_> = fs::read_dir(link.parent()?).ok()?.flatten().collect();
+    if names.iter().any(|e| e.file_name() == typed) {
+        return Some(typed.to_owned());
+    }
+    let mut entries = names.into_iter();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{DirEntryExt, MetadataExt};
+        let inode = fs::symlink_metadata(link).ok()?.ino();
+        entries.find(|e| e.ino() == inode).map(|e| e.file_name())
+    }
+    #[cfg(not(unix))]
+    {
+        let wanted = typed.to_string_lossy().to_lowercase();
+        entries
+            .map(|e| e.file_name())
+            .find(|name| name.to_string_lossy().to_lowercase() == wanted)
+    }
 }
 
 fn resolve_real_candidate(

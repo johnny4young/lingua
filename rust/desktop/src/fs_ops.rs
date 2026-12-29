@@ -11,13 +11,14 @@ use regex::{Regex, RegexBuilder};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use crate::fs_permissions::{FsSandbox, is_safe_entry_name};
+use crate::fs_permissions::{CapabilityErrorCode, FsSandbox, is_safe_entry_name};
 use crate::ipc::generate_uuid_v4;
 
 const MAX_INDEXED_FILES: usize = 20_000;
 const MAX_DOCUMENT_BYTES: usize = 16 * 1024 * 1024;
 const MAX_READ_BYTES: usize = 64 * 1024 * 1024;
 const MAX_REPLACEMENT_BYTES: usize = 1_000_000;
+const MAX_PREVIEW_REPLACEMENT_BYTES: usize = 4 * 1024;
 const MAX_PROJECT_REPLACE_MATCHES: usize = 5_000;
 const PREVIEW_MAX_CHARS: usize = 200;
 
@@ -1009,6 +1010,10 @@ impl FsService {
         if !is_safe_entry_name(new_name) {
             return Err(format!("Invalid name for rename: \"{new_name}\""));
         }
+        let old_rel = old_rel.trim_end_matches(['/', '\\']);
+        if old_rel.trim_matches(['/', '\\']).is_empty() {
+            return Err("Cannot rename the approved project root.".to_string());
+        }
         let old_abs = self.resolve_entry_or_err(root_id, old_rel)?;
         let new_rel = join_relative(&dirname_relative(old_rel), new_name);
         // Validate capability and denylist for destination before building the exact target casing.
@@ -1017,6 +1022,9 @@ impl FsService {
             .parent()
             .map(|p| p.join(new_name))
             .unwrap_or(validated_new);
+        if !self.sandbox.is_real_path_authorized(root_id, &target_abs) {
+            return Err(CapabilityErrorCode::BlockedPath.message());
+        }
 
         if target_abs != old_abs && is_different_existing_entry(&old_abs, &target_abs)? {
             return Err(format!("Cannot rename: \"{new_name}\" already exists"));
@@ -1223,8 +1231,14 @@ impl FsService {
                         };
                         file_total_matches += 1;
                         if file_matches.len() < max_per_file && total_preview_matches < max_total {
-                            let repl_text =
-                                expand_replacement(&pattern, &caps, line, replacement, is_regex);
+                            let (repl_text, _) = expand_replacement(
+                                &pattern,
+                                &caps,
+                                line,
+                                replacement,
+                                is_regex,
+                                MAX_PREVIEW_REPLACEMENT_BYTES,
+                            );
                             let (preview, match_start, match_end) =
                                 build_match_preview(line, mat.start(), mat.end());
                             let replaced_line = format!(
@@ -1359,9 +1373,16 @@ impl FsService {
                             json!({ "ok": false, "replaced": 0, "reason": "too-many-matches" }),
                         );
                     }
-                    let repl =
-                        expand_replacement(&pattern, &caps, line_body, replacement, is_regex);
-                    if out.len() + (mat.start() - last) + repl.len() > max_output_bytes {
+                    let budget = max_output_bytes.saturating_sub(out.len() + mat.start() - last);
+                    let (repl, complete) = expand_replacement(
+                        &pattern,
+                        &caps,
+                        line_body,
+                        replacement,
+                        is_regex,
+                        budget,
+                    );
+                    if !complete || out.len() + (mat.start() - last) > max_output_bytes {
                         return Ok(json!({ "ok": false, "replaced": 0, "reason": "too-large" }));
                     }
                     out.push_str(&line_body[last..mat.start()]);
@@ -1698,24 +1719,41 @@ fn compile_search_regex(
         .build()
 }
 
+/// Append as much of `part` as fits in `max_bytes`; false when it had to be cut.
+fn push_bounded(out: &mut String, part: &str, max_bytes: usize) -> bool {
+    let room = max_bytes.saturating_sub(out.len());
+    if part.len() <= room {
+        out.push_str(part);
+        return true;
+    }
+    let mut end = room;
+    while !part.is_char_boundary(end) {
+        end -= 1;
+    }
+    out.push_str(&part[..end]);
+    false
+}
+
 /// Expand `replacement` with JavaScript's `String.replace` rules; `Captures::expand`
 /// reads `$1New` as a group named `1New` and would drop the captured text.
+/// Returns the text and whether it is complete within `max_bytes`.
 fn expand_replacement(
     pattern: &Regex,
     caps: &regex::Captures<'_>,
     line: &str,
     replacement: &str,
     is_regex: bool,
-) -> String {
+    max_bytes: usize,
+) -> (String, bool) {
+    let mut out = String::new();
     let Some(matched) = caps.get(0).filter(|_| is_regex) else {
-        return replacement.to_string();
+        let complete = push_bounded(&mut out, replacement, max_bytes);
+        return (out, complete);
     };
     let group = |idx: usize| caps.get(idx).map_or("", |m| m.as_str());
     let has_named_groups = pattern.capture_names().flatten().next().is_some();
-    let mut out = String::new();
     let mut rest = replacement;
     while let Some(pos) = rest.find('$') {
-        out.push_str(&rest[..pos]);
         let token = &rest[pos + 1..];
         let bytes = token.as_bytes();
         let digit = |idx: usize| {
@@ -1725,47 +1763,37 @@ fn expand_replacement(
                 .map(|b| usize::from(b - b'0'))
         };
         let valid = |idx: &usize| (1..caps.len()).contains(idx);
-        let used = match bytes.first() {
-            Some(b'$') => {
-                out.push('$');
-                1
-            }
-            Some(b'&') => {
-                out.push_str(matched.as_str());
-                1
-            }
-            Some(b'`') => {
-                out.push_str(&line[..matched.start()]);
-                1
-            }
-            Some(b'\'') => {
-                out.push_str(&line[matched.end()..]);
-                1
-            }
+        let (part, used) = match bytes.first() {
+            Some(b'$') => ("$", 1),
+            Some(b'&') => (matched.as_str(), 1),
+            Some(b'`') => (&line[..matched.start()], 1),
+            Some(b'\'') => (&line[matched.end()..], 1),
             Some(b'<') if has_named_groups && token.contains('>') => {
                 let close = token.find('>').unwrap_or(0);
-                out.push_str(caps.name(&token[1..close]).map_or("", |m| m.as_str()));
-                close + 1
+                let value = caps.name(&token[1..close]).map_or("", |m| m.as_str());
+                (value, close + 1)
             }
             _ => {
                 let one = digit(0);
                 let two = one.zip(digit(1)).map(|(a, b)| a * 10 + b);
                 if let Some(idx) = two.filter(valid) {
-                    out.push_str(group(idx));
-                    2
+                    (group(idx), 2)
                 } else if let Some(idx) = one.filter(valid) {
-                    out.push_str(group(idx));
-                    1
+                    (group(idx), 1)
                 } else {
-                    out.push('$');
-                    0
+                    ("$", 0)
                 }
             }
         };
+        if !push_bounded(&mut out, &rest[..pos], max_bytes)
+            || !push_bounded(&mut out, part, max_bytes)
+        {
+            return (out, false);
+        }
         rest = &token[used..];
     }
-    out.push_str(rest);
-    out
+    let complete = push_bounded(&mut out, rest, max_bytes);
+    (out, complete)
 }
 
 fn build_match_preview(line: &str, start_byte: usize, end_byte: usize) -> (String, usize, usize) {
@@ -2412,5 +2440,135 @@ mod tests {
         let data = EventKind::Modify(ModifyKind::Data(DataChange::Any));
         assert_eq!(watch_event_type(&name), Some("rename"));
         assert_eq!(watch_event_type(&data), Some("change"));
+    }
+
+    /// APFS folds U+017F to `s`, so `\u{17f}tate` opens the folder named `state`.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn unicode_aliases_of_a_blocked_entry_stay_blocked() {
+        let project = make_temp("lingua-alias-proj");
+        let elsewhere = make_temp("lingua-alias-target");
+        for is_link in [false, true] {
+            let blocked = project.join("state");
+            if is_link {
+                std::os::unix::fs::symlink(&elsewhere, &blocked).unwrap();
+            } else {
+                fs::create_dir_all(&blocked).unwrap();
+            }
+            assert!(
+                fs::symlink_metadata(project.join("\u{17f}tate")).is_ok(),
+                "the alias must reach the same entry for this test to mean anything"
+            );
+            let sandbox = Arc::new(FsSandbox::new(&blocked));
+            let (root_id, _) = sandbox.mint_root(&project);
+            let dialogs: Arc<dyn DialogBackend> = Arc::new(MockDialogs {
+                dir: None,
+                file: None,
+                save: None,
+                confirm_delete: true,
+            });
+            let svc = FsService::new(sandbox, dialogs, Arc::new(|_, _| {}));
+            for name in ["state", "STATE", "\u{17f}tate"] {
+                for (channel, last) in [
+                    ("fs:delete", json!(!is_link)),
+                    ("fs:rename", json!("taken")),
+                ] {
+                    let res = svc
+                        .handle_invoke(channel, &[json!(root_id), json!(name), last])
+                        .unwrap();
+                    assert!(res.is_err(), "{channel} {name} link={is_link}: {res:?}");
+                }
+            }
+            assert!(fs::symlink_metadata(&blocked).is_ok());
+            if is_link {
+                fs::remove_file(&blocked).unwrap();
+            } else {
+                fs::remove_dir_all(&blocked).unwrap();
+            }
+        }
+        let _ = fs::remove_dir_all(&project);
+        let _ = fs::remove_dir_all(&elsewhere);
+    }
+
+    #[test]
+    fn rename_checks_the_exact_path_it_writes() {
+        let (svc, root_id, project, user_data) = approved_project("lingua-rename-exact");
+        let rename = |old: &str, new: &str| {
+            svc.handle_invoke("fs:rename", &[json!(root_id), json!(old), json!(new)])
+                .unwrap()
+        };
+        for root_alias in ["", "/", "//"] {
+            assert!(rename(root_alias, "moved").is_err(), "{root_alias:?}");
+        }
+        assert!(project.is_dir());
+
+        fs::create_dir_all(project.join("a/b")).unwrap();
+        assert_eq!(rename("a/b/", "c").unwrap(), json!("a/c"));
+        assert!(project.join("a/c").is_dir());
+
+        // The folder being renamed sits next to the shell's own data folder.
+        let sibling = user_data.parent().unwrap().to_path_buf();
+        let nested = sibling.join(format!(
+            "{}-parent",
+            user_data.file_name().unwrap().to_string_lossy()
+        ));
+        let data = nested.join("data");
+        fs::create_dir_all(nested.join("other")).unwrap();
+        let sandbox = Arc::new(FsSandbox::new(&data));
+        let (nested_root, _) = sandbox.mint_root(&nested);
+        let dialogs: Arc<dyn DialogBackend> = Arc::new(MockDialogs {
+            dir: None,
+            file: None,
+            save: None,
+            confirm_delete: true,
+        });
+        let guarded = FsService::new(sandbox, dialogs, Arc::new(|_, _| {}));
+        for old in ["other", "other/"] {
+            assert!(
+                guarded
+                    .handle_invoke(
+                        "fs:rename",
+                        &[json!(nested_root), json!(old), json!("data")]
+                    )
+                    .unwrap()
+                    .is_err(),
+                "{old}"
+            );
+        }
+        assert!(nested.join("other").is_dir());
+        for dir in [&project, &user_data, &nested] {
+            let _ = fs::remove_dir_all(dir);
+        }
+    }
+
+    #[test]
+    fn replacement_growth_stops_at_the_byte_budget() {
+        let pattern = Regex::new("b").unwrap();
+        let line = format!("{}b", "é".repeat(50_000));
+        let caps = pattern.captures(&line).unwrap();
+        let template = "$`".repeat(10_000);
+        let (text, complete) = expand_replacement(&pattern, &caps, &line, &template, true, 4_097);
+        assert!(!complete);
+        assert_eq!(text.len(), 4_096);
+
+        let (svc, root_id, project, user_data) = approved_project("lingua-replace-budget");
+        fs::write(project.join("f.txt"), format!("{}b", "a".repeat(500_000))).unwrap();
+        let opts = json!({ "regex": true });
+        let applied = svc
+            .handle_invoke(
+                "fs:applyReplaceInFile",
+                &[
+                    json!(root_id),
+                    json!("f.txt"),
+                    json!("b"),
+                    json!("$`".repeat(8)),
+                    opts,
+                ],
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(applied["reason"], "too-large");
+        let _ = fs::remove_dir_all(&project);
+        let _ = fs::remove_dir_all(&user_data);
     }
 }
