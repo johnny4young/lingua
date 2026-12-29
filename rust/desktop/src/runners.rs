@@ -1363,9 +1363,10 @@ fn node_project_dir(file: &Path) -> PathBuf {
     manifest_dir.or(dialect_dir).unwrap_or(start).to_path_buf()
 }
 
-/// Blank out comments and the contents of strings. Regular expressions are not recognized,
-/// so a quote inside one hides at most the rest of its line.
-fn without_comments_and_strings(source: &str) -> String {
+/// Blank out comments and the contents of strings. Regular expressions are not recognized:
+/// a quote inside one hides at most the rest of its line, and `None` means that a comment
+/// or template never closed, so it was probably part of one.
+fn without_comments_and_strings(source: &str) -> Option<String> {
     let mut code = String::with_capacity(source.len());
     let mut chars = source.chars().peekable();
     while let Some(c) = chars.next() {
@@ -1376,27 +1377,36 @@ fn without_comments_and_strings(source: &str) -> String {
                 let mut previous = ' ';
                 for c in chars.by_ref() {
                     if previous == '*' && c == '/' {
+                        previous = c;
                         break;
                     }
-                    previous = c;
+                    previous = if c == '/' { ' ' } else { c };
+                }
+                if previous != '/' {
+                    return None;
                 }
                 code.push(' ');
             }
             ('\'' | '"' | '`', _) => {
                 code.push(c);
+                let mut is_closed = false;
                 while let Some(inner) = chars.next() {
                     if inner == '\\' {
                         chars.next();
                     } else if inner == c || (inner == '\n' && c != '`') {
                         code.push(inner);
+                        is_closed = true;
                         break;
                     }
+                }
+                if c == '`' && !is_closed {
+                    return None;
                 }
             }
             _ => code.push(c),
         }
     }
-    code
+    Some(code)
 }
 
 const COMMON_JS_TOKENS: [&str; 5] = [
@@ -1413,7 +1423,7 @@ fn looks_common_js(source: &str) -> bool {
 
 /// Lines that only a module can contain. Checked just for Node versions that cannot tell.
 fn has_module_syntax(source: &str) -> bool {
-    let code = without_comments_and_strings(source);
+    let code = without_comments_and_strings(source).unwrap_or_else(|| source.to_string());
     // Only `await` can also appear in CommonJS, inside a function this cannot see.
     let may_await = !looks_common_js(&code);
     code.lines().any(|line| {
@@ -2121,6 +2131,10 @@ mod tests {
             "module.exports = (yes) => yes\nconst a = 1 // now await b",
         ] {
             assert_eq!(run("v18.20.0", common), format!("--eval={common}"));
+        }
+        for regex in ["/[/*]x/", "/`/"] {
+            let source = format!("const a = {regex};\nexport const b = 1;");
+            assert_eq!(run("v18.20.0", &source), "--input-type=module", "{source}");
         }
         let _ = fs::remove_dir_all(&dir);
     }
