@@ -1,4 +1,5 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
+use std::ffi::OsString;
 use std::fs::{self, OpenOptions};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -15,6 +16,8 @@ use sha2::{Digest, Sha256};
 use crate::fs_permissions::{CapabilityErrorCode, FsSandbox, is_safe_entry_name};
 use crate::ipc::generate_uuid_v4;
 
+/// Enough for a project-wide replace, whose events arrive a moment later.
+const MAX_OWN_MOVES: usize = 1_000;
 const MAX_INDEXED_FILES: usize = 20_000;
 const MAX_DOCUMENT_BYTES: usize = 16 * 1024 * 1024;
 const MAX_READ_BYTES: usize = 64 * 1024 * 1024;
@@ -210,9 +213,31 @@ struct WatchState {
 #[derive(Default)]
 pub struct FsWatchRegistry {
     state: Mutex<WatchState>,
+    own_moves: Arc<Mutex<VecDeque<FileStamp>>>,
+}
+
+/// A file after a move: its name, modification time and size.
+type FileStamp = (Option<OsString>, Option<SystemTime>, u64);
+
+fn file_stamp(name: &Path, file: &Path) -> Option<FileStamp> {
+    let info = fs::metadata(file).ok()?;
+    let name = name.file_name().map(OsString::from);
+    Some((name, info.modified().ok(), info.len()))
 }
 
 impl FsWatchRegistry {
+    /// Move a file for the app itself. The tabs already know, so no reload is offered.
+    fn move_own_file(&self, from: &Path, to: &Path) -> std::io::Result<()> {
+        if let Some(stamp) = file_stamp(to, from) {
+            let mut moves = self.own_moves.lock().expect("own moves mutex");
+            moves.push_back(stamp);
+            if moves.len() > MAX_OWN_MOVES {
+                moves.pop_front();
+            }
+        }
+        fs::rename(from, to)
+    }
+
     pub fn start_watch(
         &self,
         root_id: &str,
@@ -236,6 +261,7 @@ impl FsWatchRegistry {
         let event_watched_abs = watched_abs.clone();
         let event_watched_canonical = watched_canonical.clone();
         let event_push = Arc::clone(&push);
+        let own_moves = Arc::clone(&self.own_moves);
 
         let watcher_res = notify::recommended_watcher(move |res: Result<Event, notify::Error>| {
             let event = match res {
@@ -278,7 +304,10 @@ impl FsWatchRegistry {
                 let canonical_path = event_watched_abs.join(&file_name);
                 // A file moved over another one has new content, which open tabs reload.
                 let is_replaced = matches!(event.kind, EventKind::Modify(ModifyKind::Name(_)))
-                    && changed.is_file();
+                    && changed.is_file()
+                    && file_stamp(changed, changed).is_none_or(|stamp| {
+                        !own_moves.lock().expect("own moves mutex").contains(&stamp)
+                    });
                 for event_type in is_replaced
                     .then_some("change")
                     .into_iter()
@@ -854,7 +883,9 @@ impl FsService {
             if revalidated != abs {
                 return Err("Write destination changed.".to_string());
             }
-            fs::rename(&tmp_path, &abs).map_err(|e| e.to_string())?;
+            self.watchers
+                .move_own_file(&tmp_path, &abs)
+                .map_err(|e| e.to_string())?;
             Ok(())
         })();
         if tmp_path.exists() {
@@ -954,7 +985,9 @@ impl FsService {
                         "actualHash": before_commit,
                     }));
                 }
-                fs::rename(&tmp_path, &abs).map_err(|e| e.to_string())?;
+                self.watchers
+                    .move_own_file(&tmp_path, &abs)
+                    .map_err(|e| e.to_string())?;
                 Ok(json!({
                     "status": "saved",
                     "hash": sha256_hex(content.as_bytes()),
@@ -1049,7 +1082,9 @@ impl FsService {
         if target_abs != old_abs && is_different_existing_entry(&old_abs, &target_abs)? {
             return Err(format!("Cannot rename: \"{new_name}\" already exists"));
         }
-        fs::rename(&old_abs, &target_abs).map_err(|e| e.to_string())?;
+        self.watchers
+            .move_own_file(&old_abs, &target_abs)
+            .map_err(|e| e.to_string())?;
         Ok(Value::String(new_rel))
     }
 
@@ -1470,7 +1505,9 @@ impl FsService {
                         return Err("file-changed");
                     }
                 }
-                fs::rename(&tmp, &abs).map_err(|_| "write-error")?;
+                self.watchers
+                    .move_own_file(&tmp, &abs)
+                    .map_err(|_| "write-error")?;
                 Ok(json!({ "ok": true, "replaced": count }))
             })();
             if tmp.exists() {
@@ -2711,6 +2748,64 @@ mod tests {
         assert!(free.is_ok(), "{free:?}");
         let _ = fs::remove_dir_all(&project);
         let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn own_saves_do_not_ask_open_tabs_to_reload() {
+        // The watcher reports recent writes to a path again, so the files arrive by a move.
+        let staging = make_temp("lingua-watch-own");
+        let dir = staging.with_extension("moved");
+        for name in ["a.ts", "b.ts", "c.ts", "end.ts"] {
+            fs::write(staging.join(name), "old").unwrap();
+        }
+        fs::rename(&staging, &dir).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(1_500));
+        let events = Arc::new(Mutex::new(Vec::<(String, String)>::new()));
+        let sink = Arc::clone(&events);
+        let push: PushSender = Arc::new(move |_, event| {
+            let text = |key: &str| event[key].as_str().unwrap_or("").to_string();
+            sink.lock()
+                .unwrap()
+                .push((text("relativePath"), text("eventType")));
+        });
+        let sandbox = Arc::new(FsSandbox::new(&dir.join("data")));
+        let (root_id, _) = sandbox.mint_root(&dir);
+        let svc = FsService::new(sandbox, Arc::new(NativeDialogBackend::new(None)), push);
+        let call = |channel: &str, mut args: Vec<Value>| {
+            args.insert(0, json!(root_id));
+            svc.handle_invoke(channel, &args).unwrap().unwrap()
+        };
+        assert!(call("fs:watch-start", vec![json!("")]).is_string());
+        call("fs:write", vec![json!("a.ts"), json!("typed")]);
+        let hash = json!(sha256_hex(b"old"));
+        let saved = call(
+            "fs:write-document",
+            vec![json!("b.ts"), json!("typed"), hash],
+        );
+        assert_eq!(saved["status"], "saved");
+        call("fs:rename", vec![json!("c.ts"), json!("d.ts")]);
+        fs::write(dir.join("end.tmp"), "new").unwrap();
+        fs::rename(dir.join("end.tmp"), dir.join("end.ts")).unwrap();
+        let expected = [
+            ("a.ts", "rename"),
+            ("b.ts", "rename"),
+            ("d.ts", "rename"),
+            ("end.ts", "change"),
+        ]
+        .map(|(path, kind)| (path.to_string(), kind.to_string()));
+        for _ in 0..80 {
+            if expected.iter().all(|e| events.lock().unwrap().contains(e)) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        let seen = events.lock().unwrap().clone();
+        assert!(expected.iter().all(|e| seen.contains(e)), "{seen:?}");
+        for name in ["a.ts", "b.ts", "d.ts"] {
+            let change = (name.to_string(), "change".to_string());
+            assert!(!seen.contains(&change), "{seen:?}");
+        }
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
