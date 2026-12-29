@@ -372,7 +372,13 @@ fn apply_failure_fields(
 
 fn normalize_slash_segments(raw: &str) -> Option<(String, Vec<String>)> {
     let unified = raw.replace('\\', "/");
-    let (prefix, rest) = if unified.len() >= 2
+    let (prefix, rest) = if let Some(unc_rest) = unified.strip_prefix("//") {
+        let mut iter = unc_rest.splitn(3, '/');
+        let host = iter.next().filter(|s| !s.is_empty())?;
+        let share = iter.next().filter(|s| !s.is_empty())?;
+        let tail = iter.next().unwrap_or("");
+        (format!("//{host}/{share}/"), tail)
+    } else if unified.len() >= 2
         && unified.as_bytes()[0].is_ascii_alphabetic()
         && unified.as_bytes()[1] == b':'
     {
@@ -428,9 +434,10 @@ fn relative_to_root_inner(
 
 fn relative_to_root(root_path: &Path, absolute: &str) -> Option<String> {
     let root_norm = crate::fs_permissions::normalize_lexical_path(root_path);
+    let abs_norm = crate::fs_permissions::normalize_lexical_path(Path::new(absolute));
     relative_to_root_inner(
         &root_norm.to_string_lossy(),
-        absolute,
+        &abs_norm.to_string_lossy(),
         cfg!(target_os = "windows"),
     )
 }
@@ -1395,10 +1402,19 @@ test src/lib.rs - add (line 2) ... ok
         let parsed_go = collector.finish();
         assert!(parsed_go.truncated);
 
-        // Windows case-insensitive drive and directory prefixes stay matched.
+        // Windows case-insensitive drive, UNC, and directory prefixes stay matched.
         assert_eq!(
             relative_to_root_inner(r"C:\Proj", "c:/proj/tests/a.test.ts", true).as_deref(),
             Some("tests/a.test.ts")
+        );
+        assert_eq!(
+            relative_to_root_inner(
+                r"\\Server\Share\Proj",
+                r"\\server\share\proj\a.test.ts",
+                true
+            )
+            .as_deref(),
+            Some("a.test.ts")
         );
         assert_eq!(
             relative_to_root_inner("/tmp/Proj", "/tmp/proj/tests/a.test.ts", false),
