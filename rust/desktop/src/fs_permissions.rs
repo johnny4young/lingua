@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::env;
 use std::fs;
@@ -201,7 +202,7 @@ fn static_blocked_paths() -> Vec<BlockedPathEntry> {
     ]
 }
 
-fn strip_windows_device_prefix(raw: &str) -> std::borrow::Cow<'_, str> {
+fn strip_windows_device_prefix(raw: &str) -> Cow<'_, str> {
     let bytes = raw.as_bytes();
     if bytes.len() >= 4
         && (bytes[0] == b'\\' || bytes[0] == b'/')
@@ -214,11 +215,11 @@ fn strip_windows_device_prefix(raw: &str) -> std::borrow::Cow<'_, str> {
             && rest[..3].eq_ignore_ascii_case("UNC")
             && (rest.as_bytes()[3] == b'\\' || rest.as_bytes()[3] == b'/')
         {
-            return std::borrow::Cow::Owned(format!(r"\\{}", &rest[4..]));
+            return Cow::Owned(format!(r"\\{}", &rest[4..]));
         }
-        std::borrow::Cow::Borrowed(rest)
+        Cow::Borrowed(rest)
     } else {
-        std::borrow::Cow::Borrowed(raw)
+        Cow::Borrowed(raw)
     }
 }
 
@@ -228,7 +229,7 @@ pub fn normalize_lexical_path(input: &Path) -> PathBuf {
     let stripped = if cfg!(target_os = "windows") {
         strip_windows_device_prefix(&raw)
     } else {
-        std::borrow::Cow::Borrowed(raw.as_ref())
+        Cow::Borrowed(raw.as_ref())
     };
     let candidate = Path::new(stripped.as_ref());
     let absolute = if candidate.is_absolute() {
@@ -476,24 +477,31 @@ impl FsSandbox {
 
     pub fn blocked_path_family(&self, candidate: &Path) -> Option<BlockedPathFamily> {
         let key = blocked_compare_key(candidate);
-        self.blocked_entries
+        self.current_blocked_keys()
+            .find(|(_, blocked)| is_blocked_key_within(&key, blocked))
+            .map(|(family, _)| family)
+    }
+
+    /// Each blocked path as named, then where it leads now: `~/.ssh` may be a link into
+    /// a dotfiles repository.
+    fn current_blocked_keys(&self) -> impl Iterator<Item = (BlockedPathFamily, Cow<'_, str>)> {
+        let named = self
+            .blocked_entries
             .iter()
             .zip(&self.blocked_keys)
-            .find(|(_, blocked)| is_blocked_key_within(&key, blocked))
-            .map(|(entry, _)| entry.family)
+            .map(|(entry, key)| (entry.family, Cow::Borrowed(key.as_str())));
+        let real = self.blocked_entries.iter().filter_map(|entry| {
+            let real = without_macos_temp_firmlink(&real_path_or_ancestor(&entry.path)?);
+            Some((entry.family, Cow::Owned(blocked_compare_key(&real))))
+        });
+        named.chain(real)
     }
 
     /// Whether moving or deleting `real_path` would take a blocked path along with it.
     pub fn contains_blocked_path(&self, real_path: &Path) -> bool {
         let key = blocked_compare_key(&without_macos_temp_firmlink(real_path));
-        self.blocked_entries.iter().any(|entry| {
-            let real = real_path_or_ancestor(&entry.path)
-                .map(|path| without_macos_temp_firmlink(&path).to_path_buf());
-            [Some(entry.path.clone()), real]
-                .into_iter()
-                .flatten()
-                .any(|path| is_blocked_key_within(&blocked_compare_key(&path), &key))
-        })
+        self.current_blocked_keys()
+            .any(|(_, blocked)| is_blocked_key_within(&blocked, &key))
     }
 
     pub fn is_path_blocked(&self, candidate: &Path) -> bool {

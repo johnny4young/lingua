@@ -2653,4 +2653,41 @@ mod tests {
             let _ = fs::remove_dir_all(&project);
         }
     }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_blocked_link_also_protects_the_folder_it_points_to() {
+        let project = make_temp("lingua-dotfiles");
+        let home = make_temp("lingua-linked-home");
+        fs::create_dir_all(project.join("ssh")).unwrap();
+        fs::write(project.join("ssh/id_rsa"), "key").unwrap();
+        fs::write(project.join("free.txt"), "free").unwrap();
+        let blocked = home.join("dot-ssh");
+        let (svc, root_id) = guarded_project(&project, &blocked);
+        // Linked after the sandbox exists: the target has to be read at check time.
+        std::os::unix::fs::symlink(project.join("ssh"), &blocked).unwrap();
+        for (channel, name, last) in [
+            ("fs:read", "ssh/id_rsa", Value::Null),
+            ("fs:write", "ssh/id_rsa", json!("changed")),
+            ("fs:write", "ssh/new", json!("x")),
+            ("fs:delete", "ssh/id_rsa", json!(false)),
+            ("fs:delete", "ssh", json!(true)),
+            ("fs:rename", "ssh/id_rsa", json!("taken")),
+        ] {
+            let res = svc
+                .handle_invoke(channel, &[json!(root_id), json!(name), last])
+                .unwrap();
+            assert!(res.is_err(), "{channel} {name}: {res:?}");
+        }
+        assert_eq!(
+            fs::read_to_string(project.join("ssh/id_rsa")).unwrap(),
+            "key"
+        );
+        let free = svc
+            .handle_invoke("fs:read", &[json!(root_id), json!("free.txt")])
+            .unwrap();
+        assert!(free.is_ok(), "{free:?}");
+        let _ = fs::remove_dir_all(&project);
+        let _ = fs::remove_dir_all(&home);
+    }
 }
