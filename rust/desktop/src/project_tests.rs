@@ -41,14 +41,16 @@ struct ActiveTestRun {
     run_id: String,
     cancelled: Arc<AtomicBool>,
     child_pid: Arc<Mutex<Option<u32>>>,
+    report_dir: Option<TempReportDir>,
 }
 
 impl ActiveTestRun {
-    fn new(run_id: &str) -> Self {
+    fn new(run_id: &str, report_dir: Option<TempReportDir>) -> Self {
         Self {
             run_id: run_id.to_string(),
             cancelled: Arc::new(AtomicBool::new(false)),
             child_pid: Arc::new(Mutex::new(None)),
+            report_dir,
         }
     }
 
@@ -94,6 +96,10 @@ impl ProjectTestsService {
             .expect("project_tests active_runs mutex");
         for (_, handle) in guard.drain() {
             handle.stop();
+            // The app is quitting, so the run's thread may not live to drop it.
+            if let Some(ref dir) = handle.report_dir {
+                dir.remove();
+            }
         }
     }
 
@@ -234,6 +240,7 @@ impl ProjectTestsService {
             }));
         };
 
+        let cwd = normalize_lexical_path(&resolved.absolute_path);
         let mut argv = candidate.base_args;
         let report_dir = match framework {
             "vitest" | "jest" | "pytest" => TempReportDir::create(),
@@ -247,17 +254,28 @@ impl ProjectTestsService {
             };
             dir.path().join(file_name)
         });
-        let go_collector = if framework == "go" {
-            let module_path = read_go_module_path(&resolved.absolute_path);
-            Some(Arc::new(Mutex::new(GoTestCollector::new(module_path))))
-        } else {
-            None
+        let case_source = match framework {
+            "go" => {
+                let module_path = read_go_module_path(&resolved.absolute_path);
+                let collector = GoTestCollector::new(module_path);
+                Some(CaseSource::Go(Arc::new(Mutex::new(collector))))
+            }
+            "cargo" => Some(CaseSource::Cargo(Arc::default())),
+            _ => None,
         };
         append_report_args(framework, report_file.as_deref(), &mut argv);
-        append_scope_args(framework, &scope, &mut argv);
+        if !append_scope_args(framework, &scope, &mut argv) {
+            return Ok(invalid_run_result(Some(framework), None));
+        }
+        if framework == "vitest"
+            && let Some(ref dir) = report_dir
+            && let Some(scoped) = scoped_vitest_args(dir.path(), &argv[0], &cwd, &scope)
+        {
+            argv = scoped;
+        }
 
         let key = root_id.to_string();
-        let handle = Arc::new(ActiveTestRun::new(run_id));
+        let handle = Arc::new(ActiveTestRun::new(run_id, report_dir));
         {
             let mut guard = self
                 .active_runs
@@ -293,7 +311,6 @@ impl ProjectTestsService {
             env_map.insert("CARGO_TERM_COLOR".to_string(), "never".to_string());
         }
         env_map.insert("NO_COLOR".to_string(), "1".to_string());
-        let cwd = normalize_lexical_path(&resolved.absolute_path);
         let mut cmd = Command::new(&program);
         cmd.args(&argv)
             .current_dir(&cwd)
@@ -351,16 +368,20 @@ impl ProjectTestsService {
         let out_thread = {
             let (push, ordered) = (Arc::clone(&push), Arc::clone(&ordered));
             let (run_id, sink) = (run_id.to_string(), Arc::clone(&stdout));
-            let go = go_collector.clone();
+            let cases = case_source.clone();
             thread::spawn(move || {
-                stream_pipe(stdout_pipe, "stdout", &run_id, push, ordered, &sink, go);
+                stream_pipe(stdout_pipe, "stdout", &run_id, push, ordered, &sink, cases);
             })
         };
         let err_thread = {
             let (push, ordered) = (push, Arc::clone(&ordered));
             let (run_id, sink) = (run_id.to_string(), Arc::clone(&stderr));
+            // Cargo names each test binary on stderr; Go's events are all on stdout.
+            let cases = case_source
+                .clone()
+                .filter(|source| matches!(source, CaseSource::Cargo(_)));
             thread::spawn(move || {
-                stream_pipe(stderr_pipe, "stderr", &run_id, push, ordered, &sink, None);
+                stream_pipe(stderr_pipe, "stderr", &run_id, push, ordered, &sink, cases);
             })
         };
 
@@ -397,15 +418,9 @@ impl ProjectTestsService {
             "failed"
         };
 
-        let parsed_cases = read_project_test_cases(
-            framework,
-            &cwd,
-            report_file.as_deref(),
-            &ordered_output,
-            go_collector,
-        )
-        .map(contained_cases);
-        drop(report_dir);
+        let parsed_cases =
+            read_project_test_cases(framework, &cwd, report_file.as_deref(), case_source)
+                .map(contained_cases);
 
         let mut response = json!({
             "kind": kind,
@@ -430,6 +445,14 @@ impl ProjectTestsService {
     }
 }
 
+/// Reads test cases from a run's output while it streams.
+#[derive(Clone)]
+enum CaseSource {
+    Go(Arc<Mutex<GoTestCollector>>),
+    /// Kept apart from the shown output, which compiler warnings alone can fill.
+    Cargo(Arc<Mutex<String>>),
+}
+
 fn stream_pipe<R: Read>(
     pipe: Option<R>,
     stream_name: &'static str,
@@ -437,13 +460,16 @@ fn stream_pipe<R: Read>(
     push: PushSender,
     ordered: Arc<Mutex<String>>,
     collected: &Mutex<String>,
-    go_collector: Option<Arc<Mutex<GoTestCollector>>>,
+    case_source: Option<CaseSource>,
 ) {
     stream_text(pipe, |text| {
-        let emit_text = if let Some(ref go) = go_collector {
-            go.lock().expect("go collector mutex").push(text)
-        } else {
-            text.to_string()
+        let emit_text = match case_source {
+            Some(CaseSource::Go(ref go)) => go.lock().expect("go collector mutex").push(text),
+            Some(CaseSource::Cargo(ref transcript)) => {
+                append_bounded(transcript, text, REPORT_READ_LIMIT_BYTES as usize);
+                text.to_string()
+            }
+            None => text.to_string(),
         };
         if emit_text.is_empty() {
             return;
@@ -459,7 +485,7 @@ fn stream_pipe<R: Read>(
             }),
         );
     });
-    if let Some(ref go) = go_collector {
+    if let Some(CaseSource::Go(ref go)) = case_source {
         let tail = go.lock().expect("go collector mutex").flush();
         if !tail.is_empty() {
             append_bounded(&ordered, &tail, MAX_OUTPUT_BYTES);
@@ -550,11 +576,15 @@ impl TempReportDir {
     fn path(&self) -> &Path {
         &self.0
     }
+
+    fn remove(&self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
 }
 
 impl Drop for TempReportDir {
     fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
+        self.remove();
     }
 }
 
@@ -589,15 +619,23 @@ fn read_project_test_cases(
     framework: &str,
     root_path: &Path,
     report_file: Option<&Path>,
-    ordered_output: &str,
-    go_collector: Option<Arc<Mutex<GoTestCollector>>>,
+    case_source: Option<CaseSource>,
 ) -> Option<ParsedProjectTestCases> {
+    match case_source {
+        Some(CaseSource::Go(go)) => return Some(go.lock().expect("go mutex").finish()),
+        Some(CaseSource::Cargo(transcript)) => {
+            let text = transcript.lock().expect("cargo transcript mutex");
+            let mut parsed = parse_cargo_test_output(&text);
+            // A character that did not fit leaves up to 3 bytes free.
+            parsed.truncated |= text.len() + 3 >= REPORT_READ_LIMIT_BYTES as usize;
+            return Some(parsed);
+        }
+        None => {}
+    }
     match framework {
-        "cargo" => Some(parse_cargo_test_output(ordered_output)),
-        "go" => go_collector.map(|arc| arc.lock().expect("go mutex").finish()),
         "pytest" => report_file
             .and_then(read_report_file)
-            .and_then(|xml| parse_pytest_junit(&xml)),
+            .and_then(|xml| parse_pytest_junit(&xml, root_path)),
         "vitest" | "jest" => {
             let text = report_file.and_then(read_report_file)?;
             let parsed = parse_jest_style_report(&text, root_path)?;
@@ -985,16 +1023,69 @@ fn is_safe_scope_rel_path(s: &str) -> bool {
     })
 }
 
-fn append_scope_args(framework: &str, scope: &ParsedScope, argv: &mut Vec<String>) {
+/// The Cargo target that owns a test file, or `None` for a file that is not a target root.
+fn cargo_target_args(file: &str) -> Option<Vec<String>> {
+    let named = |folder: &str, flag: &str| {
+        let name = file.strip_prefix(folder)?.strip_suffix(".rs")?;
+        let is_target = !name.is_empty()
+            && name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'));
+        is_target.then(|| vec![flag.to_string(), name.to_string()])
+    };
+    match file {
+        "src/lib.rs" => Some(vec!["--lib".to_string()]),
+        "src/main.rs" => Some(vec!["--bins".to_string()]),
+        _ => named("tests/", "--test").or_else(|| named("src/bin/", "--bin")),
+    }
+}
+
+fn vitest_name_pattern(path: &[String]) -> String {
+    // Vitest joins suite and test names with ` > ` since v3, a space before.
+    let names: Vec<String> = path.iter().map(|part| regex::escape(part)).collect();
+    format!("^{}$", names.join("(?: | > )"))
+}
+
+/// Electron's runner for one file, shared because the Vitest CLI matches files by substring.
+fn scoped_vitest_runner() -> Option<&'static str> {
+    include_str!("../../../src/main/projectTestVitest.ts")
+        .split('`')
+        .nth(1)
+}
+
+/// Write the runner next to the report and return its arguments, or `None` for a full run.
+fn scoped_vitest_args(
+    report_dir: &Path,
+    entry: &str,
+    root: &Path,
+    scope: &ParsedScope,
+) -> Option<Vec<String>> {
+    let (file, pattern) = match scope {
+        ParsedScope::All => return None,
+        ParsedScope::File(file) => (file, String::new()),
+        ParsedScope::Test { file, path } => (file, vitest_name_pattern(path)),
+    };
+    let runner = report_dir.join("vitest-scoped.mjs");
+    fs::write(&runner, scoped_vitest_runner()?).ok()?;
+    let text = |path: PathBuf| path.to_string_lossy().into_owned();
+    Some(vec![
+        text(runner),
+        entry.to_string(),
+        text(root.join(file)),
+        text(report_dir.join("report.json")),
+        pattern,
+    ])
+}
+
+/// Returns false when the framework cannot run just this scope.
+fn append_scope_args(framework: &str, scope: &ParsedScope, argv: &mut Vec<String>) -> bool {
     match (framework, scope) {
         (_, ParsedScope::All) => {}
         ("vitest", ParsedScope::File(file)) => argv.push(file.clone()),
         ("vitest", ParsedScope::Test { file, path }) => {
             argv.push(file.clone());
             argv.push("-t".to_string());
-            // Vitest joins suite and test names with ` > ` since v3, a space before.
-            let names: Vec<String> = path.iter().map(|part| regex::escape(part)).collect();
-            argv.push(format!("^{}$", names.join("(?: | > )")));
+            argv.push(vitest_name_pattern(path));
         }
         ("jest", ParsedScope::File(file)) => {
             argv.push("--runTestsByPath".to_string());
@@ -1034,14 +1125,22 @@ fn append_scope_args(framework: &str, scope: &ParsedScope, argv: &mut Vec<String
                 .collect();
             argv.push(escaped_parts.join("/"));
         }
-        ("cargo", ParsedScope::File(_)) => {}
-        ("cargo", ParsedScope::Test { path, .. }) => {
+        ("cargo", ParsedScope::File(file)) => match cargo_target_args(file) {
+            Some(target) => argv.extend(target),
+            None => return false,
+        },
+        ("cargo", ParsedScope::Test { file, path }) => {
+            let Some(target) = cargo_target_args(file) else {
+                return false;
+            };
+            argv.extend(target);
             argv.push("--".to_string());
             argv.push("--exact".to_string());
             argv.push(path.join("::"));
         }
         _ => {}
     }
+    true
 }
 
 fn invalid_run_result(framework: Option<&str>, scope: Option<Value>) -> Value {
@@ -1286,6 +1385,97 @@ mod tests {
     }
 
     #[test]
+    fn a_cargo_scope_runs_only_the_target_of_its_file() {
+        let args = |file: &str, path: Option<&str>| {
+            let file = file.to_string();
+            let scope = match path {
+                Some(name) => ParsedScope::Test {
+                    file,
+                    path: vec!["tests".to_string(), name.to_string()],
+                },
+                None => ParsedScope::File(file),
+            };
+            let mut argv = Vec::new();
+            append_scope_args("cargo", &scope, &mut argv).then(|| argv.join(" "))
+        };
+        assert_eq!(args("src/lib.rs", None).as_deref(), Some("--lib"));
+        assert_eq!(args("src/main.rs", None).as_deref(), Some("--bins"));
+        assert_eq!(args("src/bin/x-y.rs", None).as_deref(), Some("--bin x-y"));
+        assert_eq!(
+            args("tests/api.rs", Some("works")).as_deref(),
+            Some("--test api -- --exact tests::works")
+        );
+        assert_eq!(args("src/util.rs", None), None);
+        assert_eq!(args("tests/api/main.rs", Some("works")), None);
+    }
+
+    #[test]
+    fn a_scoped_vitest_run_uses_the_exact_file_runner() {
+        let runner = scoped_vitest_runner().unwrap();
+        assert!(runner.trim_start().starts_with("import "));
+        assert!(runner.contains("spec => key(spec.moduleId) === key(selected)"));
+        assert!(!runner.contains("${") && !runner.contains('\\'));
+
+        let dir = TempReportDir::create().unwrap();
+        let root = Path::new("project");
+        let args = |scope| scoped_vitest_args(dir.path(), "vitest.mjs", root, &scope);
+        assert_eq!(args(ParsedScope::All), None);
+        let file = args(ParsedScope::File("a.test.ts".to_string())).unwrap();
+        assert_eq!(fs::read_to_string(&file[0]).unwrap(), runner);
+        assert_eq!(file[1], "vitest.mjs");
+        assert_eq!(Path::new(&file[2]), root.join("a.test.ts"));
+        assert_eq!(Path::new(&file[3]), dir.path().join("report.json"));
+        assert_eq!(file[4], "");
+    }
+
+    #[test]
+    fn compiler_output_does_not_crowd_out_cargo_cases() {
+        let transcript = Arc::new(Mutex::new(String::new()));
+        let source = CaseSource::Cargo(Arc::clone(&transcript));
+        let shown = Arc::new(Mutex::new(String::new()));
+        let output = format!(
+            "{}     Running unittests src/lib.rs (target/debug/deps/a-1)\ntest adds ... ok\n",
+            "warning: unused\n".repeat(MAX_OUTPUT_BYTES / 16)
+        );
+        stream_pipe(
+            Some(output.as_bytes()),
+            "stderr",
+            "run",
+            Arc::new(|_, _| {}),
+            Arc::clone(&shown),
+            &Mutex::new(String::new()),
+            Some(source.clone()),
+        );
+        assert_eq!(shown.lock().unwrap().len(), MAX_OUTPUT_BYTES);
+        let read = || {
+            read_project_test_cases("cargo", Path::new("."), None, Some(source.clone())).unwrap()
+        };
+        assert_eq!(read().cases.len(), 1);
+        assert!(!read().truncated);
+
+        let filler = "x".repeat(REPORT_READ_LIMIT_BYTES as usize);
+        append_bounded(&transcript, &filler, REPORT_READ_LIMIT_BYTES as usize);
+        assert!(read().truncated);
+    }
+
+    #[test]
+    fn quitting_removes_the_report_of_a_run_in_progress() {
+        let base = env::temp_dir().join(format!("lingua-ptests-quit-{}", generate_uuid_v4()));
+        let svc = ProjectTestsService::new(Arc::new(FsSandbox::new(&base)), Arc::new(|_, _| {}));
+        // The run's own thread still holds this when the app quits.
+        let run = Arc::new(ActiveTestRun::new("run", TempReportDir::create()));
+        let report_dir = run.report_dir.as_ref().unwrap().path().to_path_buf();
+        svc.active_runs
+            .lock()
+            .unwrap()
+            .insert("root".to_string(), Arc::clone(&run));
+        assert!(report_dir.is_dir());
+        svc.stop_all();
+        assert!(!report_dir.exists());
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
     fn vitest_reports_test_lines_from_version_3() {
         let root = env::temp_dir().join(format!("lingua-ptests-vitest-{}", generate_uuid_v4()));
         let package = root.join("node_modules").join("vitest");
@@ -1325,7 +1515,7 @@ mod tests {
         );
         let shared = Arc::new(Mutex::new(go));
         let leaked_ref = Arc::clone(&shared);
-        let parsed = read_project_test_cases("go", &base, None, "", Some(shared))
+        let parsed = read_project_test_cases("go", &base, None, Some(CaseSource::Go(shared)))
             .expect("partial Go cases must not be dropped");
         assert_eq!(parsed.cases.len(), 1);
         assert_eq!(parsed.cases[0].path, ["TestOne"]);
@@ -1333,7 +1523,7 @@ mod tests {
 
         // Missing root canonicalization still preserves an empty valid Vitest/Jest report.
         let missing_root = base.join("deleted-root");
-        let empty_jest = read_project_test_cases("jest", &missing_root, Some(&real), "", None);
+        let empty_jest = read_project_test_cases("jest", &missing_root, Some(&real), None);
         assert!(empty_jest.is_some());
 
         // TempReportDir creates a private 0o700 directory on Unix and removes it on drop.

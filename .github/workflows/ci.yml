@@ -521,12 +521,6 @@ jobs:
         run: pnpm run build:desktop-bundles
       - name: Desktop bundle config
         run: pnpm exec vitest run tests/build/desktopBundleConfig.test.ts
-      - name: Ensure Rust stable toolchain (rustfmt + clippy)
-        run: |
-          rustup toolchain install stable --profile minimal --component rustfmt --component clippy --no-self-update
-          rustup default stable
-      - name: macOS Rust desktop bridge sync, fmt, clippy, and unit tests
-        run: pnpm run check:rust-desktop
       # Permissioned reproductions need the real Seatbelt sandbox, which only
       # macOS runners have; the unit job skips these fixtures elsewhere.
       - name: Seatbelt containment fixtures
@@ -627,6 +621,12 @@ jobs:
             output/playwright/website-downloads/es-mobile.png
           if-no-files-found: error
           retention-days: 7
+      - name: Ensure Rust stable toolchain (rustfmt + clippy)
+        run: |
+          rustup toolchain install stable --profile minimal --component rustfmt --component clippy --no-self-update
+          rustup default stable
+      - name: macOS Rust desktop bridge sync, fmt, clippy, and unit tests
+        run: pnpm run check:rust-desktop
 
   subprojects:
     name: Independent projects (Workers + website)

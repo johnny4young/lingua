@@ -48,11 +48,14 @@ migration.
   limit, supporting lookaround and backreferences and reporting `regexTimedOut`
   / `regex-timeout` safely.
 - Native confirmation dialogs (delete, unsaved app/tab close, profile replace,
-  recovery reset, and silent-page close) localize titles, messages, details, and
-  button labels in English and Latin American Spanish (`es`).
+  recovery reset, and silent-page close) localize titles, messages and details in
+  English and Latin American Spanish (`es`), and button labels on macOS and Linux.
 
 Known gaps against the Electron app:
 
+- On Windows, confirmation dialogs show the system Yes/No/Cancel or OK/Cancel
+  buttons. Custom labels need the `common-controls-v6` feature of `rfd` and an
+  application manifest.
 - The preview iframe is blocked on Linux, where the WebView does not report
   which frame sent an IPC message.
 - Go and Rust debugging has no DAP stepping. Python steps through an embedded

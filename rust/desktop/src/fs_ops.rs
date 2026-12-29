@@ -29,7 +29,8 @@ const MAX_REPLACEMENT_BYTES: usize = 1_000_000;
 const MAX_PREVIEW_REPLACEMENT_BYTES: usize = 4 * 1024;
 const MAX_PROJECT_REPLACE_MATCHES: usize = 5_000;
 const MAX_REGEX_TIMEOUTS: usize = 3;
-const REGEX_BACKTRACK_LIMIT: usize = 100_000;
+/// The engine spends one backtrack per start position, so this has to cover a 1 MB line.
+const REGEX_BACKTRACK_LIMIT: usize = 10_000_000;
 const REGEX_MAX_PROG_SIZE: usize = 10_000;
 const REGEX_DELEGATE_SIZE_LIMIT: usize = 10 * 1024 * 1024;
 const REGEX_DELEGATE_DFA_SIZE_LIMIT: usize = 2 * 1024 * 1024;
@@ -1701,7 +1702,10 @@ impl FsService {
             })
             .unwrap_or_default();
         let lang = self.effective_language(args.get(1));
-        let copy = build_close_app_dialog_copy(&files, &lang);
+        let mut copy = build_close_app_dialog_copy(&files, &lang);
+        if cfg!(windows) {
+            ask_to_save(&mut copy, &lang);
+        }
         let choice = self.dialogs.confirm_three_way(&copy);
         Ok(json!(choice))
     }
@@ -2013,6 +2017,12 @@ fn build_close_app_dialog_copy(files: &[String], language: &str) -> ThreeWayDial
             cancel_label: "Cancel".to_string(),
         }
     }
+}
+
+/// Windows shows Yes, No and Cancel instead of our labels, so the text has to ask the question.
+fn ask_to_save(copy: &mut ThreeWayDialogCopy, language: &str) {
+    let question = build_close_tab_dialog_copy("", language).detail;
+    copy.detail = format_dialog_description(&copy.detail, &question);
 }
 
 fn build_close_tab_dialog_copy(name: &str, language: &str) -> ThreeWayDialogCopy {
@@ -3360,6 +3370,28 @@ mod tests {
 
         let _ = fs::remove_dir_all(&project);
         let _ = fs::remove_dir_all(&user_data);
+    }
+
+    #[test]
+    fn a_long_line_does_not_count_as_a_regex_timeout() {
+        let line = "const alpha=bar(12em,$x);b.baz;return someLongIdentifier+value;".repeat(15_800);
+        assert!((990_000..1_000_000).contains(&line.len()));
+        for query in [r"(?<!\.)foo", r"(?!a)\d+px", r"\b(\w+)\s+\1\b", r"(\w+) \1"] {
+            let pattern = compile_search_regex(query, true, true).unwrap();
+            assert!(pattern.captures_iter(&line).all(|m| m.is_ok()), "{query}");
+        }
+    }
+
+    #[test]
+    fn the_windows_quit_prompt_asks_what_its_yes_and_no_mean() {
+        for (language, question) in [
+            ("en", "Do you want to save before closing?"),
+            ("es", "¿Quieres guardar antes de cerrar?"),
+        ] {
+            let mut copy = build_close_app_dialog_copy(&["a.ts".to_string()], language);
+            ask_to_save(&mut copy, language);
+            assert_eq!(copy.detail, format!("a.ts\n\n{question}"));
+        }
     }
 
     #[test]

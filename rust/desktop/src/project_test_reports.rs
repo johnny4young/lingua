@@ -705,8 +705,20 @@ fn xml_elements(xml: &str, tag: &str) -> Vec<XmlElement> {
     found
 }
 
+/// pytest writes paths relative to its own root folder, which can sit above the project.
+fn rebase_onto_project(file: String, root_path: &Path) -> String {
+    if root_path.join(&file).exists() {
+        return file;
+    }
+    file.match_indices('/')
+        .map(|(at, _)| (&file[..at], &file[at + 1..]))
+        .find(|(above, inside)| root_path.ends_with(above) && root_path.join(inside).exists())
+        .map(|(_, inside)| inside.to_string())
+        .unwrap_or(file)
+}
+
 /// pytest's JUnit XML with `junit_family=xunit1`, which records each test's file.
-pub fn parse_pytest_junit(xml: &str) -> Option<ParsedProjectTestCases> {
+pub fn parse_pytest_junit(xml: &str, root_path: &Path) -> Option<ParsedProjectTestCases> {
     if !xml.contains("<testsuite") {
         return None;
     }
@@ -739,10 +751,18 @@ pub fn parse_pytest_junit(xml: &str) -> Option<ParsedProjectTestCases> {
             })
             .unwrap_or_default();
         path.push(name.clone());
+        let file = rebase_onto_project(file, root_path);
 
         let failures = xml_elements(&tc.body, "failure");
         let errors = xml_elements(&tc.body, "error");
         let failure = failures.first().or_else(|| errors.first());
+        // The module could not be imported, so there is no test to name or rerun.
+        let is_collection_error = failure.is_some_and(|f| {
+            f.attributes.get("message").map(String::as_str) == Some("collection failure")
+        });
+        if is_collection_error {
+            path.clear();
+        }
         let skipped = !xml_elements(&tc.body, "skipped").is_empty();
         let status = if failure.is_some() {
             TestCaseStatus::Failed
@@ -775,7 +795,7 @@ pub fn parse_pytest_junit(xml: &str) -> Option<ParsedProjectTestCases> {
             failure_message: None,
             expected: None,
             received: None,
-            runnable: None,
+            runnable: is_collection_error.then_some(false),
         };
         if let Some(fail) = failure {
             let body = decode_xml(&fail.body);
@@ -786,6 +806,7 @@ pub fn parse_pytest_junit(xml: &str) -> Option<ParsedProjectTestCases> {
             let msg = fail
                 .attributes
                 .get("message")
+                .filter(|_| !is_collection_error)
                 .map(String::as_str)
                 .unwrap_or(body.as_str());
             apply_failure_fields(
@@ -1026,6 +1047,14 @@ impl GoTestCollector {
             }
         }
 
+        // A parent repeats its subtests' failures, unless it failed on its own.
+        let mut failed_parents = HashSet::new();
+        for (key, state) in &tests {
+            if state.status == Some(TestCaseStatus::Failed) {
+                failed_parents.extend(key.match_indices('/').map(|(at, _)| &key[..at]));
+            }
+        }
+
         let mut test_failed_dirs = HashSet::new();
         for key in &order {
             let Some(state) = tests.get(key) else {
@@ -1034,7 +1063,9 @@ impl GoTestCollector {
             let Some(status) = state.status else {
                 continue;
             };
-            if parents.contains(key) {
+            let failed_on_its_own =
+                status == TestCaseStatus::Failed && !failed_parents.contains(key.as_str());
+            if parents.contains(key) && !failed_on_its_own {
                 continue;
             }
             let mut fail_file = None;
@@ -1137,6 +1168,8 @@ pub fn parse_cargo_test_output(text: &str) -> ParsedProjectTestCases {
     let mut failures: HashMap<String, CargoFailure> = HashMap::new();
     let mut index_by_key: HashMap<String, usize> = HashMap::new();
     let mut file: Option<String> = None;
+    // The whole header: every workspace member prints the same `src/lib.rs`.
+    let mut suite = "";
     let mut doc = false;
     let mut section: Option<String> = None;
 
@@ -1144,23 +1177,20 @@ pub fn parse_cargo_test_output(text: &str) -> ParsedProjectTestCases {
         let line = raw.strip_suffix('\r').unwrap_or(raw);
         if let Some(caps) = CARGO_RUNNING_RE.captures(line) {
             file = Some(caps[1].replace('\\', "/"));
+            suite = line;
             doc = false;
             section = None;
             continue;
         }
         if CARGO_DOCTEST_RE.is_match(line) {
             file = None;
+            suite = line;
             doc = true;
             section = None;
             continue;
         }
         if let Some(caps) = CARGO_HEADER_RE.captures(line) {
-            let prefix = if doc {
-                "doc"
-            } else {
-                file.as_deref().unwrap_or("")
-            };
-            let key = format!("{prefix}\0{}", &caps[1]);
+            let key = format!("{suite}\0{}", &caps[1]);
             failures.insert(
                 key.clone(),
                 CargoFailure {
@@ -1196,7 +1226,11 @@ pub fn parse_cargo_test_output(text: &str) -> ParsedProjectTestCases {
         if let Some(caps) = CARGO_RESULT_RE.captures(line)
             && (file.is_some() || doc)
         {
-            let name = &caps[1];
+            // libtest adds the mode, as in `tests::boom - should panic`; a Rust path has no spaces.
+            let name = match caps[1].split_once(" - ") {
+                Some((plain, _)) if !doc => plain,
+                _ => caps.get(1).map_or("", |m| m.as_str()),
+            };
             let status = match &caps[2] {
                 "ok" => TestCaseStatus::Passed,
                 "FAILED" => TestCaseStatus::Failed,
@@ -1234,12 +1268,7 @@ pub fn parse_cargo_test_output(text: &str) -> ParsedProjectTestCases {
                     runnable: None,
                 }
             };
-            let prefix = if doc {
-                "doc"
-            } else {
-                file.as_deref().unwrap_or("")
-            };
-            let key = format!("{prefix}\0{name}");
+            let key = format!("{suite}\0{name}");
             let idx = list.cases.len();
             list.push(entry);
             if idx < list.cases.len() {
@@ -1349,7 +1378,8 @@ test src/lib.rs - add (line 2) ... ok
     <failure message="AssertionError: assert 3 == 4">tests/test_calc.py:11: AssertionError</failure>
   </testcase>
 </testsuite>"#;
-        let parsed = contained_cases(parse_pytest_junit(xml).expect("junit"));
+        let parsed =
+            contained_cases(parse_pytest_junit(xml, Path::new("/tmp/project")).expect("junit"));
         assert_eq!(parsed.cases.len(), 2);
         assert_eq!(parsed.cases[0].path, ["TestCalc", "test_add"]);
         assert_eq!(parsed.cases[0].declaration_line, Some(6));
@@ -1432,9 +1462,89 @@ test src/lib.rs - add (line 2) ... ok
     }
 
     #[test]
+    fn cargo_failures_stay_with_their_own_workspace_member() {
+        let output = "     Running unittests src/lib.rs (target/debug/deps/a-1)\n\
+             test tests::boom - should panic ... FAILED\n\
+             test tests::it_works ... FAILED\n\
+             ---- tests::boom stdout ----\n\
+             note: test did not panic as expected at crates/a/src/lib.rs:1:95\n\
+             ---- tests::it_works stdout ----\n\
+             thread 'tests::it_works' panicked at crates/a/src/lib.rs:1:49:\n\
+             broken in a\n\
+             test result: FAILED. 0 passed; 2 failed\n     \
+             Running unittests src/lib.rs (target/debug/deps/b-1)\n\
+             test tests::it_works ... ok\n";
+        let cases = parse_cargo_test_output(output).cases;
+        assert_eq!(cases.len(), 3);
+        assert_eq!(cases[0].path, ["tests", "boom"]);
+        assert_eq!(
+            cases[0].failure_message.as_deref(),
+            Some("note: test did not panic as expected at crates/a/src/lib.rs:1:95")
+        );
+        assert_eq!(cases[1].failure_message.as_deref(), Some("broken in a"));
+        assert_eq!(
+            cases[1].failure_file.as_deref(),
+            Some("crates/a/src/lib.rs")
+        );
+        assert_eq!(cases[2].status, TestCaseStatus::Passed);
+        assert_eq!(cases[2].failure_message, None);
+    }
+
+    #[test]
+    fn a_go_test_that_fails_outside_its_subtests_is_reported() {
+        let mut collector = GoTestCollector::new("example.com/app".to_string());
+        collector.push(
+            &[
+                r#"{"Action":"pass","Package":"example.com/app","Test":"TestMath/add"}"#,
+                r#"{"Action":"output","Package":"example.com/app","Test":"TestMath","Output":"    a_test.go:3: got 1 want 2\n"}"#,
+                r#"{"Action":"fail","Package":"example.com/app","Test":"TestMath"}"#,
+                r#"{"Action":"fail","Package":"example.com/app"}"#,
+                "",
+            ]
+            .join("\n"),
+        );
+        let cases = collector.finish().cases;
+        assert_eq!(cases.len(), 2);
+        assert_eq!(cases[1].path, ["TestMath"]);
+        assert_eq!(cases[1].status, TestCaseStatus::Failed);
+        assert_eq!(cases[1].failure_line, Some(3));
+        assert_eq!(cases[1].received.as_deref(), Some("1"));
+    }
+
+    #[test]
+    fn pytest_paths_and_import_errors_fit_a_project_below_the_pytest_root() {
+        let uuid = crate::ipc::generate_uuid_v4();
+        let base = std::env::temp_dir().join(format!("lingua-pytest-root-{uuid}"));
+        let root = base.join("backend");
+        std::fs::create_dir_all(root.join("tests")).unwrap();
+        for name in ["test_bad.py", "test_good.py"] {
+            std::fs::write(root.join("tests").join(name), "").unwrap();
+        }
+        let xml = r#"<testsuite>
+<testcase classname="" name="backend.tests.test_bad" file="backend/tests/test_bad.py"><error message="collection failure">ImportError while importing test module.
+tests/test_bad.py:1: in &lt;module&gt;
+E   ModuleNotFoundError: No module named 'nope_missing'</error></testcase>
+<testcase classname="backend.tests.test_good.TestApi" name="test_ok" file="backend/tests/test_good.py" />
+</testsuite>"#;
+        let cases = parse_pytest_junit(xml, &root).unwrap().cases;
+        let _ = std::fs::remove_dir_all(&base);
+
+        assert_eq!(cases[0].file, "tests/test_bad.py");
+        assert!(cases[0].path.is_empty());
+        assert_eq!(cases[0].runnable, Some(false));
+        assert_eq!(cases[0].failure_line, Some(1));
+        let message = cases[0].failure_message.as_deref().unwrap();
+        assert!(message.contains("No module named 'nope_missing'"));
+
+        assert_eq!(cases[1].file, "tests/test_good.py");
+        assert_eq!(cases[1].path, ["TestApi", "test_ok"]);
+        assert_eq!(cases[1].runnable, None);
+    }
+
+    #[test]
     fn guards_pytest_u64_max_line_and_bounds_go_pending_lines() {
         let xml = r#"<testsuite><testcase classname="a" name="test_max" file="a.py" line="18446744073709551615" /></testsuite>"#;
-        let parsed = parse_pytest_junit(xml).expect("junit");
+        let parsed = parse_pytest_junit(xml, Path::new("/tmp/project")).expect("junit");
         assert_eq!(parsed.cases.len(), 1);
         assert_eq!(parsed.cases[0].declaration_line, None);
 
