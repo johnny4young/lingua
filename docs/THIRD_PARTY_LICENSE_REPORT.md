@@ -79,7 +79,6 @@ Any missing, unreviewed, AGPL/GPL/LGPL/SSPL, commercial, or proprietary license 
 | `@modelcontextprotocol/core` | `2.4.0` | `Apache-2.0` | `node_modules/@modelcontextprotocol/core` |
 | `@modelcontextprotocol/node` | `2.1.2` | `Apache-2.0` | `node_modules/@modelcontextprotocol/node` |
 | `@modelcontextprotocol/server` | `2.4.0` | `Apache-2.0` | `node_modules/@modelcontextprotocol/server` |
-| `@types/node` | `26.6.11` | `MIT` | `node_modules/@types/node` |
 | `@types/node` | `26.6.12` | `MIT` | `node_modules/@types/node` |
 | `@types/readable-stream` | `4.0.25` | `MIT` | `node_modules/@types/readable-stream` |
 | `@typespec/ts-http-runtime` | `0.3.9` | `MIT` | `node_modules/@typespec/ts-http-runtime` |
@@ -95,7 +94,7 @@ Any missing, unreviewed, AGPL/GPL/LGPL/SSPL, commercial, or proprietary license 
 | `bl` | `6.1.6` | `MIT` | `node_modules/bl` |
 | `buffer` | `6.0.3` | `MIT` | `node_modules/buffer` |
 | `buffer-equal-constant-time` | `1.0.1` | `BSD-3-Clause` | `node_modules/buffer-equal-constant-time` |
-| `builder-util-runtime` | `9.7.0` | `MIT` | `node_modules/builder-util-runtime` |
+| `builder-util-runtime` | `9.7.1` | `MIT` | `node_modules/builder-util-runtime` |
 | `bundle-name` | `4.1.1` | `MIT` | `node_modules/bundle-name` |
 | `debug` | `4.4.3` | `MIT` | `node_modules/debug` |
 | `default-browser` | `5.5.1` | `MIT` | `node_modules/default-browser` |
@@ -103,7 +102,7 @@ Any missing, unreviewed, AGPL/GPL/LGPL/SSPL, commercial, or proprietary license 
 | `define-lazy-prop` | `3.0.0` | `MIT` | `node_modules/define-lazy-prop` |
 | `detect-libc` | `2.1.2` | `Apache-2.0` | `node_modules/detect-libc` |
 | `ecdsa-sig-formatter` | `1.0.11` | `Apache-2.0` | `node_modules/ecdsa-sig-formatter` |
-| `electron-updater` | `6.8.11` | `MIT` | `node_modules/electron-updater` |
+| `electron-updater` | `6.8.12` | `MIT` | `node_modules/electron-updater` |
 | `event-target-shim` | `5.0.1` | `MIT` | `node_modules/event-target-shim` |
 | `events` | `3.3.0` | `MIT` | `node_modules/events` |
 | `fs-extra` | `10.1.0` | `MIT` | `node_modules/fs-extra` |
@@ -171,6 +170,7 @@ Any missing, unreviewed, AGPL/GPL/LGPL/SSPL, commercial, or proprietary license 
 | `sql-escaper` | `1.10.3` | `MIT` | `node_modules/sql-escaper` |
 | `ssh2` | `1.17.0` | `MIT` | `node_modules/ssh2` |
 | `string_decoder` | `1.3.0` | `MIT` | `node_modules/string_decoder` |
+| `supports-color` | `10.2.2` | `MIT` | `node_modules/supports-color` |
 | `tedious` | `20.4.4` | `MIT` | `node_modules/tedious` |
 | `tiny-typed-emitter` | `2.1.0` | `MIT` | `node_modules/tiny-typed-emitter` |
 | `tslib` | `2.8.1` | `0BSD` | `node_modules/tslib` |

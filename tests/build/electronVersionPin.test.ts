@@ -13,17 +13,32 @@ interface BuilderConfig {
 
 interface PnpmLock {
   importers: Record<string, { devDependencies?: Record<string, { version: string }> }>;
+  packages?: Record<string, unknown>;
+}
+
+// pnpm lockfile v9 appends resolved peer suffixes such as "(supports-color@10.2.2)"
+// to importer versions; electron-builder expects the bare release version.
+function stripPnpmPeerSuffix(version: string): string {
+  const peerStart = version.indexOf('(');
+  return peerStart === -1 ? version : version.slice(0, peerStart);
 }
 
 describe('packaged Electron version', () => {
   // electron-builder downloads the pinned release, so a bump that only touches
   // package.json ships an Electron the repo no longer tests.
   it('pins electron-builder to the Electron the lockfile resolves', () => {
-    const builder = load(readFileSync(resolve(ROOT, 'electron-builder.yml'), 'utf-8')) as BuilderConfig;
+    const builder = load(
+      readFileSync(resolve(ROOT, 'electron-builder.yml'), 'utf-8')
+    ) as BuilderConfig;
     const lock = load(readFileSync(resolve(ROOT, 'pnpm-lock.yaml'), 'utf-8')) as PnpmLock;
-    const resolved = lock.importers['.']?.devDependencies?.electron?.version;
+    const rawResolved = lock.importers['.']?.devDependencies?.electron?.version;
 
-    expect(resolved, 'pnpm-lock.yaml has no root electron devDependency').toBeDefined();
+    expect(rawResolved, 'pnpm-lock.yaml has no root electron devDependency').toBeDefined();
+    const resolved = stripPnpmPeerSuffix(rawResolved!);
+    expect(
+      Object.hasOwn(lock.packages ?? {}, `electron@${resolved}`),
+      `pnpm-lock.yaml packages has no electron@${resolved} (from ${rawResolved})`
+    ).toBe(true);
     expect(
       builder.electronVersion,
       `set electronVersion in electron-builder.yml to ${resolved}`
@@ -34,7 +49,9 @@ describe('packaged Electron version', () => {
   // Verify the resolved node-abi knows the pinned Electron release's ABI so
   // major bumps fail here instead of inside release packaging.
   it('resolves an ABI for the pinned Electron version via node-abi', () => {
-    const builder = load(readFileSync(resolve(ROOT, 'electron-builder.yml'), 'utf-8')) as BuilderConfig;
+    const builder = load(
+      readFileSync(resolve(ROOT, 'electron-builder.yml'), 'utf-8')
+    ) as BuilderConfig;
     const electronVersion = builder.electronVersion;
     expect(electronVersion).toBeDefined();
 
