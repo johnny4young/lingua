@@ -605,9 +605,9 @@ impl PageLiveness {
     }
 }
 
-/// The language in a `page-alive` message, or `None` for any other message.
 const MAX_PAGE_ALIVE_BYTES: usize = 4_096;
 
+/// The language in a `page-alive` message, or `None` for any other message.
 fn page_alive_language(body: &str) -> Option<Option<String>> {
     if body.len() > MAX_PAGE_ALIVE_BYTES || !body.starts_with(r#"{"kind":"page-alive""#) {
         return None;
@@ -823,8 +823,6 @@ fn dispatch_wire_body(
 }
 
 #[cfg(target_os = "macos")]
-const MACOS_MENU_TITLES: [&str; 4] = ["Lingua", "File", "Edit", "Window"];
-#[cfg(target_os = "macos")]
 const MACOS_QUIT_MENU_ID: &str = "lingua.quit";
 
 /// Build the standard macOS menu bar so WKWebView clipboard and undo/redo shortcuts
@@ -843,7 +841,7 @@ fn build_macos_menu() -> Result<muda::Menu, muda::Error> {
         true,
         Some(Accelerator::new(Modifiers::META, Code::KeyQ)),
     );
-    let app_menu = Submenu::new(MACOS_MENU_TITLES[0], true);
+    let app_menu = Submenu::new("Lingua", true);
     app_menu.append_items(&[
         &PredefinedMenuItem::about(Some("About Lingua"), None),
         &PredefinedMenuItem::separator(),
@@ -856,10 +854,10 @@ fn build_macos_menu() -> Result<muda::Menu, muda::Error> {
         &quit_item,
     ])?;
 
-    let file_menu = Submenu::new(MACOS_MENU_TITLES[1], true);
+    let file_menu = Submenu::new("File", true);
     file_menu.append(&PredefinedMenuItem::close_window(None))?;
 
-    let edit_menu = Submenu::new(MACOS_MENU_TITLES[2], true);
+    let edit_menu = Submenu::new("Edit", true);
     edit_menu.append_items(&[
         &PredefinedMenuItem::undo(None),
         &PredefinedMenuItem::redo(None),
@@ -870,7 +868,7 @@ fn build_macos_menu() -> Result<muda::Menu, muda::Error> {
         &PredefinedMenuItem::select_all(None),
     ])?;
 
-    let window_menu = Submenu::new(MACOS_MENU_TITLES[3], true);
+    let window_menu = Submenu::new("Window", true);
     window_menu.append_items(&[
         &PredefinedMenuItem::minimize(None),
         &PredefinedMenuItem::maximize(None),
@@ -1480,13 +1478,6 @@ mod tests {
         drop(waiting);
         keep_if_awaited(&mut open, "uuid".to_string(), (), &reply);
         assert_eq!(open.keys().collect::<Vec<_>>(), ["json"]);
-    }
-
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn macos_menu_includes_standard_edit_submenu() {
-        assert_eq!(MACOS_MENU_TITLES, ["Lingua", "File", "Edit", "Window"]);
-        assert_eq!(MACOS_QUIT_MENU_ID, "lingua.quit");
     }
 
     #[test]

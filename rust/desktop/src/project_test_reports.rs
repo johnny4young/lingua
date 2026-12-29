@@ -5,6 +5,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::LazyLock;
 
+use fancy_regex::Regex as FancyRegex;
 use regex::Regex;
 use serde_json::{Map, Value, json};
 
@@ -22,6 +23,11 @@ static CHAI_RE: LazyLock<Regex> = LazyLock::new(|| {
         r"(?m)expected (.+?) to (?:be|equal|eql|deeply equal|strictly equal) (.+?)(?:\s+//.*)?$",
     )
     .expect("chai regex")
+});
+// Quoted strings match first, so a +0 inside one stays as printed.
+static CHAI_ZERO_RE: LazyLock<FancyRegex> = LazyLock::new(|| {
+    FancyRegex::new(r#"'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*"|(?<![\w.])\+0(?![\w.])"#)
+        .expect("chai zero regex")
 });
 static JEST_EXP_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?m)^\s*Expected(?: value)?:\s*(.+)$").expect("jest exp regex"));
@@ -267,6 +273,16 @@ fn extract_assertion_values(
     }
 }
 
+/// Chai prints positive zero as `+0` so it differs from `-0`.
+fn plain_zero(value: &str) -> String {
+    CHAI_ZERO_RE
+        .try_replacen(value, 0, |caps: &fancy_regex::Captures<'_, str>| {
+            let text = caps.get(0).map_or("", |m| m.as_str());
+            if text == "+0" { "0" } else { text }.to_string()
+        })
+        .map_or_else(|_| value.to_string(), |text| text.into_owned())
+}
+
 fn extract_chai(message: &str) -> Option<(String, String)> {
     let caps = CHAI_RE.captures(message)?;
     let whole = caps.get(0)?.as_str();
@@ -277,7 +293,7 @@ fn extract_chai(message: &str) -> Option<(String, String)> {
     if expected.starts_with("a ") || expected.starts_with("an ") {
         return None;
     }
-    Some((caps.get(1)?.as_str().to_string(), expected.to_string()))
+    Some((plain_zero(caps.get(1)?.as_str()), plain_zero(expected)))
 }
 
 fn extract_jest(message: &str) -> Option<(String, String)> {
@@ -1387,6 +1403,32 @@ test src/lib.rs - add (line 2) ... ok
         assert_eq!(parsed.cases[1].failure_line, Some(9));
         assert_eq!(parsed.cases[1].received.as_deref(), Some("10"));
         assert_eq!(parsed.cases[1].expected.as_deref(), Some("12"));
+    }
+
+    #[test]
+    fn reads_the_positive_zero_chai_prints_as_plain_zero() {
+        let values = |message: &str| {
+            let (expected, received) =
+                extract_assertion_values(AssertionFamily::Jest, Some(message));
+            (received.unwrap_or_default(), expected.unwrap_or_default())
+        };
+        let pair = |received: &str, expected: &str| (received.to_string(), expected.to_string());
+        assert_eq!(
+            values("AssertionError: expected -0 to be +0 // Object.is equality"),
+            pair("-0", "0")
+        );
+        assert_eq!(
+            values("AssertionError: expected [ +0, 1 ] to deeply equal [ +0, 2 ]"),
+            pair("[ 0, 1 ]", "[ 0, 2 ]")
+        );
+        assert_eq!(
+            values("AssertionError: expected 'v+0' to be +0.5"),
+            pair("'v+0'", "+0.5")
+        );
+        assert_eq!(
+            values(r"AssertionError: expected 'a +0 \' b' to be +0"),
+            pair(r"'a +0 \' b'", "0")
+        );
     }
 
     #[test]

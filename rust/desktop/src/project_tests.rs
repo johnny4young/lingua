@@ -647,12 +647,11 @@ fn detect_candidates(root: &Path) -> Vec<DetectedCandidate> {
         let node_bin = find_executable("node");
         let (available, reason, program, args) = if let Some(entry) = local_entry {
             if let Some(node) = node_bin {
-                (
-                    true,
-                    None,
-                    Some(node),
-                    vec![entry.to_string_lossy().into_owned(), "run".to_string()],
-                )
+                let mut args = vec![entry.to_string_lossy().into_owned(), "run".to_string()];
+                if vitest_supports_locations(root) {
+                    args.push("--includeTaskLocation".to_string());
+                }
+                (true, None, Some(node), args)
             } else {
                 (false, Some("node-not-found"), None, Vec::new())
             }
@@ -766,6 +765,18 @@ fn detect_candidates(root: &Path) -> Vec<DetectedCandidate> {
     }
 
     out
+}
+
+/// Vitest 2 and older reject `--includeTaskLocation` and run nothing.
+fn vitest_supports_locations(root: &Path) -> bool {
+    let manifest = root
+        .join("node_modules")
+        .join("vitest")
+        .join("package.json");
+    read_small_text(&manifest)
+        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+        .and_then(|value| value["version"].as_str()?.split('.').next()?.parse().ok())
+        .is_some_and(|major: u32| major >= 3)
 }
 
 fn read_small_text(path: &Path) -> Option<String> {
@@ -981,7 +992,9 @@ fn append_scope_args(framework: &str, scope: &ParsedScope, argv: &mut Vec<String
         ("vitest", ParsedScope::Test { file, path }) => {
             argv.push(file.clone());
             argv.push("-t".to_string());
-            argv.push(regex::escape(&path.join(" ")));
+            // Vitest joins suite and test names with ` > ` since v3, a space before.
+            let names: Vec<String> = path.iter().map(|part| regex::escape(part)).collect();
+            argv.push(format!("^{}$", names.join("(?: | > )")));
         }
         ("jest", ParsedScope::File(file)) => {
             argv.push("--runTestsByPath".to_string());
@@ -991,7 +1004,7 @@ fn append_scope_args(framework: &str, scope: &ParsedScope, argv: &mut Vec<String
             argv.push("--runTestsByPath".to_string());
             argv.push(file.clone());
             argv.push("-t".to_string());
-            argv.push(regex::escape(&path.join(" ")));
+            argv.push(format!("^{}$", regex::escape(&path.join(" "))));
         }
         ("pytest", ParsedScope::File(file)) => argv.push(file.clone()),
         ("pytest", ParsedScope::Test { file, path }) => {
@@ -1255,6 +1268,38 @@ mod tests {
         });
         assert!(svc.active_runs.lock().unwrap().is_empty());
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn a_scoped_js_run_names_exactly_one_test() {
+        let scope = ParsedScope::Test {
+            file: "a.test.ts".to_string(),
+            path: vec!["math".to_string(), "adds (2)".to_string()],
+        };
+        let pattern = |framework: &str| {
+            let mut argv = Vec::new();
+            append_scope_args(framework, &scope, &mut argv);
+            argv.pop().unwrap()
+        };
+        assert_eq!(pattern("vitest"), r"^math(?: | > )adds \(2\)$");
+        assert_eq!(pattern("jest"), r"^math adds \(2\)$");
+    }
+
+    #[test]
+    fn vitest_reports_test_lines_from_version_3() {
+        let root = env::temp_dir().join(format!("lingua-ptests-vitest-{}", generate_uuid_v4()));
+        let package = root.join("node_modules").join("vitest");
+        fs::create_dir_all(&package).unwrap();
+        let asks_for_lines = |version: &str| {
+            let manifest = json!({ "version": version }).to_string();
+            fs::write(package.join("package.json"), manifest).unwrap();
+            vitest_supports_locations(&root)
+        };
+        assert!(!asks_for_lines("2.1.9"));
+        assert!(asks_for_lines("3.0.0"));
+        assert!(asks_for_lines("10.0.0-beta.1"));
+        assert!(!asks_for_lines("next"));
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]

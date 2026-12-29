@@ -3363,42 +3363,98 @@ mod tests {
     }
 
     #[test]
-    fn native_dialog_copy_localizes_english_and_spanish() {
-        let del_es = build_delete_dialog_copy("notas.ts", false, "es-CO");
-        assert_eq!(del_es.title, "Confirmar eliminación");
-        assert_eq!(del_es.confirm_label, "Eliminar");
-        assert_eq!(del_es.cancel_label, "Cancelar");
-        assert!(del_es.message.contains("notas.ts"));
+    fn native_dialog_copy_matches_the_electron_catalogs() {
+        let catalogs = [
+            (
+                "en-US",
+                include_str!("../../../src/renderer/i18n/locales/en/common.json"),
+            ),
+            (
+                "es-CO",
+                include_str!("../../../src/renderer/i18n/locales/es/common.json"),
+            ),
+        ];
+        for (language, catalog) in catalogs {
+            let catalog: Value = serde_json::from_str(catalog).unwrap();
+            let t = |key: &str, vars: &[(&str, &str)]| {
+                let text = catalog[key].as_str().expect(key).to_string();
+                vars.iter().fold(text, |text, (name, value)| {
+                    text.replace(&format!("{{{{{name}}}}}"), value)
+                })
+            };
 
-        let del_en = build_delete_dialog_copy("src", true, "en-US");
-        assert_eq!(del_en.title, "Confirm Delete");
-        assert_eq!(del_en.confirm_label, "Delete");
-        assert!(del_en.detail.contains("folder"));
+            for (is_directory, detail) in [(false, "file"), (true, "directory")] {
+                assert_eq!(
+                    build_delete_dialog_copy("a.ts", is_directory, language),
+                    ConfirmDialogCopy {
+                        title: t("dialogs.delete.title", &[]),
+                        message: t("dialogs.delete.message", &[("name", "a.ts")]),
+                        detail: t(&format!("dialogs.delete.detail.{detail}"), &[]),
+                        confirm_label: t("dialogs.actions.delete", &[]),
+                        cancel_label: t("dialogs.actions.cancel", &[]),
+                    }
+                );
+            }
 
-        let close_one_es = build_close_app_dialog_copy(&["a.ts".to_string()], "es");
-        assert_eq!(close_one_es.primary_label, "Guardar todo");
-        assert_eq!(close_one_es.secondary_label, "Descartar");
-        assert_eq!(
-            close_one_es.message,
-            "Tienes cambios sin guardar en 1 archivo."
-        );
+            let files = ["a.ts".to_string(), "b.ts".to_string()];
+            for (count, plural) in [(1, "one"), (2, "other")] {
+                assert_eq!(
+                    build_close_app_dialog_copy(&files[..count], language),
+                    ThreeWayDialogCopy {
+                        title: t("dialogs.closeApp.title", &[]),
+                        message: t(
+                            &format!("dialogs.closeApp.message_{plural}"),
+                            &[("count", &count.to_string())]
+                        ),
+                        detail: files[..count].join(", "),
+                        primary_label: t("dialogs.actions.saveAll", &[]),
+                        secondary_label: t("dialogs.actions.discard", &[]),
+                        cancel_label: t("dialogs.actions.cancel", &[]),
+                    }
+                );
+            }
 
-        let close_two_en =
-            build_close_app_dialog_copy(&["a.ts".to_string(), "b.ts".to_string()], "en");
-        assert_eq!(close_two_en.primary_label, "Save All");
-        assert_eq!(close_two_en.message, "You have unsaved changes in 2 files.");
+            assert_eq!(
+                build_close_tab_dialog_copy("a.ts", language),
+                ThreeWayDialogCopy {
+                    title: t("dialogs.closeTab.title", &[]),
+                    message: t("dialogs.closeTab.message", &[("name", "a.ts")]),
+                    detail: t("dialogs.closeTab.detail", &[]),
+                    primary_label: t("dialogs.actions.save", &[]),
+                    secondary_label: t("dialogs.actions.discard", &[]),
+                    cancel_label: t("dialogs.actions.cancel", &[]),
+                }
+            );
 
-        let tab_es = build_close_tab_dialog_copy("index.ts", "es");
-        assert_eq!(tab_es.primary_label, "Guardar");
-        assert_eq!(tab_es.detail, "¿Quieres guardar antes de cerrar?");
+            assert_eq!(
+                build_profile_replace_dialog_copy(3, 2, language),
+                ConfirmDialogCopy {
+                    title: t("profile.replaceConfirm.title", &[]),
+                    message: t("profile.replaceConfirm.message", &[]),
+                    detail: t(
+                        "profile.replaceConfirm.detail",
+                        &[("snippets", "3"), ("envVars", "2")]
+                    ),
+                    confirm_label: t("profile.replaceConfirm.replace", &[]),
+                    cancel_label: t("profile.replaceConfirm.cancel", &[]),
+                }
+            );
 
-        let profile_es = build_profile_replace_dialog_copy(3, 2, "es");
-        assert_eq!(profile_es.confirm_label, "Reemplazar");
-        assert!(profile_es.detail.contains("3 fragmentos"));
-
-        let reset_es = build_recovery_reset_dialog_copy("factory", "es");
-        assert_eq!(reset_es.confirm_label, "Restablecer");
-        assert!(reset_es.title.contains("todo excepto la licencia"));
+            for scope in ["settings", "snippets", "envVars", "session", "factory"] {
+                let label = t(&format!("recovery.scope.{scope}"), &[]);
+                let hint = t(&format!("recovery.action.{scope}.hint"), &[]);
+                assert_eq!(
+                    build_recovery_reset_dialog_copy(scope, language),
+                    ConfirmDialogCopy {
+                        title: t("recovery.confirm.title", &[("scope", &label)]),
+                        message: t("recovery.confirm.message", &[]),
+                        detail: t("recovery.confirm.detail", &[("hint", &hint)]),
+                        confirm_label: t("recovery.confirm.reset", &[]),
+                        cancel_label: t("recovery.confirm.cancel", &[]),
+                    }
+                );
+            }
+        }
     }
 
     #[test]
