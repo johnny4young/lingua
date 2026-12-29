@@ -118,6 +118,7 @@ describe('Script naming docs guard', () => {
       'check:rust-licenses',
       'check:rust-cli',
       'check:rust-desktop',
+      'bench:desktop:rust',
       'license:report',
       'compliance:release',
       // Release hardening — probe the public R2 web-runtime assets

@@ -87,8 +87,10 @@ release ships yet.
 | Crate | License |
 | --- | --- |
 | `ed25519-dalek` | BSD-3-Clause |
+| `fancy-regex` | MIT |
 | `getrandom` | MIT OR Apache-2.0 |
 | `icu_normalizer` | Unicode-3.0 |
+| `muda` | Apache-2.0 OR MIT |
 | `notify` | CC0-1.0 |
 | `open` | MIT |
 | `portable-pty` | MIT |

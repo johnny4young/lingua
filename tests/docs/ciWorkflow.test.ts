@@ -462,13 +462,14 @@ for FAKE_DIFF in "$@"; do (eval "$PICK"); echo "---"; done`;
     expect(commands).toContain('cargo build --locked --manifest-path rust/app/Cargo.toml --release');
   });
 
-  it('runs the Rust desktop shell gates as a parallel blocking Linux job', () => {
+  it('runs the Rust desktop shell gates as a parallel blocking Linux job and in macOS dispatch', () => {
     const job = workflow.jobs?.['rust-desktop'];
     expect(job).toBeDefined();
     expect(job?.['runs-on']).toBe('ubuntu-latest');
     expect(job?.needs).toBeUndefined();
     const commands = runLines(workflow, 'rust-desktop');
     expect(commands).toContain('pnpm run check:rust-desktop');
+    expect(runLines(workflow, 'desktop-bundles-macos')).toContain('pnpm run check:rust-desktop');
   });
 
   it('shards the end-to-end suite across parallel runners', () => {

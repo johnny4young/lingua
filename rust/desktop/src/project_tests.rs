@@ -12,11 +12,17 @@ use serde_json::{Value, json};
 
 use crate::fs_ops::PushSender;
 use crate::fs_permissions::{FsSandbox, normalize_lexical_path};
+use crate::ipc::generate_uuid_v4;
+use crate::project_test_reports::{
+    GoTestCollector, ParsedProjectTestCases, contained_cases, parse_cargo_test_output,
+    parse_jest_style_report, parse_pytest_junit,
+};
 use crate::runners::{build_runner_env, find_executable, kill_process_tree, supervise_child};
 use crate::utf8_stream::{append_bounded, stream_text};
 
 const DEFAULT_TEST_TIMEOUT_MS: u64 = 5 * 60 * 1000;
 const CONFIG_READ_LIMIT_BYTES: u64 = 512 * 1024;
+const REPORT_READ_LIMIT_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_TEST_FOLDER_ENTRIES: usize = 1_000;
 const MAX_OUTPUT_BYTES: usize = 512 * 1024;
 
@@ -229,6 +235,23 @@ impl ProjectTestsService {
         };
 
         let mut argv = candidate.base_args;
+        let report_file = match framework {
+            "vitest" | "jest" => Some(
+                std::env::temp_dir()
+                    .join(format!("lingua-test-report-{}.json", generate_uuid_v4())),
+            ),
+            "pytest" => Some(
+                std::env::temp_dir().join(format!("lingua-test-report-{}.xml", generate_uuid_v4())),
+            ),
+            _ => None,
+        };
+        let go_collector = if framework == "go" {
+            let module_path = read_go_module_path(&resolved.absolute_path);
+            Some(Arc::new(Mutex::new(GoTestCollector::new(module_path))))
+        } else {
+            None
+        };
+        append_report_args(framework, report_file.as_deref(), &mut argv);
         append_scope_args(framework, &scope, &mut argv);
 
         let key = root_id.to_string();
@@ -264,6 +287,10 @@ impl ProjectTestsService {
         if framework == "pytest" {
             env_map.insert("PYTHONUNBUFFERED".to_string(), "1".to_string());
         }
+        if framework == "cargo" {
+            env_map.insert("CARGO_TERM_COLOR".to_string(), "never".to_string());
+        }
+        env_map.insert("NO_COLOR".to_string(), "1".to_string());
         let cwd = normalize_lexical_path(&resolved.absolute_path);
         let mut cmd = Command::new(&program);
         cmd.args(&argv)
@@ -322,15 +349,16 @@ impl ProjectTestsService {
         let out_thread = {
             let (push, ordered) = (Arc::clone(&push), Arc::clone(&ordered));
             let (run_id, sink) = (run_id.to_string(), Arc::clone(&stdout));
+            let go = go_collector.clone();
             thread::spawn(move || {
-                stream_pipe(stdout_pipe, "stdout", &run_id, push, ordered, &sink);
+                stream_pipe(stdout_pipe, "stdout", &run_id, push, ordered, &sink, go);
             })
         };
         let err_thread = {
             let (push, ordered) = (push, Arc::clone(&ordered));
             let (run_id, sink) = (run_id.to_string(), Arc::clone(&stderr));
             thread::spawn(move || {
-                stream_pipe(stderr_pipe, "stderr", &run_id, push, ordered, &sink);
+                stream_pipe(stderr_pipe, "stderr", &run_id, push, ordered, &sink, None);
             })
         };
 
@@ -367,7 +395,19 @@ impl ProjectTestsService {
             "failed"
         };
 
-        Ok(json!({
+        let parsed_cases = read_project_test_cases(
+            framework,
+            &cwd,
+            report_file.as_deref(),
+            &ordered_output,
+            go_collector,
+        )
+        .map(contained_cases);
+        if let Some(ref path) = report_file {
+            let _ = fs::remove_file(path);
+        }
+
+        let mut response = json!({
             "kind": kind,
             "framework": framework,
             "command": candidate.command,
@@ -378,7 +418,15 @@ impl ProjectTestsService {
             "executionTime": elapsed,
             "timeoutMs": DEFAULT_TEST_TIMEOUT_MS,
             "scope": scope.to_json(),
-        }))
+        });
+        if let Some(parsed) = parsed_cases {
+            let case_values: Vec<Value> = parsed.cases.iter().map(|c| c.to_json()).collect();
+            response["cases"] = Value::Array(case_values);
+            if parsed.truncated {
+                response["casesTruncated"] = Value::Bool(true);
+            }
+        }
+        Ok(response)
     }
 }
 
@@ -389,19 +437,139 @@ fn stream_pipe<R: Read>(
     push: PushSender,
     ordered: Arc<Mutex<String>>,
     collected: &Mutex<String>,
+    go_collector: Option<Arc<Mutex<GoTestCollector>>>,
 ) {
     stream_text(pipe, |text| {
-        append_bounded(&ordered, text, MAX_OUTPUT_BYTES);
-        append_bounded(collected, text, MAX_OUTPUT_BYTES);
+        let emit_text = if let Some(ref go) = go_collector {
+            go.lock().expect("go collector mutex").push(text)
+        } else {
+            text.to_string()
+        };
+        if emit_text.is_empty() {
+            return;
+        }
+        append_bounded(&ordered, &emit_text, MAX_OUTPUT_BYTES);
+        append_bounded(collected, &emit_text, MAX_OUTPUT_BYTES);
         push(
             "project-tests:output",
             json!({
                 "runId": run_id,
                 "stream": stream_name,
-                "chunk": text,
+                "chunk": emit_text,
             }),
         );
     });
+    if let Some(ref go) = go_collector {
+        let tail = go.lock().expect("go collector mutex").flush();
+        if !tail.is_empty() {
+            append_bounded(&ordered, &tail, MAX_OUTPUT_BYTES);
+            append_bounded(collected, &tail, MAX_OUTPUT_BYTES);
+            push(
+                "project-tests:output",
+                json!({
+                    "runId": run_id,
+                    "stream": stream_name,
+                    "chunk": tail,
+                }),
+            );
+        }
+    }
+}
+
+fn read_go_module_path(root: &Path) -> String {
+    let Some(contents) = read_small_text(&root.join("go.mod")) else {
+        return String::new();
+    };
+    for line in contents.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix("module")
+            && rest.starts_with(char::is_whitespace)
+            && let Some(token) = rest.split_whitespace().next()
+        {
+            return token.trim_matches('"').to_string();
+        }
+    }
+    String::new()
+}
+
+fn append_report_args(framework: &str, report_file: Option<&Path>, argv: &mut Vec<String>) {
+    match framework {
+        "vitest" => {
+            if let Some(file) = report_file {
+                argv.push("--reporter=default".to_string());
+                argv.push("--reporter=json".to_string());
+                argv.push(format!("--outputFile.json={}", file.to_string_lossy()));
+            }
+        }
+        "jest" => {
+            if let Some(file) = report_file {
+                argv.push("--json".to_string());
+                argv.push(format!("--outputFile={}", file.to_string_lossy()));
+                argv.push("--testLocationInResults".to_string());
+            }
+        }
+        "pytest" => {
+            if let Some(file) = report_file {
+                argv.push("-o".to_string());
+                argv.push("junit_family=xunit1".to_string());
+                argv.push(format!("--junitxml={}", file.to_string_lossy()));
+            }
+        }
+        "go" => {
+            // Insert `-json` right after `test` before package target (`./...`).
+            if argv.first().map(String::as_str) == Some("test") {
+                argv.insert(1, "-json".to_string());
+            }
+        }
+        "cargo" => {
+            argv.push("--color".to_string());
+            argv.push("never".to_string());
+            argv.push("--no-fail-fast".to_string());
+        }
+        _ => {}
+    }
+}
+
+fn read_report_file(path: &Path) -> Option<String> {
+    let meta = fs::metadata(path).ok()?;
+    if !meta.is_file() || meta.len() > REPORT_READ_LIMIT_BYTES {
+        return None;
+    }
+    fs::read_to_string(path).ok()
+}
+
+fn read_project_test_cases(
+    framework: &str,
+    root_path: &Path,
+    report_file: Option<&Path>,
+    ordered_output: &str,
+    go_collector: Option<Arc<Mutex<GoTestCollector>>>,
+) -> Option<ParsedProjectTestCases> {
+    match framework {
+        "cargo" => Some(parse_cargo_test_output(ordered_output)),
+        "go" => go_collector.and_then(|arc| {
+            Arc::try_unwrap(arc)
+                .ok()
+                .map(|m| m.into_inner().expect("go mutex").finish())
+        }),
+        "pytest" => report_file
+            .and_then(read_report_file)
+            .and_then(|xml| parse_pytest_junit(&xml)),
+        "vitest" | "jest" => {
+            let text = report_file.and_then(read_report_file)?;
+            let parsed = parse_jest_style_report(&text, root_path)?;
+            if !parsed.cases.is_empty() {
+                return Some(parsed);
+            }
+            let real = fs::canonicalize(root_path).ok()?;
+            if real == root_path {
+                Some(parsed)
+            } else {
+                parse_jest_style_report(&text, &real)
+            }
+        }
+        _ => None,
+    }
 }
 
 fn detect_candidates(root: &Path) -> Vec<DetectedCandidate> {
@@ -896,6 +1064,9 @@ mod tests {
                 .unwrap()
                 .contains("test adds ... ok")
         );
+        assert_eq!(result["cases"][0]["file"], "src/lib.rs");
+        assert_eq!(result["cases"][0]["path"], json!(["adds"]));
+        assert_eq!(result["cases"][0]["status"], "passed");
         assert!(!chunks.lock().expect("chunks").is_empty());
 
         // Cargo CLI flag injection in scope.path is rejected as invalid-request.
@@ -948,6 +1119,7 @@ mod tests {
             push,
             Arc::clone(&ordered),
             &text,
+            None,
         );
         writing.join().unwrap();
         let expected = "pass \u{2713} ok\u{fffd}";
@@ -1004,7 +1176,11 @@ mod tests {
         let result = svc
             .run(&[json!(root_id), json!("pytest"), json!("run-py")])
             .unwrap();
-        assert_eq!(result["stdout"], "-m pytest -q --color=no\n", "{result}");
+        let stdout = result["stdout"].as_str().unwrap_or("");
+        assert!(
+            stdout.starts_with("-m pytest -q --color=no -o junit_family=xunit1 --junitxml="),
+            "{result}"
+        );
         let _ = fs::remove_dir_all(&root);
     }
 

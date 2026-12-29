@@ -7,9 +7,11 @@ use std::process::Command;
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use fancy_regex::{
+    Captures as FancyCaptures, Regex as FancyRegex, RegexBuilder as FancyRegexBuilder,
+};
 use notify::event::ModifyKind;
 use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
-use regex::{Regex, RegexBuilder};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
@@ -24,6 +26,7 @@ const MAX_READ_BYTES: usize = 64 * 1024 * 1024;
 const MAX_REPLACEMENT_BYTES: usize = 1_000_000;
 const MAX_PREVIEW_REPLACEMENT_BYTES: usize = 4 * 1024;
 const MAX_PROJECT_REPLACE_MATCHES: usize = 5_000;
+const REGEX_BACKTRACK_LIMIT: usize = 100_000;
 const PREVIEW_MAX_CHARS: usize = 200;
 
 const OPENABLE_FILE_EXTENSIONS: &[&str] = &[
@@ -53,6 +56,25 @@ const HIDDEN_ENTRIES: &[&str] = &[
 pub type PushSender = Arc<dyn Fn(&str, Value) + Send + Sync>;
 pub type MainThreadDispatcher = Arc<dyn Fn(Box<dyn FnOnce() + Send>) + Send + Sync>;
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConfirmDialogCopy {
+    pub title: String,
+    pub message: String,
+    pub detail: String,
+    pub confirm_label: String,
+    pub cancel_label: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ThreeWayDialogCopy {
+    pub title: String,
+    pub message: String,
+    pub detail: String,
+    pub primary_label: String,
+    pub secondary_label: String,
+    pub cancel_label: String,
+}
+
 pub trait DialogBackend: Send + Sync {
     fn pick_directory(&self) -> Option<PathBuf>;
     fn pick_file(&self) -> Option<PathBuf>;
@@ -60,9 +82,9 @@ pub trait DialogBackend: Send + Sync {
         self.pick_file()
     }
     fn save_file(&self, default_name: &str, default_dir: Option<&Path>) -> Option<PathBuf>;
-    fn confirm_delete(&self, name: &str, is_directory: bool) -> bool;
-    fn confirm_three_way(&self, title: &str, message: &str, detail: &str) -> i32;
-    fn confirm_yes_no(&self, title: &str, message: &str) -> i32;
+    fn confirm_delete(&self, copy: &ConfirmDialogCopy) -> bool;
+    fn confirm_three_way(&self, copy: &ThreeWayDialogCopy) -> i32;
+    fn confirm_yes_no(&self, copy: &ConfirmDialogCopy) -> i32;
 }
 
 pub struct NativeDialogBackend {
@@ -188,77 +210,70 @@ impl DialogBackend for NativeDialogBackend {
         .flatten()
     }
 
-    fn confirm_delete(&self, name: &str, is_directory: bool) -> bool {
-        let title = if is_directory {
-            "Delete Folder"
-        } else {
-            "Delete File"
-        };
-        let description = if is_directory {
-            format!("Delete folder \"{name}\" and all of its contents? This cannot be undone.")
-        } else {
-            format!("Delete \"{name}\"? This cannot be undone.")
-        };
+    fn confirm_delete(&self, copy: &ConfirmDialogCopy) -> bool {
+        let title = copy.title.clone();
+        let desc = format_dialog_description(&copy.message, &copy.detail);
+        let confirm = copy.confirm_label.clone();
+        let cancel = copy.cancel_label.clone();
         self.run_on_ui(move || {
             let result = rfd::MessageDialog::new()
                 .set_level(rfd::MessageLevel::Warning)
                 .set_title(title)
-                .set_description(description)
-                .set_buttons(rfd::MessageButtons::OkCancelCustom(
-                    "Delete".to_string(),
-                    "Cancel".to_string(),
-                ))
+                .set_description(desc)
+                .set_buttons(rfd::MessageButtons::OkCancelCustom(confirm.clone(), cancel))
                 .show();
             match result {
                 rfd::MessageDialogResult::Ok | rfd::MessageDialogResult::Yes => true,
-                rfd::MessageDialogResult::Custom(ref s) if s == "Delete" => true,
+                rfd::MessageDialogResult::Custom(ref s) if s == &confirm => true,
                 _ => false,
             }
         })
         .unwrap_or(false)
     }
 
-    fn confirm_three_way(&self, title: &str, message: &str, detail: &str) -> i32 {
-        let title = title.to_string();
-        let desc = if detail.is_empty() {
-            message.to_string()
-        } else {
-            format!("{message}\n\n{detail}")
-        };
+    fn confirm_three_way(&self, copy: &ThreeWayDialogCopy) -> i32 {
+        let title = copy.title.clone();
+        let desc = format_dialog_description(&copy.message, &copy.detail);
+        let primary = copy.primary_label.clone();
+        let secondary = copy.secondary_label.clone();
+        let cancel = copy.cancel_label.clone();
         self.run_on_ui(move || {
             let result = rfd::MessageDialog::new()
                 .set_level(rfd::MessageLevel::Warning)
                 .set_title(title)
                 .set_description(desc)
                 .set_buttons(rfd::MessageButtons::YesNoCancelCustom(
-                    "Save".to_string(),
-                    "Discard".to_string(),
-                    "Cancel".to_string(),
+                    primary.clone(),
+                    secondary.clone(),
+                    cancel,
                 ))
                 .show();
             match result {
                 rfd::MessageDialogResult::Yes => 0,
                 rfd::MessageDialogResult::No => 1,
-                rfd::MessageDialogResult::Custom(ref s) if s == "Save" => 0,
-                rfd::MessageDialogResult::Custom(ref s) if s == "Discard" => 1,
+                rfd::MessageDialogResult::Custom(ref s) if s == &primary => 0,
+                rfd::MessageDialogResult::Custom(ref s) if s == &secondary => 1,
                 _ => 2,
             }
         })
         .unwrap_or(2)
     }
 
-    fn confirm_yes_no(&self, title: &str, message: &str) -> i32 {
-        let title = title.to_string();
-        let message = message.to_string();
+    fn confirm_yes_no(&self, copy: &ConfirmDialogCopy) -> i32 {
+        let title = copy.title.clone();
+        let desc = format_dialog_description(&copy.message, &copy.detail);
+        let confirm = copy.confirm_label.clone();
+        let cancel = copy.cancel_label.clone();
         self.run_on_ui(move || {
             let result = rfd::MessageDialog::new()
                 .set_level(rfd::MessageLevel::Warning)
                 .set_title(title)
-                .set_description(message)
-                .set_buttons(rfd::MessageButtons::OkCancel)
+                .set_description(desc)
+                .set_buttons(rfd::MessageButtons::OkCancelCustom(confirm.clone(), cancel))
                 .show();
             match result {
                 rfd::MessageDialogResult::Ok | rfd::MessageDialogResult::Yes => 0,
+                rfd::MessageDialogResult::Custom(ref s) if s == &confirm => 0,
                 _ => 1,
             }
         })
@@ -503,6 +518,7 @@ pub struct FsService {
     pub dialogs: Arc<dyn DialogBackend>,
     pub push: PushSender,
     pub allow_reveal: bool,
+    default_language: Mutex<String>,
     doc_locks: Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>,
 }
 
@@ -514,8 +530,25 @@ impl FsService {
             dialogs,
             push,
             allow_reveal: true,
+            default_language: Mutex::new("en".to_string()),
             doc_locks: Mutex::new(HashMap::new()),
         }
+    }
+
+    pub fn set_default_language(&self, language: &str) {
+        if let Ok(mut guard) = self.default_language.lock() {
+            *guard = language.to_string();
+        }
+    }
+
+    fn effective_language(&self, arg: Option<&Value>) -> String {
+        if let Some(lang) = arg.and_then(Value::as_str).filter(|s| !s.is_empty()) {
+            return lang.to_string();
+        }
+        self.default_language
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_else(|_| "en".to_string())
     }
 
     fn lock_for_path(&self, path: &Path) -> Arc<Mutex<()>> {
@@ -1084,7 +1117,9 @@ impl FsService {
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_else(|| rel.to_string());
-        if !self.dialogs.confirm_delete(&name, is_directory) {
+        let lang = self.effective_language(args.get(3));
+        let copy = build_delete_dialog_copy(&name, is_directory, &lang);
+        if !self.dialogs.confirm_delete(&copy) {
             return Ok(Value::Bool(false));
         }
 
@@ -1254,7 +1289,10 @@ impl FsService {
                 let mut file_matches: Vec<Value> = Vec::new();
                 for (line_idx, line) in text.split('\n').enumerate() {
                     let line = line.strip_suffix('\r').unwrap_or(line);
-                    for mat in pattern.find_iter(line) {
+                    for mat_res in pattern.find_iter(line) {
+                        let Ok(mat) = mat_res else {
+                            break;
+                        };
                         if file_matches.len() >= max_per_file || total_matches >= max_total {
                             break;
                         }
@@ -1354,9 +1392,17 @@ impl FsService {
 
                 let mut file_matches: Vec<Value> = Vec::new();
                 let mut file_total_matches = 0usize;
-                for (line_idx, line) in text.split('\n').enumerate() {
+                let mut file_timed_out = false;
+                'lines: for (line_idx, line) in text.split('\n').enumerate() {
                     let line = line.strip_suffix('\r').unwrap_or(line);
-                    for caps in pattern.captures_iter(line) {
+                    for caps_res in pattern.captures_iter(line) {
+                        let caps = match caps_res {
+                            Ok(c) => c,
+                            Err(_) => {
+                                file_timed_out = true;
+                                break 'lines;
+                            }
+                        };
                         let Some(mat) = caps.get(0) else {
                             continue;
                         };
@@ -1398,7 +1444,7 @@ impl FsService {
                     }
                 }
 
-                if file_total_matches > 0 {
+                if file_total_matches > 0 || file_timed_out {
                     let mut entry = json!({
                         "relativePath": file_rel,
                         "matches": file_matches,
@@ -1410,6 +1456,9 @@ impl FsService {
                     }
                     if file_total_matches > MAX_PROJECT_REPLACE_MATCHES {
                         entry["tooManyMatches"] = Value::Bool(true);
+                    }
+                    if file_timed_out {
+                        entry["regexTimedOut"] = Value::Bool(true);
                     }
                     results.push(entry);
                 }
@@ -1494,7 +1543,15 @@ impl FsService {
                     (segment, "")
                 };
                 let mut last = 0usize;
-                for caps in pattern.captures_iter(line_body) {
+                for caps_res in pattern.captures_iter(line_body) {
+                    let caps = match caps_res {
+                        Ok(c) => c,
+                        Err(_) => {
+                            return Ok(
+                                json!({ "ok": false, "replaced": 0, "reason": "regex-timeout" }),
+                            );
+                        }
+                    };
                     let Some(mat) = caps.get(0) else {
                         continue;
                     };
@@ -1611,25 +1668,17 @@ impl FsService {
                     .collect()
             })
             .unwrap_or_default();
-        let detail = files.join(", ");
-        let msg = format!(
-            "You have {} unsaved file(s). Save before closing?",
-            files.len()
-        );
-        let choice = self
-            .dialogs
-            .confirm_three_way("Unsaved Changes", &msg, &detail);
+        let lang = self.effective_language(args.get(1));
+        let copy = build_close_app_dialog_copy(&files, &lang);
+        let choice = self.dialogs.confirm_three_way(&copy);
         Ok(json!(choice))
     }
 
     fn confirm_close_tab(&self, args: &[Value]) -> Result<Value, String> {
         let name = args.first().and_then(Value::as_str).unwrap_or("Untitled");
-        let msg = format!("Save changes to \"{name}\" before closing?");
-        let choice = self.dialogs.confirm_three_way(
-            "Unsaved Tab",
-            &msg,
-            "Your changes will be lost if you discard them.",
-        );
+        let lang = self.effective_language(args.get(1));
+        let copy = build_close_tab_dialog_copy(name, &lang);
+        let choice = self.dialogs.confirm_three_way(&copy);
         Ok(json!(choice))
     }
 
@@ -1644,10 +1693,9 @@ impl FsService {
             .and_then(|v| v.get("envVars"))
             .and_then(Value::as_u64)
             .unwrap_or(0);
-        let msg = format!(
-            "Replace current profile ({snippets} snippets, {env_vars} environment variables)?"
-        );
-        let choice = self.dialogs.confirm_yes_no("Replace Profile", &msg);
+        let lang = self.effective_language(args.get(1));
+        let copy = build_profile_replace_dialog_copy(snippets, env_vars, &lang);
+        let choice = self.dialogs.confirm_yes_no(&copy);
         Ok(json!({ "ok": true, "data": choice }))
     }
 
@@ -1657,8 +1705,9 @@ impl FsService {
             "settings" | "snippets" | "envVars" | "session" | "factory" => raw_scope,
             _ => "settings",
         };
-        let msg = format!("Reset local {scope} data? This cannot be undone.");
-        let choice = self.dialogs.confirm_yes_no("Reset Data", &msg);
+        let lang = self.effective_language(args.get(1));
+        let copy = build_recovery_reset_dialog_copy(scope, &lang);
+        let choice = self.dialogs.confirm_yes_no(&copy);
         Ok(json!({ "ok": true, "data": choice }))
     }
 }
@@ -1858,19 +1907,203 @@ fn is_probably_binary(bytes: &[u8]) -> bool {
     probe.contains(&0)
 }
 
+fn is_spanish(language: &str) -> bool {
+    language.to_ascii_lowercase().starts_with("es")
+}
+
+fn format_dialog_description(message: &str, detail: &str) -> String {
+    if detail.is_empty() {
+        message.to_string()
+    } else {
+        format!("{message}\n\n{detail}")
+    }
+}
+
+fn build_delete_dialog_copy(name: &str, is_directory: bool, language: &str) -> ConfirmDialogCopy {
+    if is_spanish(language) {
+        ConfirmDialogCopy {
+            title: "Confirmar eliminación".to_string(),
+            message: format!("¿Eliminar \"{name}\"?"),
+            detail: if is_directory {
+                "Esto eliminará permanentemente la carpeta y todo su contenido. Esta acción no se puede deshacer."
+            } else {
+                "Esta acción no se puede deshacer."
+            }
+            .to_string(),
+            confirm_label: "Eliminar".to_string(),
+            cancel_label: "Cancelar".to_string(),
+        }
+    } else {
+        ConfirmDialogCopy {
+            title: "Confirm Delete".to_string(),
+            message: format!("Delete \"{name}\"?"),
+            detail: if is_directory {
+                "This will permanently delete the folder and all its contents. This action cannot be undone."
+            } else {
+                "This action cannot be undone."
+            }
+            .to_string(),
+            confirm_label: "Delete".to_string(),
+            cancel_label: "Cancel".to_string(),
+        }
+    }
+}
+
+fn build_close_app_dialog_copy(files: &[String], language: &str) -> ThreeWayDialogCopy {
+    let count = files.len();
+    let detail = files.join(", ");
+    if is_spanish(language) {
+        let message = if count == 1 {
+            "Tienes cambios sin guardar en 1 archivo.".to_string()
+        } else {
+            format!("Tienes cambios sin guardar en {count} archivos.")
+        };
+        ThreeWayDialogCopy {
+            title: "Cambios sin guardar".to_string(),
+            message,
+            detail,
+            primary_label: "Guardar todo".to_string(),
+            secondary_label: "Descartar".to_string(),
+            cancel_label: "Cancelar".to_string(),
+        }
+    } else {
+        let message = if count == 1 {
+            "You have unsaved changes in 1 file.".to_string()
+        } else {
+            format!("You have unsaved changes in {count} files.")
+        };
+        ThreeWayDialogCopy {
+            title: "Unsaved Changes".to_string(),
+            message,
+            detail,
+            primary_label: "Save All".to_string(),
+            secondary_label: "Discard".to_string(),
+            cancel_label: "Cancel".to_string(),
+        }
+    }
+}
+
+fn build_close_tab_dialog_copy(name: &str, language: &str) -> ThreeWayDialogCopy {
+    if is_spanish(language) {
+        ThreeWayDialogCopy {
+            title: "Cambios sin guardar".to_string(),
+            message: format!("\"{name}\" tiene cambios sin guardar."),
+            detail: "¿Quieres guardar antes de cerrar?".to_string(),
+            primary_label: "Guardar".to_string(),
+            secondary_label: "Descartar".to_string(),
+            cancel_label: "Cancelar".to_string(),
+        }
+    } else {
+        ThreeWayDialogCopy {
+            title: "Unsaved Changes".to_string(),
+            message: format!("\"{name}\" has unsaved changes."),
+            detail: "Do you want to save before closing?".to_string(),
+            primary_label: "Save".to_string(),
+            secondary_label: "Discard".to_string(),
+            cancel_label: "Cancel".to_string(),
+        }
+    }
+}
+
+fn build_profile_replace_dialog_copy(
+    snippets: u64,
+    env_vars: u64,
+    language: &str,
+) -> ConfirmDialogCopy {
+    if is_spanish(language) {
+        ConfirmDialogCopy {
+            title: "¿Reemplazar los datos del perfil?".to_string(),
+            message: "Reemplazar descartará los datos actuales.".to_string(),
+            detail: format!(
+                "{snippets} fragmentos, {env_vars} variables de entorno y los ajustes del editor serán reemplazados."
+            ),
+            confirm_label: "Reemplazar".to_string(),
+            cancel_label: "Cancelar".to_string(),
+        }
+    } else {
+        ConfirmDialogCopy {
+            title: "Replace profile data?".to_string(),
+            message: "Replace will discard the current data.".to_string(),
+            detail: format!(
+                "{snippets} snippets, {env_vars} env vars, and editor settings will be replaced."
+            ),
+            confirm_label: "Replace".to_string(),
+            cancel_label: "Cancel".to_string(),
+        }
+    }
+}
+
+fn build_recovery_reset_dialog_copy(scope: &str, language: &str) -> ConfirmDialogCopy {
+    if is_spanish(language) {
+        let (scope_label, hint) = match scope {
+            "snippets" => ("los fragmentos", "Elimina cada fragmento guardado."),
+            "envVars" => (
+                "las variables de entorno",
+                "Limpia las variables de ámbito global, de proyecto y de pestaña.",
+            ),
+            "session" => (
+                "la sesión y el estado reciente",
+                "Limpia proyectos recientes, historial de ejecución y restauración de pestañas.",
+            ),
+            "factory" => (
+                "todo excepto la licencia",
+                "Borra todos los almacenes excepto tu licencia. Reinicia después.",
+            ),
+            _ => (
+                "los ajustes del editor",
+                "Restaura tema, fuente, diseño y atajos de teclado.",
+            ),
+        };
+        ConfirmDialogCopy {
+            title: format!("¿Restablecer {scope_label}?"),
+            message: "Esta acción no se puede deshacer.".to_string(),
+            detail: hint.to_string(),
+            confirm_label: "Restablecer".to_string(),
+            cancel_label: "Cancelar".to_string(),
+        }
+    } else {
+        let (scope_label, hint) = match scope {
+            "snippets" => ("snippets", "Removes every saved snippet."),
+            "envVars" => (
+                "environment variables",
+                "Clears global, project, and tab-scoped env vars.",
+            ),
+            "session" => (
+                "session and recent state",
+                "Clears recent projects, execution history, and tab restore data.",
+            ),
+            "factory" => (
+                "everything except license",
+                "Wipes every store except your license. Restart afterwards.",
+            ),
+            _ => (
+                "editor settings",
+                "Restores theme, font, layout, and keyboard shortcuts.",
+            ),
+        };
+        ConfirmDialogCopy {
+            title: format!("Reset {scope_label}?"),
+            message: "This action cannot be undone.".to_string(),
+            detail: hint.to_string(),
+            confirm_label: "Reset".to_string(),
+            cancel_label: "Cancel".to_string(),
+        }
+    }
+}
+
 fn compile_search_regex(
     query: &str,
     is_regex: bool,
     case_sensitive: bool,
-) -> Result<Regex, regex::Error> {
-    let pattern = if is_regex {
+) -> Result<FancyRegex, fancy_regex::Error> {
+    let body = if is_regex {
         query.to_string()
     } else {
-        regex::escape(query)
+        fancy_regex::escape(query).into_owned()
     };
-    RegexBuilder::new(&pattern)
-        .case_insensitive(!case_sensitive)
-        .multi_line(true)
+    let flags = if case_sensitive { "(?m)" } else { "(?mi)" };
+    FancyRegexBuilder::new(&format!("{flags}{body}"))
+        .backtrack_limit(REGEX_BACKTRACK_LIMIT)
         .build()
 }
 
@@ -1893,8 +2126,8 @@ fn push_bounded(out: &mut String, part: &str, max_bytes: usize) -> bool {
 /// reads `$1New` as a group named `1New` and would drop the captured text.
 /// Returns the text and whether it is complete within `max_bytes`.
 fn expand_replacement(
-    pattern: &Regex,
-    caps: &regex::Captures<'_>,
+    pattern: &FancyRegex,
+    caps: &FancyCaptures<'_, str>,
     line: &str,
     replacement: &str,
     is_regex: bool,
@@ -2133,13 +2366,13 @@ mod tests {
         fn save_file(&self, _default_name: &str, _default_dir: Option<&Path>) -> Option<PathBuf> {
             self.save.clone()
         }
-        fn confirm_delete(&self, _name: &str, _is_directory: bool) -> bool {
+        fn confirm_delete(&self, _copy: &ConfirmDialogCopy) -> bool {
             self.confirm_delete
         }
-        fn confirm_three_way(&self, _title: &str, _message: &str, _detail: &str) -> i32 {
+        fn confirm_three_way(&self, _copy: &ThreeWayDialogCopy) -> i32 {
             0
         }
-        fn confirm_yes_no(&self, _title: &str, _message: &str) -> i32 {
+        fn confirm_yes_no(&self, _copy: &ConfirmDialogCopy) -> i32 {
             0
         }
     }
@@ -2698,9 +2931,9 @@ mod tests {
 
     #[test]
     fn replacement_growth_stops_at_the_byte_budget() {
-        let pattern = Regex::new("b").unwrap();
+        let pattern = FancyRegex::new("b").unwrap();
         let line = format!("{}b", "é".repeat(50_000));
-        let caps = pattern.captures(&line).unwrap();
+        let caps = pattern.captures(line.as_str()).unwrap().unwrap();
         let template = "$`".repeat(10_000);
         let (text, complete) = expand_replacement(&pattern, &caps, &line, &template, true, 4_097);
         assert!(!complete);
@@ -2971,5 +3204,140 @@ mod tests {
     fn a_missing_dialog_program_is_noticed() {
         assert!(is_on_path("sh"));
         assert!(!is_on_path("lingua-no-such-program"));
+    }
+
+    #[test]
+    fn regex_replace_supports_lookaround_backreferences_and_bounds_backtracking() {
+        let (svc, root_id, project, user_data) = approved_project("lingua-fancy-regex");
+        fs::write(
+            project.join("sample.ts"),
+            "const foo = 100px;\nconst dup = 'word word';\n",
+        )
+        .unwrap();
+
+        // Lookahead + lookbehind preview and apply.
+        let preview = svc
+            .handle_invoke(
+                "fs:replaceInFiles",
+                &[
+                    json!(root_id),
+                    json!(""),
+                    json!(r"(?<=\b)\d+(?=px)"),
+                    json!("200"),
+                    json!({ "regex": true, "caseSensitive": true }),
+                ],
+            )
+            .unwrap()
+            .unwrap();
+        let files = preview.as_array().unwrap();
+        assert_eq!(files.len(), 1);
+        assert_eq!(files[0]["matches"][0]["replacement"], "200");
+        assert!(
+            files[0]["matches"][0]["replacedPreview"]
+                .as_str()
+                .unwrap()
+                .contains("200px")
+        );
+
+        // Backreference (\1) preview and apply.
+        let back_applied = svc
+            .handle_invoke(
+                "fs:applyReplaceInFile",
+                &[
+                    json!(root_id),
+                    json!("sample.ts"),
+                    json!(r"\b(\w+)\s+\1\b"),
+                    json!("$1"),
+                    json!({ "regex": true }),
+                ],
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(back_applied, json!({ "ok": true, "replaced": 1 }));
+        assert!(
+            fs::read_to_string(project.join("sample.ts"))
+                .unwrap()
+                .contains("const dup = 'word';")
+        );
+
+        // Catastrophic backtracking in fancy-regex VM stops safely with regexTimedOut / regex-timeout.
+        fs::write(project.join("evil.txt"), format!("{}!", "a".repeat(35))).unwrap();
+        let evil_preview = svc
+            .handle_invoke(
+                "fs:replaceInFiles",
+                &[
+                    json!(root_id),
+                    json!(""),
+                    json!(r"(a+)+\1$"),
+                    json!("b"),
+                    json!({ "regex": true }),
+                ],
+            )
+            .unwrap()
+            .unwrap();
+        let evil_entry = evil_preview
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["relativePath"] == "evil.txt")
+            .expect("evil.txt timeout entry");
+        assert_eq!(evil_entry["regexTimedOut"], true);
+
+        let evil_apply = svc
+            .handle_invoke(
+                "fs:applyReplaceInFile",
+                &[
+                    json!(root_id),
+                    json!("evil.txt"),
+                    json!(r"(a+)+\1$"),
+                    json!("b"),
+                    json!({ "regex": true }),
+                ],
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(evil_apply["reason"], "regex-timeout");
+
+        let _ = fs::remove_dir_all(&project);
+        let _ = fs::remove_dir_all(&user_data);
+    }
+
+    #[test]
+    fn native_dialog_copy_localizes_english_and_spanish() {
+        let del_es = build_delete_dialog_copy("notas.ts", false, "es-CO");
+        assert_eq!(del_es.title, "Confirmar eliminación");
+        assert_eq!(del_es.confirm_label, "Eliminar");
+        assert_eq!(del_es.cancel_label, "Cancelar");
+        assert!(del_es.message.contains("notas.ts"));
+
+        let del_en = build_delete_dialog_copy("src", true, "en-US");
+        assert_eq!(del_en.title, "Confirm Delete");
+        assert_eq!(del_en.confirm_label, "Delete");
+        assert!(del_en.detail.contains("folder"));
+
+        let close_one_es = build_close_app_dialog_copy(&["a.ts".to_string()], "es");
+        assert_eq!(close_one_es.primary_label, "Guardar todo");
+        assert_eq!(close_one_es.secondary_label, "Descartar");
+        assert_eq!(
+            close_one_es.message,
+            "Tienes cambios sin guardar en 1 archivo."
+        );
+
+        let close_two_en =
+            build_close_app_dialog_copy(&["a.ts".to_string(), "b.ts".to_string()], "en");
+        assert_eq!(close_two_en.primary_label, "Save All");
+        assert_eq!(close_two_en.message, "You have unsaved changes in 2 files.");
+
+        let tab_es = build_close_tab_dialog_copy("index.ts", "es");
+        assert_eq!(tab_es.primary_label, "Guardar");
+        assert_eq!(tab_es.detail, "¿Quieres guardar antes de cerrar?");
+
+        let profile_es = build_profile_replace_dialog_copy(3, 2, "es");
+        assert_eq!(profile_es.confirm_label, "Reemplazar");
+        assert!(profile_es.detail.contains("3 fragmentos"));
+
+        let reset_es = build_recovery_reset_dialog_copy("factory", "es");
+        assert_eq!(reset_es.confirm_label, "Restablecer");
+        assert!(reset_es.title.contains("todo excepto la licencia"));
     }
 }

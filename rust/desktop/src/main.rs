@@ -9,6 +9,7 @@ mod ipc;
 mod license_ops;
 mod local_mcp;
 mod lsp_ops;
+mod project_test_reports;
 mod project_tests;
 mod protocol;
 mod runners;
@@ -817,6 +818,55 @@ fn dispatch_wire_body(
     }
 }
 
+#[cfg(target_os = "macos")]
+const MACOS_MENU_TITLES: [&str; 4] = ["Lingua", "File", "Edit", "Window"];
+
+/// Build the standard macOS menu bar so WKWebView clipboard and undo/redo shortcuts
+/// (`Cmd+C/V/X/A/Z/Shift+Z`) route through Cocoa's responder chain.
+#[cfg(target_os = "macos")]
+fn build_macos_menu() -> Result<muda::Menu, muda::Error> {
+    use muda::{Menu, PredefinedMenuItem, Submenu};
+
+    let menu = Menu::new();
+    let app_menu = Submenu::new(MACOS_MENU_TITLES[0], true);
+    app_menu.append_items(&[
+        &PredefinedMenuItem::about(Some("About Lingua"), None),
+        &PredefinedMenuItem::separator(),
+        &PredefinedMenuItem::services(None),
+        &PredefinedMenuItem::separator(),
+        &PredefinedMenuItem::hide(None),
+        &PredefinedMenuItem::hide_others(None),
+        &PredefinedMenuItem::show_all(None),
+        &PredefinedMenuItem::separator(),
+        &PredefinedMenuItem::quit(None),
+    ])?;
+
+    let file_menu = Submenu::new(MACOS_MENU_TITLES[1], true);
+    file_menu.append(&PredefinedMenuItem::close_window(None))?;
+
+    let edit_menu = Submenu::new(MACOS_MENU_TITLES[2], true);
+    edit_menu.append_items(&[
+        &PredefinedMenuItem::undo(None),
+        &PredefinedMenuItem::redo(None),
+        &PredefinedMenuItem::separator(),
+        &PredefinedMenuItem::cut(None),
+        &PredefinedMenuItem::copy(None),
+        &PredefinedMenuItem::paste(None),
+        &PredefinedMenuItem::select_all(None),
+    ])?;
+
+    let window_menu = Submenu::new(MACOS_MENU_TITLES[3], true);
+    window_menu.append_items(&[
+        &PredefinedMenuItem::minimize(None),
+        &PredefinedMenuItem::maximize(None),
+        &PredefinedMenuItem::separator(),
+        &PredefinedMenuItem::fullscreen(None),
+    ])?;
+
+    menu.append_items(&[&app_menu, &file_menu, &edit_menu, &window_menu])?;
+    Ok(menu)
+}
+
 fn main() {
     let options = match parse_launch_options() {
         Ok(opts) => opts,
@@ -830,6 +880,11 @@ fn main() {
 
     let event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
     let proxy = event_loop.create_proxy();
+
+    #[cfg(target_os = "macos")]
+    let _macos_menu = build_macos_menu().ok().inspect(|menu| {
+        menu.init_for_nsapp();
+    });
 
     let push_proxy = proxy.clone();
     let push_sender: PushSender = Arc::new(move |channel, payload| {
@@ -950,6 +1005,9 @@ fn main() {
                 let mut page = ipc_page.lock().expect("page mutex");
                 page.heard();
                 if let Some(language) = page_alive_language(&body) {
+                    if let Some(lang) = language.as_deref() {
+                        ipc_state.fs.set_default_language(lang);
+                    }
                     page.language = language;
                     return;
                 }
@@ -1388,5 +1446,11 @@ mod tests {
         drop(waiting);
         keep_if_awaited(&mut open, "uuid".to_string(), (), &reply);
         assert_eq!(open.keys().collect::<Vec<_>>(), ["json"]);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_menu_includes_standard_edit_submenu() {
+        assert_eq!(MACOS_MENU_TITLES, ["Lingua", "File", "Edit", "Window"]);
     }
 }

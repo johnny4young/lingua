@@ -38,6 +38,7 @@
     "check:rust-licenses": "node ./scripts/check-rust-licenses.mjs",
     "check:rust-cli": "node ./scripts/check-rust-cli.mjs",
     "check:rust-desktop": "node ./scripts/check-rust-desktop.mjs",
+    "bench:desktop:rust": "node ./scripts/bench-rust-desktop.mjs",
     "license:report": "node ./scripts/check-third-party-licenses.mjs --format markdown --write docs/THIRD_PARTY_LICENSE_REPORT.md",
     "compliance:release": "node ./scripts/write-release-compliance-artifacts.mjs",
     "check:release-infra": "node ./scripts/check-release-infra.mjs",
