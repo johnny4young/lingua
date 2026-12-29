@@ -3,7 +3,7 @@ use std::env;
 use std::io::{Read, Write};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::mpsc::{SyncSender, sync_channel};
+use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
@@ -20,7 +20,7 @@ use crate::utf8_stream::Utf8Stream;
 const MAX_TERMINAL_SESSIONS: usize = 8;
 const MAX_TERMINAL_WRITE_BYTES: usize = 64 * 1024;
 const MAX_TERMINAL_ACK_CHARS: u64 = 4 * 1024 * 1024;
-const MAX_QUEUED_WRITES: usize = 64;
+const MAX_QUEUED_INPUT_BYTES: usize = 8 * 1024 * 1024;
 const FLOW_HIGH_WATERMARK_CHARS: usize = 256 * 1024;
 const FLOW_LOW_WATERMARK_CHARS: usize = 64 * 1024;
 
@@ -29,7 +29,9 @@ struct TerminalSession {
     master: Mutex<Box<dyn MasterPty + Send>>,
     /// Read by the session's own writer thread: a program that ignores its input blocks
     /// the write, and must not block stop or other sessions with it.
-    input: SyncSender<Vec<u8>>,
+    input: Sender<Vec<u8>>,
+    /// Capped by size, not by message: each keystroke is a message.
+    queued_bytes: Arc<AtomicUsize>,
     child: Mutex<Box<dyn Child + Send + Sync>>,
     stop_reason: Arc<Mutex<Option<&'static str>>>,
     stopped: Arc<AtomicBool>,
@@ -192,7 +194,9 @@ impl ProjectTerminalService {
             return json!({ "ok": false, "reason": "spawn-failed" });
         };
 
-        let (input, queued_input) = sync_channel::<Vec<u8>>(MAX_QUEUED_WRITES);
+        let (input, queued_input) = channel::<Vec<u8>>();
+        let queued_bytes = Arc::new(AtomicUsize::new(0));
+        let written_bytes = Arc::clone(&queued_bytes);
         thread::spawn(move || {
             for data in queued_input {
                 if writer
@@ -202,6 +206,7 @@ impl ProjectTerminalService {
                 {
                     break;
                 }
+                written_bytes.fetch_sub(data.len(), Ordering::SeqCst);
             }
         });
 
@@ -214,6 +219,7 @@ impl ProjectTerminalService {
             root_id: root_id.to_string(),
             master: Mutex::new(pair.master),
             input,
+            queued_bytes,
             child: Mutex::new(child),
             stop_reason: Arc::clone(&stop_reason),
             stopped: Arc::clone(&stopped),
@@ -313,7 +319,12 @@ impl ProjectTerminalService {
         let Some(session) = session else {
             return json!({ "written": false });
         };
-        let written = session.input.try_send(data.as_bytes().to_vec()).is_ok();
+        let queued = session.queued_bytes.fetch_add(data.len(), Ordering::SeqCst);
+        let written = queued + data.len() <= MAX_QUEUED_INPUT_BYTES
+            && session.input.send(data.as_bytes().to_vec()).is_ok();
+        if !written {
+            session.queued_bytes.fetch_sub(data.len(), Ordering::SeqCst);
+        }
         json!({ "written": written })
     }
 
@@ -582,6 +593,48 @@ mod tests {
             "{}",
             output.lock().unwrap()
         );
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn typing_ahead_of_a_slow_program_loses_nothing() {
+        let base = env::temp_dir().join(format!("lingua-pty-ahead-{}", generate_uuid_v4()));
+        let project = base.join("proj");
+        fs::create_dir_all(&project).unwrap();
+        let output = Arc::new(Mutex::new(String::new()));
+        let sink = Arc::clone(&output);
+        let push: PushSender = Arc::new(move |_, payload| {
+            if let Some(data) = payload.get("data").and_then(Value::as_str) {
+                sink.lock().unwrap().push_str(data);
+            }
+        });
+        let sandbox = Arc::new(FsSandbox::new(&base.join("data")));
+        let (root_id, _) = sandbox.mint_root(&project);
+        let svc = ProjectTerminalService::new(sandbox, push);
+        let sid = svc.start(&[json!(root_id), json!(80), json!(24)])["sessionId"].clone();
+        let wait_for = |needle: &str| {
+            for _ in 0..160 {
+                if output.lock().unwrap().contains(needle) {
+                    return true;
+                }
+                thread::sleep(Duration::from_millis(50));
+            }
+            false
+        };
+        let total = MAX_TERMINAL_WRITE_BYTES + 500;
+        let script = format!(
+            "stty raw -echo; echo quiet-$((40+2)); sleep 1; echo got-$(head -c {total} | wc -c | tr -d ' ')-end\n"
+        );
+        svc.write(&[sid.clone(), json!(script)]);
+        assert!(wait_for("quiet-42"));
+        svc.write(&[sid.clone(), json!("x".repeat(MAX_TERMINAL_WRITE_BYTES))]);
+        for _ in 0..500 {
+            assert_eq!(svc.write(&[sid.clone(), json!("y")])["written"], true);
+        }
+        let arrived = wait_for(&format!("got-{total}-end"));
+        svc.stop(&[sid]);
+        assert!(arrived);
         let _ = fs::remove_dir_all(&base);
     }
 }
