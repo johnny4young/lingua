@@ -6,6 +6,7 @@ use std::process::Command;
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use notify::event::ModifyKind;
 use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use regex::{Regex, RegexBuilder};
 use serde_json::{Value, json};
@@ -263,7 +264,7 @@ impl FsWatchRegistry {
                 return;
             }
 
-            for changed in event.paths {
+            for changed in &event.paths {
                 let rel_from_watch = changed
                     .strip_prefix(&event_watched_canonical)
                     .or_else(|_| changed.strip_prefix(&event_watched_abs))
@@ -275,16 +276,25 @@ impl FsWatchRegistry {
                 };
                 let event_rel = join_relative(&event_rel_base, &file_name);
                 let canonical_path = event_watched_abs.join(&file_name);
-                event_push(
-                    "fs:changed",
-                    json!({
-                        "rootId": event_root_id,
-                        "relativePath": event_rel,
-                        "eventType": event_type,
-                        "filename": file_name,
-                        "canonicalPath": canonical_path.to_string_lossy(),
-                    }),
-                );
+                // A file moved over another one has new content, which open tabs reload.
+                let is_replaced = matches!(event.kind, EventKind::Modify(ModifyKind::Name(_)))
+                    && changed.is_file();
+                for event_type in is_replaced
+                    .then_some("change")
+                    .into_iter()
+                    .chain([event_type])
+                {
+                    event_push(
+                        "fs:changed",
+                        json!({
+                            "rootId": event_root_id,
+                            "relativePath": event_rel,
+                            "eventType": event_type,
+                            "filename": file_name,
+                            "canonicalPath": canonical_path.to_string_lossy(),
+                        }),
+                    );
+                }
             }
         });
 
@@ -1076,6 +1086,15 @@ impl FsService {
     }
 
     fn search_in_files(&self, args: &[Value]) -> Result<Value, String> {
+        self.search_visible_files(args, |_| true)
+    }
+
+    /// Project search that skips files `is_visible` refuses before they count as matches.
+    pub fn search_visible_files(
+        &self,
+        args: &[Value],
+        is_visible: impl Fn(&str) -> bool,
+    ) -> Result<Value, String> {
         let root_id = req_str(args, 0, "fs:searchInFiles", "rootId")?;
         let rel = args.get(1).and_then(Value::as_str).unwrap_or("");
         let query = args.get(2).and_then(Value::as_str).unwrap_or("");
@@ -1111,6 +1130,9 @@ impl FsService {
             &mut files_scanned,
             &mut files_capped,
             |file_path, file_rel| {
+                if !is_visible(file_rel) {
+                    return true;
+                }
                 if total_matches >= max_total {
                     return false;
                 }
@@ -1571,9 +1593,9 @@ pub fn reveal_path_in_os(path: &Path) -> bool {
 
 fn watch_event_type(kind: &EventKind) -> Option<&'static str> {
     match kind {
-        EventKind::Create(_)
-        | EventKind::Remove(_)
-        | EventKind::Modify(notify::event::ModifyKind::Name(_)) => Some("rename"),
+        EventKind::Create(_) | EventKind::Remove(_) | EventKind::Modify(ModifyKind::Name(_)) => {
+            Some("rename")
+        }
         EventKind::Modify(_) => Some("change"),
         _ => None,
     }
@@ -2689,5 +2711,40 @@ mod tests {
         assert!(free.is_ok(), "{free:?}");
         let _ = fs::remove_dir_all(&project);
         let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn replacing_a_file_by_a_move_reports_its_new_content() {
+        let dir = make_temp("lingua-watch-replace");
+        fs::write(dir.join("a.ts"), "old").unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(1_500));
+        let events = Arc::new(Mutex::new(Vec::<(String, String)>::new()));
+        let sink = Arc::clone(&events);
+        let registry = FsWatchRegistry::default();
+        let started = registry.start_watch(
+            "root",
+            "",
+            &dir,
+            Arc::new(move |_, event| {
+                let text = |key: &str| event[key].as_str().unwrap_or("").to_string();
+                sink.lock()
+                    .unwrap()
+                    .push((text("relativePath"), text("eventType")));
+            }),
+        );
+        assert!(started.is_string(), "{started}");
+        fs::write(dir.join("a.tmp"), "new").unwrap();
+        fs::rename(dir.join("a.tmp"), dir.join("a.ts")).unwrap();
+        let expected = [("a.ts", "change"), ("a.ts", "rename")]
+            .map(|(path, kind)| (path.to_string(), kind.to_string()));
+        for _ in 0..60 {
+            if expected.iter().all(|e| events.lock().unwrap().contains(e)) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        let seen = events.lock().unwrap().clone();
+        assert!(expected.iter().all(|e| seen.contains(e)), "{seen:?}");
+        let _ = fs::remove_dir_all(&dir);
     }
 }

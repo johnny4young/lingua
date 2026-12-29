@@ -529,65 +529,60 @@ fn handle_http_connection(
 }
 
 /// Mirror `isLocalMcpSensitivePath` (`src/main/localMcpTools.ts`) so secret files
-/// are never listed, read, or searched over local MCP.
+/// are never listed, read, or searched over local MCP. File names count only for the
+/// file itself: `src/token/index.ts` is ordinary code.
 fn is_local_mcp_sensitive_path(rel_path: &str) -> bool {
-    let normalized = rel_path.replace('\\', "/");
-    for raw_seg in normalized.split('/').filter(|s| !s.is_empty()) {
-        let seg = raw_seg.to_ascii_lowercase();
-        if matches!(
-            seg.as_str(),
-            ".env"
-                | ".envrc"
-                | ".htpasswd"
-                | ".my.cnf"
-                | ".pgpass"
-                | "_netrc"
-                | ".npmrc"
-                | ".pypirc"
-                | ".netrc"
-                | ".yarnrc"
-                | ".yarnrc.yml"
-                | ".git-credentials"
-                | ".ssh"
-                | ".aws"
-                | ".docker"
-                | ".kube"
-                | ".gnupg"
-                | ".git"
-                | "credentials"
-                | "credentials.json"
-                | "kubeconfig"
-                | "secrets"
-                | "service-account.json"
-                | "service_account.json"
-                | "token"
-                | "tokens.json"
-                | "id_rsa"
-                | "id_dsa"
-                | "id_ecdsa"
-                | "id_ecdsa_sk"
-                | "id_ed25519"
-                | "id_ed25519_sk"
-        ) {
-            return true;
-        }
-        if seg.starts_with(".env.")
-            || seg.starts_with("secrets.")
-            || seg.starts_with("service-account-")
-            || seg.starts_with("id_rsa.")
-            || seg.starts_with("id_ed25519.")
-            || seg.ends_with(".pem")
-            || seg.ends_with(".key")
-            || seg.ends_with(".p12")
-            || seg.ends_with(".pfx")
-            || seg.ends_with(".jks")
-            || seg.ends_with(".keystore")
-            || seg.ends_with(".kdbx")
-        {
-            return true;
-        }
+    let normalized = rel_path.replace('\\', "/").to_ascii_lowercase();
+    let mut segments = normalized.split('/').filter(|s| !s.is_empty());
+    if segments.clone().any(|segment| {
+        matches!(
+            segment,
+            ".ssh" | ".aws" | ".docker" | ".kube" | ".gnupg" | ".git"
+        )
+    }) {
+        return true;
     }
-    false
+    let name = segments.next_back().unwrap_or("");
+    matches!(
+        name,
+        ".env"
+            | ".envrc"
+            | ".htpasswd"
+            | ".my.cnf"
+            | ".pgpass"
+            | "_netrc"
+            | ".npmrc"
+            | ".pypirc"
+            | ".netrc"
+            | ".yarnrc"
+            | ".yarnrc.yml"
+            | ".git-credentials"
+            | "credentials"
+            | "credentials.json"
+            | "kubeconfig"
+            | "secrets"
+            | "service-account.json"
+            | "service_account.json"
+            | "token"
+            | "tokens.json"
+            | "id_rsa"
+            | "id_dsa"
+            | "id_ecdsa"
+            | "id_ecdsa_sk"
+            | "id_ed25519"
+            | "id_ed25519_sk"
+    ) || [
+        ".env.",
+        "secrets.",
+        "service-account-",
+        "id_rsa.",
+        "id_ed25519.",
+    ]
+    .iter()
+    .any(|prefix| name.starts_with(prefix))
+        || [".pem", ".key", ".p12", ".pfx", ".jks", ".keystore", ".kdbx"]
+            .iter()
+            .any(|extension| name.ends_with(extension))
 }
 
 const SENSITIVE_PATH_MESSAGE: &str = "Access to sensitive path is blocked by local MCP policy.";
@@ -709,11 +704,9 @@ fn dispatch_mcp_tool(
         "lingua_search_project" => {
             let query = args.get("query").and_then(Value::as_str).unwrap_or("");
             fs_service
-                .handle_invoke(
-                    "fs:searchInFiles",
-                    &[json!(server.root_id), json!(""), json!(query)],
-                )
-                .unwrap_or_else(|| Err("unavailable".to_string()))
+                .search_visible_files(&[json!(server.root_id), json!(""), json!(query)], |path| {
+                    !is_local_mcp_sensitive_path(path)
+                })
                 .map(|mut v| {
                     retain_visible_entries(v.get_mut("results"));
                     v.to_string()
@@ -907,6 +900,26 @@ mod tests {
                 assert!(!text.contains(secret), "{tool} exposed {secret}: {text}");
             }
         }
+
+        // Secret matches must not use up the search limit, and a folder may be named token.
+        fs::create_dir_all(proj.join("aaa")).unwrap();
+        fs::create_dir_all(proj.join("src/token")).unwrap();
+        for idx in 0..30 {
+            fs::write(proj.join(format!("aaa/{idx}.pem")), "needle\n".repeat(25)).unwrap();
+        }
+        for file in ["src/token/index.ts", "src/z.ts"] {
+            fs::write(proj.join(file), "needle\n").unwrap();
+        }
+        let found = call("lingua_search_project", json!({ "query": "needle" }));
+        let text = found["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(
+            text.contains("src/z.ts") && text.contains("src/token/index.ts"),
+            "{text}"
+        );
+        assert!(!text.contains(".pem"));
+        let read = call("lingua_read_file", json!({ "path": "src/token/index.ts" }));
+        assert_eq!(read["result"]["isError"], false);
+
         #[cfg(unix)]
         assert_eq!(
             call("lingua_list_files", json!({ "relativePath": "alias" }))["result"]["isError"],
@@ -979,6 +992,13 @@ mod tests {
         }
         assert!(checked >= 20, "only {checked} names were compared");
         assert!(is_local_mcp_sensitive_path("config/secrets.yaml"));
+        for folder in ["token", "credentials", "secrets"] {
+            assert!(is_local_mcp_sensitive_path(&format!("src/{folder}")));
+            assert!(!is_local_mcp_sensitive_path(&format!(
+                "src/{folder}/index.ts"
+            )));
+        }
+        assert!(is_local_mcp_sensitive_path(".ssh/keys/readme.txt"));
         assert!(!is_local_mcp_sensitive_path("src/secretParser.ts"));
         assert!(!is_local_mcp_sensitive_path("src/tokenizer.ts"));
     }
