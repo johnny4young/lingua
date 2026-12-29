@@ -68,71 +68,76 @@ function formatMiB(bytes) {
   return `${(bytes / (1024 * 1024)).toFixed(2)} MiB`;
 }
 
+export function parseRunsArg(args) {
+  const runsArg = args.find((a) => a.startsWith('--runs='));
+  if (!runsArg) return 3;
+  const parsed = Number(runsArg.slice('--runs='.length));
+  if (!Number.isFinite(parsed)) return 3;
+  return Math.max(1, Math.min(10, Math.trunc(parsed)));
+}
+
 function runTimedProbe(binaryPath, rendererDir, timeoutMs) {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lingua-rust-bench-'));
-  const userDataDir = path.join(tmpDir, 'user-data');
-  const probeFile = path.join(tmpDir, 'probe.json');
-  const args = [
-    '--renderer-dir',
-    rendererDir,
-    '--user-data-dir',
-    userDataDir,
-    '--smoke-probe',
-    probeFile,
-    '--smoke-timeout-ms',
-    String(timeoutMs),
-  ];
-
-  const started = process.hrtime.bigint();
-  let res;
-  if (process.platform === 'darwin' && fs.existsSync('/usr/bin/time')) {
-    res = spawnSync('/usr/bin/time', ['-l', binaryPath, ...args], {
-      cwd: repoRoot,
-      encoding: 'utf8',
-    });
-  } else if (process.platform === 'linux' && fs.existsSync('/usr/bin/time')) {
-    res = spawnSync('/usr/bin/time', ['-v', binaryPath, ...args], {
-      cwd: repoRoot,
-      encoding: 'utf8',
-    });
-  } else {
-    res = spawnSync(binaryPath, args, { cwd: repoRoot, encoding: 'utf8' });
-  }
-  const elapsedMs = Number(process.hrtime.bigint() - started) / 1e6;
-
-  let probe = null;
   try {
-    if (fs.existsSync(probeFile)) {
-      probe = JSON.parse(fs.readFileSync(probeFile, 'utf8'));
+    const userDataDir = path.join(tmpDir, 'user-data');
+    const probeFile = path.join(tmpDir, 'probe.json');
+    const args = [
+      '--renderer-dir',
+      rendererDir,
+      '--user-data-dir',
+      userDataDir,
+      '--smoke-probe',
+      probeFile,
+      '--smoke-timeout-ms',
+      String(timeoutMs),
+    ];
+
+    const spawnOpts = {
+      cwd: repoRoot,
+      encoding: 'utf8',
+      timeout: timeoutMs + 10_000,
+    };
+    const started = process.hrtime.bigint();
+    let res;
+    if (process.platform === 'darwin' && fs.existsSync('/usr/bin/time')) {
+      res = spawnSync('/usr/bin/time', ['-l', binaryPath, ...args], spawnOpts);
+    } else if (process.platform === 'linux' && fs.existsSync('/usr/bin/time')) {
+      res = spawnSync('/usr/bin/time', ['-v', binaryPath, ...args], spawnOpts);
+    } else {
+      res = spawnSync(binaryPath, args, spawnOpts);
     }
+    const elapsedMs = Number(process.hrtime.bigint() - started) / 1e6;
+
+    const probe = fs.existsSync(probeFile)
+      ? JSON.parse(fs.readFileSync(probeFile, 'utf8'))
+      : null;
+
+    if (res.error) {
+      throw res.error;
+    }
+    if ((res.status ?? 1) !== 0 || !probe?.ok) {
+      throw new Error(
+        `Rust desktop smoke probe failed (status=${res.status}): ${probe?.error ?? res.stderr?.trim() ?? 'unknown error'}`
+      );
+    }
+    if (Array.isArray(probe.consoleErrors) && probe.consoleErrors.length > 0) {
+      throw new Error(`Rust desktop smoke probe reported console errors: ${probe.consoleErrors.join('; ')}`);
+    }
+
+    return {
+      elapsedMs: Math.round(elapsedMs * 10) / 10,
+      peakRssBytes: parsePeakRssBytes(res.stderr ?? ''),
+    };
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
-
-  if (res.error) {
-    throw res.error;
-  }
-  if ((res.status ?? 1) !== 0 || !probe?.ok) {
-    throw new Error(
-      `Rust desktop smoke probe failed (status=${res.status}): ${probe?.error ?? res.stderr?.trim() ?? 'unknown error'}`
-    );
-  }
-  if (Array.isArray(probe.consoleErrors) && probe.consoleErrors.length > 0) {
-    throw new Error(`Rust desktop smoke probe reported console errors: ${probe.consoleErrors.join('; ')}`);
-  }
-
-  return {
-    elapsedMs: Math.round(elapsedMs * 10) / 10,
-    peakRssBytes: parsePeakRssBytes(res.stderr ?? ''),
-  };
 }
 
 export function main(argv = process.argv.slice(2)) {
   const args = stripArgSeparator(argv);
   const asJson = args.includes('--json');
   const skipBuild = args.includes('--skip-build');
-  const runsArg = args.find((a) => a.startsWith('--runs='));
-  const runs = Math.max(1, Math.min(10, Number(runsArg?.split('=')[1] ?? 3) || 3));
+  const runs = parseRunsArg(args);
   const timeoutMs = 20_000;
 
   if (!skipBuild) {
@@ -141,6 +146,10 @@ export function main(argv = process.argv.slice(2)) {
       [path.join('scripts', 'build-rust-desktop-bridge.mjs')],
       { cwd: repoRoot, stdio: 'inherit' }
     );
+    if (bridge.error) {
+      console.error(`Failed to run bridge build: ${bridge.error.message}`);
+      return 1;
+    }
     if ((bridge.status ?? 1) !== 0) return bridge.status ?? 1;
 
     if (!fs.existsSync(path.join(RENDERER_DIR, 'index.html'))) {
@@ -149,6 +158,10 @@ export function main(argv = process.argv.slice(2)) {
         stdio: 'inherit',
         shell: process.platform === 'win32',
       });
+      if (bundles.error) {
+        console.error(`Failed to run pnpm build:desktop-bundles: ${bundles.error.message}`);
+        return 1;
+      }
       if ((bundles.status ?? 1) !== 0) return bundles.status ?? 1;
     }
 
@@ -157,6 +170,10 @@ export function main(argv = process.argv.slice(2)) {
       ['build', '--locked', '--release', '--manifest-path', RUST_MANIFEST],
       { cwd: repoRoot, stdio: 'inherit' }
     );
+    if (cargo.error) {
+      console.error(`Failed to run cargo build: ${cargo.error.message}`);
+      return 1;
+    }
     if ((cargo.status ?? 1) !== 0) return cargo.status ?? 1;
   }
 

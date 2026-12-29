@@ -3,6 +3,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
+use std::sync::LazyLock;
 
 use regex::Regex;
 use serde_json::{Map, Value, json};
@@ -12,6 +13,58 @@ const PROJECT_TEST_VALUE_LIMIT: usize = 120;
 const MESSAGE_LIMIT: usize = 2_000;
 const GO_OUTPUT_LIMIT: usize = 64;
 const GO_TEST_LIMIT: usize = PROJECT_TEST_MAX_CASES * 4;
+const GO_JSON_OUTPUT_LIMIT_BYTES: usize = 16 * 1024 * 1024;
+const GO_PENDING_LINE_LIMIT_BYTES: usize = 1024 * 1024;
+const GO_PACKAGE_LIMIT: usize = 4_096;
+
+static CHAI_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?m)expected (.+?) to (?:be|equal|eql|deeply equal|strictly equal) (.+?)(?:\s+//.*)?$",
+    )
+    .expect("chai regex")
+});
+static JEST_EXP_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?m)^\s*Expected(?: value)?:\s*(.+)$").expect("jest exp regex"));
+static JEST_REC_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?m)^\s*Received(?: value)?:\s*(.+)$").expect("jest rec regex"));
+static PYTEST_ASSERT_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?m)^(?:\w*Error:\s*)?assert (.+?) == (.+)$").expect("pytest re")
+});
+static TESTIFY_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"expected\s*:\s*(.+)\r?\n\s*actual\s*:\s*(.+)").expect("testify regex")
+});
+static GO_EXPECTED_FIRST_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?m)expected (.+?),? but got (.+)$").expect("go exp regex"));
+static GO_GOT_FIRST_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?m)\bgot:? (.+?),? want:? (.+)$").expect("go got regex"));
+static CARGO_LEFT_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?m)^\s*left:\s*(.+)$").expect("cargo left regex"));
+static CARGO_RIGHT_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?m)^\s*right:\s*(.+)$").expect("cargo right regex"));
+static STACK_SEP_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\n\s+at ").expect("stack sep regex"));
+static XML_ENTITY_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"&(#x[0-9a-fA-F]+|#\d+|[a-zA-Z]+);").expect("xml entity regex"));
+static GO_FRAME_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^\s*(=== (RUN|PAUSE|CONT|NAME)|--- (PASS|FAIL|SKIP):)").expect("go frame regex")
+});
+static GO_PKG_SUMMARY_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^(ok|FAIL|PASS|\?)\s").expect("go pkg summary regex"));
+static GO_LINE_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^\s+([\w.-]+\.go):(\d+):").expect("go line regex"));
+static GO_PKG_LINE_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^([\w./-]+\.go):(\d+):").expect("go pkg line regex"));
+static CARGO_RUNNING_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^\s*Running (?:unittests )?(\S+) \(").expect("cargo running re"));
+static CARGO_DOCTEST_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^\s*Doc-tests \S+").expect("cargo doctest re"));
+static CARGO_HEADER_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^---- (.+) stdout ----$").expect("cargo header re"));
+static CARGO_PANIC_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"panicked at ([^:]+):(\d+):\d+:?$").expect("cargo panic re"));
+static CARGO_RESULT_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^test (.+?) \.\.\. (ok|FAILED|ignored)\b").expect("cargo result re")
+});
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TestCaseStatus {
@@ -215,11 +268,7 @@ fn extract_assertion_values(
 }
 
 fn extract_chai(message: &str) -> Option<(String, String)> {
-    let re = Regex::new(
-        r"(?m)expected (.+?) to (?:be|equal|eql|deeply equal|strictly equal) (.+?)(?:\s+//.*)?$",
-    )
-    .ok()?;
-    let caps = re.captures(message)?;
+    let caps = CHAI_RE.captures(message)?;
     let whole = caps.get(0)?.as_str();
     if whole.contains(" to not ") {
         return None;
@@ -232,18 +281,8 @@ fn extract_chai(message: &str) -> Option<(String, String)> {
 }
 
 fn extract_jest(message: &str) -> Option<(String, String)> {
-    let exp = Regex::new(r"(?m)^\s*Expected(?: value)?:\s*(.+)$")
-        .ok()?
-        .captures(message)?
-        .get(1)?
-        .as_str()
-        .to_string();
-    let rec = Regex::new(r"(?m)^\s*Received(?: value)?:\s*(.+)$")
-        .ok()?
-        .captures(message)?
-        .get(1)?
-        .as_str()
-        .to_string();
+    let exp = JEST_EXP_RE.captures(message)?.get(1)?.as_str().to_string();
+    let rec = JEST_REC_RE.captures(message)?.get(1)?.as_str().to_string();
     Some((rec, exp))
 }
 
@@ -261,8 +300,7 @@ fn balanced_quotes(value: &str) -> bool {
 }
 
 fn extract_pytest(message: &str) -> Option<(String, String)> {
-    let re = Regex::new(r"(?m)^(?:\w*Error:\s*)?assert (.+?) == (.+)$").ok()?;
-    let caps = re.captures(message)?;
+    let caps = PYTEST_ASSERT_RE.captures(message)?;
     let left = caps.get(1)?.as_str();
     let right = caps.get(2)?.as_str();
     if !balanced_quotes(left) || !balanced_quotes(right) {
@@ -272,8 +310,7 @@ fn extract_pytest(message: &str) -> Option<(String, String)> {
 }
 
 fn extract_testify(message: &str) -> Option<(String, String)> {
-    let re = Regex::new(r"expected\s*:\s*(.+)\r?\n\s*actual\s*:\s*(.+)").ok()?;
-    let caps = re.captures(message)?;
+    let caps = TESTIFY_RE.captures(message)?;
     Some((
         caps.get(2)?.as_str().to_string(),
         caps.get(1)?.as_str().to_string(),
@@ -281,15 +318,13 @@ fn extract_testify(message: &str) -> Option<(String, String)> {
 }
 
 fn extract_go_text(message: &str) -> Option<(String, String)> {
-    let expected_first = Regex::new(r"(?m)expected (.+?),? but got (.+)$").ok()?;
-    if let Some(caps) = expected_first.captures(message) {
+    if let Some(caps) = GO_EXPECTED_FIRST_RE.captures(message) {
         return Some((
             caps.get(2)?.as_str().to_string(),
             caps.get(1)?.as_str().to_string(),
         ));
     }
-    let got_first = Regex::new(r"(?m)\bgot:? (.+?),? want:? (.+)$").ok()?;
-    let caps = got_first.captures(message)?;
+    let caps = GO_GOT_FIRST_RE.captures(message)?;
     Some((
         caps.get(1)?.as_str().to_string(),
         caps.get(2)?.as_str().to_string(),
@@ -309,16 +344,8 @@ fn extract_cargo(message: &str) -> Option<(String, String)> {
     if message.contains("left != right") {
         return None;
     }
-    let left = Regex::new(r"(?m)^\s*left:\s*(.+)$")
-        .ok()?
-        .captures(message)?
-        .get(1)?
-        .as_str();
-    let right = Regex::new(r"(?m)^\s*right:\s*(.+)$")
-        .ok()?
-        .captures(message)?
-        .get(1)?
-        .as_str();
+    let left = CARGO_LEFT_RE.captures(message)?.get(1)?.as_str();
+    let right = CARGO_RIGHT_RE.captures(message)?.get(1)?.as_str();
     Some((
         strip_rust_backticks(left).to_string(),
         strip_rust_backticks(right).to_string(),
@@ -343,15 +370,69 @@ fn apply_failure_fields(
     entry.received = received;
 }
 
-fn relative_to_root(root_path: &Path, absolute: &str) -> Option<String> {
-    let root_norm = crate::fs_permissions::normalize_lexical_path(root_path);
-    let abs_norm = crate::fs_permissions::normalize_lexical_path(Path::new(absolute));
-    let rel = abs_norm.strip_prefix(&root_norm).ok()?;
-    let rel_str = rel.to_string_lossy().replace('\\', "/");
-    if rel_str.is_empty() || rel_str.starts_with("..") {
+fn normalize_slash_segments(raw: &str) -> Option<(String, Vec<String>)> {
+    let unified = raw.replace('\\', "/");
+    let (prefix, rest) = if unified.len() >= 2
+        && unified.as_bytes()[0].is_ascii_alphabetic()
+        && unified.as_bytes()[1] == b':'
+    {
+        let drive = &unified[..2];
+        let after = unified[2..].strip_prefix('/')?;
+        (format!("{drive}/"), after)
+    } else {
+        let after = unified.strip_prefix('/')?;
+        ("/".to_string(), after)
+    };
+    let mut parts: Vec<String> = Vec::new();
+    for seg in rest.split('/') {
+        if seg.is_empty() || seg == "." {
+            continue;
+        }
+        if seg == ".." {
+            parts.pop();
+        } else {
+            parts.push(seg.to_string());
+        }
+    }
+    Some((prefix, parts))
+}
+
+fn relative_to_root_inner(
+    root_str: &str,
+    absolute: &str,
+    case_insensitive: bool,
+) -> Option<String> {
+    let (root_prefix, root_parts) = normalize_slash_segments(root_str)?;
+    let (abs_prefix, abs_parts) = normalize_slash_segments(absolute)?;
+    let eq = |a: &str, b: &str| {
+        if case_insensitive {
+            a.eq_ignore_ascii_case(b)
+        } else {
+            a == b
+        }
+    };
+    if !eq(&root_prefix, &abs_prefix) || abs_parts.len() <= root_parts.len() {
         return None;
     }
-    Some(rel_str)
+    for (r, a) in root_parts.iter().zip(abs_parts.iter()) {
+        if !eq(r, a) {
+            return None;
+        }
+    }
+    let rel = abs_parts[root_parts.len()..].join("/");
+    if rel.is_empty() || rel.starts_with("..") {
+        return None;
+    }
+    Some(rel)
+}
+
+fn relative_to_root(root_path: &Path, absolute: &str) -> Option<String> {
+    let root_norm = crate::fs_permissions::normalize_lexical_path(root_path);
+    relative_to_root_inner(
+        &root_norm.to_string_lossy(),
+        absolute,
+        cfg!(target_os = "windows"),
+    )
 }
 
 fn line_after(text: &str, prefix: &str) -> Option<u64> {
@@ -368,7 +449,6 @@ pub fn parse_jest_style_report(
 ) -> Option<ParsedProjectTestCases> {
     let report: Value = serde_json::from_str(json_text).ok()?;
     let suites = report.get("testResults")?.as_array()?;
-    let stack_sep_re = Regex::new(r"\n\s+at ").expect("stack sep regex");
     let mut list = CaseList::new();
 
     for suite in suites {
@@ -456,7 +536,7 @@ pub fn parse_jest_style_report(
                     .unwrap_or("");
                 let prefix = format!("{absolute}:");
                 let fail_line = line_after(raw, &prefix);
-                let head = stack_sep_re.split(raw).next().unwrap_or(raw);
+                let head = STACK_SEP_RE.split(raw).next().unwrap_or(raw);
                 apply_failure_fields(
                     &mut entry,
                     AssertionFamily::Jest,
@@ -473,37 +553,40 @@ pub fn parse_jest_style_report(
 }
 
 fn decode_xml(text: &str) -> String {
-    let re = Regex::new(r"&(#x[0-9a-fA-F]+|#\d+|[a-zA-Z]+);").expect("xml entity regex");
-    re.replace_all(text, |caps: &regex::Captures<'_>| {
-        let entity = caps.get(1).map_or("", |m| m.as_str());
-        if let Some(hex) = entity
-            .strip_prefix("#x")
-            .or_else(|| entity.strip_prefix("#X"))
-        {
-            return u32::from_str_radix(hex, 16)
-                .ok()
-                .and_then(char::from_u32)
-                .map(|c| c.to_string())
-                .unwrap_or_else(|| caps[0].to_string());
-        }
-        if let Some(dec) = entity.strip_prefix('#') {
-            return dec
-                .parse::<u32>()
-                .ok()
-                .and_then(char::from_u32)
-                .map(|c| c.to_string())
-                .unwrap_or_else(|| caps[0].to_string());
-        }
-        match entity.to_ascii_lowercase().as_str() {
-            "lt" => "<".to_string(),
-            "gt" => ">".to_string(),
-            "amp" => "&".to_string(),
-            "quot" => "\"".to_string(),
-            "apos" => "'".to_string(),
-            _ => caps[0].to_string(),
-        }
-    })
-    .into_owned()
+    if !text.contains('&') {
+        return text.to_string();
+    }
+    XML_ENTITY_RE
+        .replace_all(text, |caps: &regex::Captures<'_>| {
+            let entity = caps.get(1).map_or("", |m| m.as_str());
+            if let Some(hex) = entity
+                .strip_prefix("#x")
+                .or_else(|| entity.strip_prefix("#X"))
+            {
+                return u32::from_str_radix(hex, 16)
+                    .ok()
+                    .and_then(char::from_u32)
+                    .map(|c| c.to_string())
+                    .unwrap_or_else(|| caps[0].to_string());
+            }
+            if let Some(dec) = entity.strip_prefix('#') {
+                return dec
+                    .parse::<u32>()
+                    .ok()
+                    .and_then(char::from_u32)
+                    .map(|c| c.to_string())
+                    .unwrap_or_else(|| caps[0].to_string());
+            }
+            match entity.to_ascii_lowercase().as_str() {
+                "lt" => "<".to_string(),
+                "gt" => ">".to_string(),
+                "amp" => "&".to_string(),
+                "quot" => "\"".to_string(),
+                "apos" => "'".to_string(),
+                _ => caps[0].to_string(),
+            }
+        })
+        .into_owned()
 }
 
 struct XmlElement {
@@ -656,7 +739,7 @@ pub fn parse_pytest_junit(xml: &str) -> Option<ParsedProjectTestCases> {
             .attributes
             .get("line")
             .and_then(|s| s.parse::<u64>().ok())
-            .map(|n| n + 1);
+            .and_then(|n| n.checked_add(1));
 
         let mut entry = ProjectTestCase {
             file: file.clone(),
@@ -711,9 +794,9 @@ pub struct GoTestCollector {
     package_output: HashMap<String, Vec<String>>,
     failed_packages: HashSet<String>,
     pending: String,
+    skip_until_newline: bool,
+    raw_bytes: usize,
     overflow: bool,
-    frame_re: Regex,
-    pkg_summary_re: Regex,
 }
 
 impl GoTestCollector {
@@ -725,25 +808,69 @@ impl GoTestCollector {
             package_output: HashMap::new(),
             failed_packages: HashSet::new(),
             pending: String::new(),
+            skip_until_newline: false,
+            raw_bytes: 0,
             overflow: false,
-            frame_re: Regex::new(r"^\s*(=== (RUN|PAUSE|CONT|NAME)|--- (PASS|FAIL|SKIP):)")
-                .expect("go frame regex"),
-            pkg_summary_re: Regex::new(r"^(ok|FAIL|PASS|\?)\s").expect("go pkg summary regex"),
         }
     }
 
     pub fn push(&mut self, chunk: &str) -> String {
-        self.pending.push_str(chunk);
+        if self.raw_bytes >= GO_JSON_OUTPUT_LIMIT_BYTES {
+            self.overflow = true;
+            return String::new();
+        }
+        let room = GO_JSON_OUTPUT_LIMIT_BYTES - self.raw_bytes;
+        let slice = if chunk.len() <= room {
+            chunk
+        } else {
+            self.overflow = true;
+            let mut end = room;
+            while !chunk.is_char_boundary(end) {
+                end -= 1;
+            }
+            &chunk[..end]
+        };
+        self.raw_bytes += slice.len();
+
         let mut out = String::new();
-        while let Some(pos) = self.pending.find('\n') {
-            let line = self.pending[..pos].trim_end_matches('\r').to_string();
-            self.pending.drain(..=pos);
-            out.push_str(&self.handle_line(&line));
+        let mut cursor = slice;
+        while !cursor.is_empty() {
+            if self.skip_until_newline {
+                if let Some(pos) = cursor.find('\n') {
+                    self.skip_until_newline = false;
+                    cursor = &cursor[pos + 1..];
+                } else {
+                    break;
+                }
+            }
+            if let Some(pos) = cursor.find('\n') {
+                let piece = &cursor[..pos];
+                cursor = &cursor[pos + 1..];
+                if self.pending.len() + piece.len() > GO_PENDING_LINE_LIMIT_BYTES {
+                    self.pending.clear();
+                    self.overflow = true;
+                    continue;
+                }
+                self.pending.push_str(piece);
+                let line = std::mem::take(&mut self.pending);
+                let trimmed = line.trim_end_matches('\r');
+                out.push_str(&self.handle_line(trimmed));
+            } else {
+                if self.pending.len() + cursor.len() > GO_PENDING_LINE_LIMIT_BYTES {
+                    self.pending.clear();
+                    self.skip_until_newline = true;
+                    self.overflow = true;
+                } else {
+                    self.pending.push_str(cursor);
+                }
+                break;
+            }
         }
         out
     }
 
     pub fn flush(&mut self) -> String {
+        self.skip_until_newline = false;
         let rest = std::mem::take(&mut self.pending);
         let trimmed = rest.trim_end_matches('\r');
         if trimmed.is_empty() {
@@ -766,6 +893,10 @@ impl GoTestCollector {
     }
 
     fn remember_pkg(&mut self, dir: &str, text: &str) {
+        if !self.package_output.contains_key(dir) && self.package_output.len() >= GO_PACKAGE_LIMIT {
+            self.overflow = true;
+            return;
+        }
         let lines = self.package_output.entry(dir.to_string()).or_default();
         if lines.len() < GO_OUTPUT_LIMIT {
             lines.push(text.trim_end().to_string());
@@ -797,12 +928,18 @@ impl GoTestCollector {
                 (action == "build-output" && !output.is_empty() && !output.starts_with("# "))
                     || (action == "output"
                         && !output.is_empty()
-                        && !self.pkg_summary_re.is_match(output));
+                        && !GO_PKG_SUMMARY_RE.is_match(output));
             if keep_pkg_output {
                 self.remember_pkg(&dir, output);
             }
             if action == "fail" || action == "build-fail" {
-                self.failed_packages.insert(dir);
+                if self.failed_packages.len() >= GO_PACKAGE_LIMIT
+                    && !self.failed_packages.contains(&dir)
+                {
+                    self.overflow = true;
+                } else {
+                    self.failed_packages.insert(dir);
+                }
             }
             return output.to_string();
         }
@@ -827,7 +964,7 @@ impl GoTestCollector {
         if let Some(state) = self.tests.get_mut(&key) {
             if action == "output"
                 && !output.is_empty()
-                && !self.frame_re.is_match(output)
+                && !GO_FRAME_RE.is_match(output)
                 && state.output.len() < GO_OUTPUT_LIMIT
             {
                 state.output.push(output.trim_end().to_string());
@@ -848,10 +985,16 @@ impl GoTestCollector {
         output.to_string()
     }
 
-    pub fn finish(self) -> ParsedProjectTestCases {
+    pub fn finish(&mut self) -> ParsedProjectTestCases {
+        let tests = std::mem::take(&mut self.tests);
+        let order = std::mem::take(&mut self.order);
+        let package_output = std::mem::take(&mut self.package_output);
+        let failed_packages = std::mem::take(&mut self.failed_packages);
+        self.pending.clear();
+
         let mut list = CaseList::new();
         let mut parents = HashSet::new();
-        for key in self.tests.keys() {
+        for key in tests.keys() {
             let mut search_from = 0;
             while let Some(rel) = key[search_from..].find('/') {
                 let at = search_from + rel;
@@ -859,12 +1002,10 @@ impl GoTestCollector {
                 search_from = at + 1;
             }
         }
-        let go_line_re = Regex::new(r"^\s+([\w.-]+\.go):(\d+):").expect("go line regex");
-        let pkg_line_re = Regex::new(r"^([\w./-]+\.go):(\d+):").expect("go pkg line regex");
 
         let mut test_failed_dirs = HashSet::new();
-        for key in &self.order {
-            let Some(state) = self.tests.get(key) else {
+        for key in &order {
+            let Some(state) = tests.get(key) else {
                 continue;
             };
             let Some(status) = state.status else {
@@ -876,7 +1017,7 @@ impl GoTestCollector {
             let mut fail_file = None;
             let mut fail_line = None;
             for line in &state.output {
-                if let Some(caps) = go_line_re.captures(line) {
+                if let Some(caps) = GO_LINE_RE.captures(line) {
                     let fname = caps.get(1).map_or("", |m| m.as_str());
                     fail_file = Some(if state.file == "." {
                         fname.to_string()
@@ -915,21 +1056,17 @@ impl GoTestCollector {
             list.push(entry);
         }
 
-        let mut failed_dirs: Vec<String> = self.failed_packages.into_iter().collect();
+        let mut failed_dirs: Vec<String> = failed_packages.into_iter().collect();
         failed_dirs.sort();
         for dir in failed_dirs {
             if test_failed_dirs.contains(&dir) {
                 continue;
             }
-            let lines = self
-                .package_output
-                .get(&dir)
-                .map(Vec::as_slice)
-                .unwrap_or(&[]);
+            let lines = package_output.get(&dir).map(Vec::as_slice).unwrap_or(&[]);
             let mut fail_file = None;
             let mut fail_line = None;
             for line in lines {
-                if let Some(caps) = pkg_line_re.captures(line.trim()) {
+                if let Some(caps) = GO_PKG_LINE_RE.captures(line.trim()) {
                     fail_file = caps.get(1).map(|m| m.as_str().to_string());
                     fail_line = caps.get(2).and_then(|m| m.as_str().parse::<u64>().ok());
                     break;
@@ -967,13 +1104,6 @@ impl GoTestCollector {
 
 /// Parses `cargo test` libtest text output into structured test cases.
 pub fn parse_cargo_test_output(text: &str) -> ParsedProjectTestCases {
-    let running_re = Regex::new(r"^\s*Running (?:unittests )?(\S+) \(").expect("cargo running re");
-    let doctest_re = Regex::new(r"^\s*Doc-tests \S+").expect("cargo doctest re");
-    let header_re = Regex::new(r"^---- (.+) stdout ----$").expect("cargo header re");
-    let panic_re = Regex::new(r"panicked at ([^:]+):(\d+):\d+:?$").expect("cargo panic re");
-    let result_re =
-        Regex::new(r"^test (.+?) \.\.\. (ok|FAILED|ignored)\b").expect("cargo result re");
-
     struct CargoFailure {
         file: Option<String>,
         line: Option<u64>,
@@ -989,19 +1119,19 @@ pub fn parse_cargo_test_output(text: &str) -> ParsedProjectTestCases {
 
     for raw in text.split('\n') {
         let line = raw.strip_suffix('\r').unwrap_or(raw);
-        if let Some(caps) = running_re.captures(line) {
+        if let Some(caps) = CARGO_RUNNING_RE.captures(line) {
             file = Some(caps[1].replace('\\', "/"));
             doc = false;
             section = None;
             continue;
         }
-        if doctest_re.is_match(line) {
+        if CARGO_DOCTEST_RE.is_match(line) {
             file = None;
             doc = true;
             section = None;
             continue;
         }
-        if let Some(caps) = header_re.captures(line) {
+        if let Some(caps) = CARGO_HEADER_RE.captures(line) {
             let prefix = if doc {
                 "doc"
             } else {
@@ -1027,7 +1157,7 @@ pub fn parse_cargo_test_output(text: &str) -> ParsedProjectTestCases {
                 section = None;
             } else {
                 if let Some(fail) = failures.get_mut(cur_section) {
-                    if let Some(caps) = panic_re.captures(line) {
+                    if let Some(caps) = CARGO_PANIC_RE.captures(line) {
                         fail.file = Some(caps[1].replace('\\', "/"));
                         fail.line = caps[2].parse::<u64>().ok();
                     } else if !line.trim().is_empty()
@@ -1040,7 +1170,7 @@ pub fn parse_cargo_test_output(text: &str) -> ParsedProjectTestCases {
                 continue;
             }
         }
-        if let Some(caps) = result_re.captures(line)
+        if let Some(caps) = CARGO_RESULT_RE.captures(line)
             && (file.is_some() || doc)
         {
             let name = &caps[1];
@@ -1250,5 +1380,29 @@ test src/lib.rs - add (line 2) ... ok
         assert_eq!(parsed.cases[1].failure_line, Some(9));
         assert_eq!(parsed.cases[1].received.as_deref(), Some("10"));
         assert_eq!(parsed.cases[1].expected.as_deref(), Some("12"));
+    }
+
+    #[test]
+    fn guards_pytest_u64_max_line_and_bounds_go_pending_lines() {
+        let xml = r#"<testsuite><testcase classname="a" name="test_max" file="a.py" line="18446744073709551615" /></testsuite>"#;
+        let parsed = parse_pytest_junit(xml).expect("junit");
+        assert_eq!(parsed.cases.len(), 1);
+        assert_eq!(parsed.cases[0].declaration_line, None);
+
+        let mut collector = GoTestCollector::new("example.com/app".to_string());
+        let huge = "x".repeat(2 * 1024 * 1024);
+        let _ = collector.push(&huge);
+        let parsed_go = collector.finish();
+        assert!(parsed_go.truncated);
+
+        // Windows case-insensitive drive and directory prefixes stay matched.
+        assert_eq!(
+            relative_to_root_inner(r"C:\Proj", "c:/proj/tests/a.test.ts", true).as_deref(),
+            Some("tests/a.test.ts")
+        );
+        assert_eq!(
+            relative_to_root_inner("/tmp/Proj", "/tmp/proj/tests/a.test.ts", false),
+            None
+        );
     }
 }

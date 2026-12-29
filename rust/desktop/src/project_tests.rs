@@ -235,16 +235,18 @@ impl ProjectTestsService {
         };
 
         let mut argv = candidate.base_args;
-        let report_file = match framework {
-            "vitest" | "jest" => Some(
-                std::env::temp_dir()
-                    .join(format!("lingua-test-report-{}.json", generate_uuid_v4())),
-            ),
-            "pytest" => Some(
-                std::env::temp_dir().join(format!("lingua-test-report-{}.xml", generate_uuid_v4())),
-            ),
+        let report_dir = match framework {
+            "vitest" | "jest" | "pytest" => TempReportDir::create(),
             _ => None,
         };
+        let report_file = report_dir.as_ref().map(|dir| {
+            let file_name = if framework == "pytest" {
+                "report.xml"
+            } else {
+                "report.json"
+            };
+            dir.path().join(file_name)
+        });
         let go_collector = if framework == "go" {
             let module_path = read_go_module_path(&resolved.absolute_path);
             Some(Arc::new(Mutex::new(GoTestCollector::new(module_path))))
@@ -403,9 +405,7 @@ impl ProjectTestsService {
             go_collector,
         )
         .map(contained_cases);
-        if let Some(ref path) = report_file {
-            let _ = fs::remove_file(path);
-        }
+        drop(report_dir);
 
         let mut response = json!({
             "kind": kind,
@@ -530,12 +530,57 @@ fn append_report_args(framework: &str, report_file: Option<&Path>, argv: &mut Ve
     }
 }
 
+struct TempReportDir(PathBuf);
+
+impl TempReportDir {
+    fn create() -> Option<Self> {
+        let dir = std::env::temp_dir().join(format!("lingua-tests-{}", generate_uuid_v4()));
+        let mut builder = fs::DirBuilder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        builder.create(&dir).ok()?;
+        Some(Self(dir))
+    }
+
+    fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for TempReportDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
 fn read_report_file(path: &Path) -> Option<String> {
-    let meta = fs::metadata(path).ok()?;
-    if !meta.is_file() || meta.len() > REPORT_READ_LIMIT_BYTES {
+    let lmeta = fs::symlink_metadata(path).ok()?;
+    if lmeta.file_type().is_symlink() || !lmeta.is_file() || lmeta.len() > REPORT_READ_LIMIT_BYTES {
         return None;
     }
-    fs::read_to_string(path).ok()
+    let file = fs::File::open(path).ok()?;
+    let fmeta = file.metadata().ok()?;
+    if !fmeta.is_file() {
+        return None;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if fmeta.ino() != lmeta.ino() || fmeta.dev() != lmeta.dev() {
+            return None;
+        }
+    }
+    let mut buf = Vec::with_capacity((fmeta.len() as usize).min(REPORT_READ_LIMIT_BYTES as usize));
+    file.take(REPORT_READ_LIMIT_BYTES + 1)
+        .read_to_end(&mut buf)
+        .ok()?;
+    if buf.len() as u64 > REPORT_READ_LIMIT_BYTES {
+        return None;
+    }
+    String::from_utf8(buf).ok()
 }
 
 fn read_project_test_cases(
@@ -547,11 +592,7 @@ fn read_project_test_cases(
 ) -> Option<ParsedProjectTestCases> {
     match framework {
         "cargo" => Some(parse_cargo_test_output(ordered_output)),
-        "go" => go_collector.and_then(|arc| {
-            Arc::try_unwrap(arc)
-                .ok()
-                .map(|m| m.into_inner().expect("go mutex").finish())
-        }),
+        "go" => go_collector.map(|arc| arc.lock().expect("go mutex").finish()),
         "pytest" => report_file
             .and_then(read_report_file)
             .and_then(|xml| parse_pytest_junit(&xml)),
@@ -561,7 +602,9 @@ fn read_project_test_cases(
             if !parsed.cases.is_empty() {
                 return Some(parsed);
             }
-            let real = fs::canonicalize(root_path).ok()?;
+            let Ok(real) = fs::canonicalize(root_path) else {
+                return Some(parsed);
+            };
             if real == root_path {
                 Some(parsed)
             } else {
@@ -1209,6 +1252,58 @@ mod tests {
             assert!(result.is_err(), "{result:?}");
         });
         assert!(svc.active_runs.lock().unwrap().is_empty());
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn report_reading_rejects_symlinks_and_preserves_shared_go_collector() {
+        let base =
+            env::temp_dir().join(format!("lingua-ptests-report-guard-{}", generate_uuid_v4()));
+        fs::create_dir_all(&base).unwrap();
+        let real = base.join("real.json");
+        fs::write(&real, r#"{"testResults":[]}"#).unwrap();
+
+        #[cfg(unix)]
+        {
+            let link = base.join("link.json");
+            std::os::unix::fs::symlink(&real, &link).unwrap();
+            assert!(read_report_file(&link).is_none());
+        }
+
+        // Preserve Go results even if a streaming thread still holds an Arc clone.
+        let mut go = GoTestCollector::new("example.com/app".to_string());
+        let _ = go.push(
+            "{\"Action\":\"run\",\"Package\":\"example.com/app\",\"Test\":\"TestOne\"}\n\
+             {\"Action\":\"pass\",\"Package\":\"example.com/app\",\"Test\":\"TestOne\",\"Elapsed\":0.01}\n",
+        );
+        let shared = Arc::new(Mutex::new(go));
+        let leaked_ref = Arc::clone(&shared);
+        let parsed = read_project_test_cases("go", &base, None, "", Some(shared))
+            .expect("partial Go cases must not be dropped");
+        assert_eq!(parsed.cases.len(), 1);
+        assert_eq!(parsed.cases[0].path, ["TestOne"]);
+        drop(leaked_ref);
+
+        // Missing root canonicalization still preserves an empty valid Vitest/Jest report.
+        let missing_root = base.join("deleted-root");
+        let empty_jest = read_project_test_cases("jest", &missing_root, Some(&real), "", None);
+        assert!(empty_jest.is_some());
+
+        // TempReportDir creates a private 0o700 directory on Unix and removes it on drop.
+        let temp_path = {
+            let dir = TempReportDir::create().expect("temp report dir");
+            let p = dir.path().to_path_buf();
+            assert!(p.is_dir());
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let mode = fs::metadata(&p).unwrap().permissions().mode() & 0o777;
+                assert_eq!(mode, 0o700);
+            }
+            p
+        };
+        assert!(!temp_path.exists());
+
         let _ = fs::remove_dir_all(&base);
     }
 }

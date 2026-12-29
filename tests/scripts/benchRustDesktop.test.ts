@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { median, parsePeakRssBytes } from '../../scripts/bench-rust-desktop.mjs';
+import { median, parsePeakRssBytes, parseRunsArg } from '../../scripts/bench-rust-desktop.mjs';
 
 describe('bench-rust-desktop helpers', () => {
   it('parses macOS and Linux peak RSS metrics from /usr/bin/time stderr', () => {
@@ -17,5 +17,14 @@ describe('bench-rust-desktop helpers', () => {
     expect(median([500, 300, 400])).toBe(400);
     expect(median([100, 400, 200, 300])).toBe(250);
     expect(median([])).toBeNull();
+  });
+
+  it('clamps --runs values including zero and falls back to 3 when missing or non-numeric', () => {
+    expect(parseRunsArg([])).toBe(3);
+    expect(parseRunsArg(['--runs=0'])).toBe(1);
+    expect(parseRunsArg(['--runs=-5'])).toBe(1);
+    expect(parseRunsArg(['--runs=25'])).toBe(10);
+    expect(parseRunsArg(['--runs=abc'])).toBe(3);
+    expect(parseRunsArg(['--runs=4'])).toBe(4);
   });
 });

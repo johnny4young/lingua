@@ -23,10 +23,17 @@ const OWN_MOVE_LIFETIME: Duration = Duration::from_secs(5);
 const MAX_INDEXED_FILES: usize = 20_000;
 const MAX_DOCUMENT_BYTES: usize = 16 * 1024 * 1024;
 const MAX_READ_BYTES: usize = 64 * 1024 * 1024;
+const MAX_QUERY_BYTES: usize = 65_536;
+const MAX_LANGUAGE_BYTES: usize = 64;
 const MAX_REPLACEMENT_BYTES: usize = 1_000_000;
 const MAX_PREVIEW_REPLACEMENT_BYTES: usize = 4 * 1024;
 const MAX_PROJECT_REPLACE_MATCHES: usize = 5_000;
+const MAX_REGEX_TIMEOUTS: usize = 3;
 const REGEX_BACKTRACK_LIMIT: usize = 100_000;
+const REGEX_MAX_PROG_SIZE: usize = 10_000;
+const REGEX_DELEGATE_SIZE_LIMIT: usize = 10 * 1024 * 1024;
+const REGEX_DELEGATE_DFA_SIZE_LIMIT: usize = 2 * 1024 * 1024;
+const REGEX_FILE_BUDGET: Duration = Duration::from_secs(2);
 const PREVIEW_MAX_CHARS: usize = 200;
 
 const OPENABLE_FILE_EXTENSIONS: &[&str] = &[
@@ -536,6 +543,9 @@ impl FsService {
     }
 
     pub fn set_default_language(&self, language: &str) {
+        if language.is_empty() || language.len() > MAX_LANGUAGE_BYTES {
+            return;
+        }
         if let Ok(mut guard) = self.default_language.lock() {
             *guard = language.to_string();
         }
@@ -1235,7 +1245,7 @@ impl FsService {
         let opts = args.get(3).and_then(Value::as_object);
         let abs = self.resolve_or_err(root_id, rel)?;
 
-        if query.is_empty() {
+        if query.is_empty() || query.len() > MAX_QUERY_BYTES {
             return Ok(json!({ "results": [] }));
         }
 
@@ -1338,7 +1348,7 @@ impl FsService {
         let opts = args.get(4).and_then(Value::as_object);
         let abs = self.resolve_or_err(root_id, rel)?;
 
-        if query.is_empty() {
+        if query.is_empty() || query.len() > MAX_QUERY_BYTES {
             return Ok(Value::Array(Vec::new()));
         }
 
@@ -1361,6 +1371,7 @@ impl FsService {
 
         let mut results: Vec<Value> = Vec::new();
         let mut total_preview_matches = 0usize;
+        let mut regex_timeouts = 0usize;
         let mut files_scanned = 0usize;
         let mut files_capped = false;
 
@@ -1371,7 +1382,7 @@ impl FsService {
             &mut files_scanned,
             &mut files_capped,
             |file_path, file_rel| {
-                if total_preview_matches >= max_total {
+                if total_preview_matches >= max_total || regex_timeouts >= MAX_REGEX_TIMEOUTS {
                     return false;
                 }
                 let Ok(meta) = fs::metadata(file_path) else {
@@ -1393,9 +1404,19 @@ impl FsService {
                 let mut file_matches: Vec<Value> = Vec::new();
                 let mut file_total_matches = 0usize;
                 let mut file_timed_out = false;
-                'lines: for (line_idx, line) in text.split('\n').enumerate() {
-                    let line = line.strip_suffix('\r').unwrap_or(line);
+                let file_deadline = Instant::now() + REGEX_FILE_BUDGET;
+                'lines: for (line_idx, (line, _ending)) in
+                    split_lines_with_endings(text).enumerate()
+                {
+                    if is_regex && Instant::now() >= file_deadline {
+                        file_timed_out = true;
+                        break 'lines;
+                    }
                     for caps_res in pattern.captures_iter(line) {
+                        if is_regex && Instant::now() >= file_deadline {
+                            file_timed_out = true;
+                            break 'lines;
+                        }
                         let caps = match caps_res {
                             Ok(c) => c,
                             Err(_) => {
@@ -1407,6 +1428,9 @@ impl FsService {
                             continue;
                         };
                         file_total_matches += 1;
+                        if file_total_matches > MAX_PROJECT_REPLACE_MATCHES {
+                            break 'lines;
+                        }
                         if file_matches.len() < max_per_file && total_preview_matches < max_total {
                             let (repl_text, _) = expand_replacement(
                                 &pattern,
@@ -1444,6 +1468,9 @@ impl FsService {
                     }
                 }
 
+                if file_timed_out {
+                    regex_timeouts += 1;
+                }
                 if file_total_matches > 0 || file_timed_out {
                     let mut entry = json!({
                         "relativePath": file_rel,
@@ -1462,7 +1489,7 @@ impl FsService {
                     }
                     results.push(entry);
                 }
-                total_preview_matches < max_total
+                total_preview_matches < max_total && regex_timeouts < MAX_REGEX_TIMEOUTS
             },
         );
 
@@ -1479,6 +1506,9 @@ impl FsService {
 
         if query.is_empty() {
             return Ok(json!({ "ok": false, "replaced": 0, "reason": "no-matches" }));
+        }
+        if query.len() > MAX_QUERY_BYTES {
+            return Ok(json!({ "ok": false, "replaced": 0, "reason": "invalid-regex" }));
         }
         if replacement.len() > MAX_REPLACEMENT_BYTES {
             return Ok(json!({ "ok": false, "replaced": 0, "reason": "too-large" }));
@@ -1531,19 +1561,21 @@ impl FsService {
                 return Ok(json!({ "ok": false, "replaced": 0, "reason": "binary" }));
             };
 
-            // Match line-by-line to stay aligned with `replace_in_files` previews.
+            // Match line-by-line with the same splitter as `replace_in_files` previews.
             let mut count = 0usize;
             let mut out = String::with_capacity(text.len());
-            for segment in text.split_inclusive('\n') {
-                let (line_body, ending) = if let Some(stripped) = segment.strip_suffix("\r\n") {
-                    (stripped, "\r\n")
-                } else if let Some(stripped) = segment.strip_suffix('\n') {
-                    (stripped, "\n")
-                } else {
-                    (segment, "")
-                };
+            let file_deadline = Instant::now() + REGEX_FILE_BUDGET;
+            for (line_body, ending) in split_lines_with_endings(text) {
+                if is_regex && Instant::now() >= file_deadline {
+                    return Ok(json!({ "ok": false, "replaced": 0, "reason": "regex-timeout" }));
+                }
                 let mut last = 0usize;
                 for caps_res in pattern.captures_iter(line_body) {
+                    if is_regex && Instant::now() >= file_deadline {
+                        return Ok(
+                            json!({ "ok": false, "replaced": 0, "reason": "regex-timeout" }),
+                        );
+                    }
                     let caps = match caps_res {
                         Ok(c) => c,
                         Err(_) => {
@@ -2091,6 +2123,29 @@ fn build_recovery_reset_dialog_copy(scope: &str, language: &str) -> ConfirmDialo
     }
 }
 
+/// Splits `text` into `(line_body, line_ending)` pairs matching JS `matchLines`
+/// (including a trailing empty line after a final `\n` and a single empty line for `""`).
+fn split_lines_with_endings(text: &str) -> impl Iterator<Item = (&str, &str)> {
+    let mut rest = Some(text);
+    std::iter::from_fn(move || {
+        let current = rest?;
+        match current.find('\n') {
+            Some(lf) => {
+                rest = Some(&current[lf + 1..]);
+                if lf > 0 && current.as_bytes()[lf - 1] == b'\r' {
+                    Some((&current[..lf - 1], "\r\n"))
+                } else {
+                    Some((&current[..lf], "\n"))
+                }
+            }
+            None => {
+                rest = None;
+                Some((current, ""))
+            }
+        }
+    })
+}
+
 fn compile_search_regex(
     query: &str,
     is_regex: bool,
@@ -2101,9 +2156,14 @@ fn compile_search_regex(
     } else {
         fancy_regex::escape(query).into_owned()
     };
-    let flags = if case_sensitive { "(?m)" } else { "(?mi)" };
-    FancyRegexBuilder::new(&format!("{flags}{body}"))
+    FancyRegexBuilder::new(&body)
+        .multi_line(true)
+        .case_insensitive(!case_sensitive)
         .backtrack_limit(REGEX_BACKTRACK_LIMIT)
+        .max_prog_size(REGEX_MAX_PROG_SIZE)
+        .delegate_size_limit(REGEX_DELEGATE_SIZE_LIMIT)
+        .delegate_dfa_size_limit(REGEX_DELEGATE_DFA_SIZE_LIMIT)
+        .delegate_dfa_skip_cache_capacity_check(false)
         .build()
 }
 
@@ -3339,5 +3399,155 @@ mod tests {
         let reset_es = build_recovery_reset_dialog_copy("factory", "es");
         assert_eq!(reset_es.confirm_label, "Restablecer");
         assert!(reset_es.title.contains("todo excepto la licencia"));
+    }
+
+    #[test]
+    fn regex_replace_aligns_trailing_newlines_alternation_and_safety_caps() {
+        let (svc, root_id, project, user_data) = approved_project("lingua-regex-safety");
+
+        // Preview and apply agree on trailing-newline empty-line matches (^$).
+        fs::write(project.join("nl.txt"), "foo\n").unwrap();
+        let preview = svc
+            .handle_invoke(
+                "fs:replaceInFiles",
+                &[
+                    json!(root_id),
+                    json!(""),
+                    json!("^$"),
+                    json!("x"),
+                    json!({ "regex": true }),
+                ],
+            )
+            .unwrap()
+            .unwrap();
+        let nl_entry = preview
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["relativePath"] == "nl.txt")
+            .expect("nl.txt preview");
+        assert_eq!(nl_entry["totalMatches"], 1);
+        let applied = svc
+            .handle_invoke(
+                "fs:applyReplaceInFile",
+                &[
+                    json!(root_id),
+                    json!("nl.txt"),
+                    json!("^$"),
+                    json!("x"),
+                    json!({ "regex": true }),
+                ],
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(applied, json!({ "ok": true, "replaced": 1 }));
+        assert_eq!(
+            fs::read_to_string(project.join("nl.txt")).unwrap(),
+            "foo\nx"
+        );
+
+        // Case-insensitive alternation applies to every branch, not only the first.
+        fs::write(project.join("alt.txt"), "BAR\n").unwrap();
+        let alt_applied = svc
+            .handle_invoke(
+                "fs:applyReplaceInFile",
+                &[
+                    json!(root_id),
+                    json!("alt.txt"),
+                    json!("foo|bar"),
+                    json!("ok"),
+                    json!({ "regex": true, "caseSensitive": false }),
+                ],
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(alt_applied, json!({ "ok": true, "replaced": 1 }));
+
+        // Oversized fancy-regex VM program is rejected at compile time by max_prog_size.
+        let complex_pattern = "a(?=a)".repeat(4_000);
+        let complex_res = svc
+            .handle_invoke(
+                "fs:applyReplaceInFile",
+                &[
+                    json!(root_id),
+                    json!("alt.txt"),
+                    json!(complex_pattern),
+                    json!("x"),
+                    json!({ "regex": true }),
+                ],
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(complex_res["reason"], "invalid-regex");
+
+        // Oversized query (> 65_536 bytes) is rejected without compiling.
+        let huge_query = "a".repeat(70_000);
+        let huge_res = svc
+            .handle_invoke(
+                "fs:applyReplaceInFile",
+                &[
+                    json!(root_id),
+                    json!("alt.txt"),
+                    json!(huge_query),
+                    json!("x"),
+                    json!({ "regex": true }),
+                ],
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(huge_res["reason"], "invalid-regex");
+
+        // Preview breaks early on tooManyMatches instead of counting every match in a huge file.
+        fs::write(project.join("many.txt"), "a".repeat(8_000)).unwrap();
+        let many_preview = svc
+            .handle_invoke(
+                "fs:replaceInFiles",
+                &[
+                    json!(root_id),
+                    json!(""),
+                    json!("a"),
+                    json!("b"),
+                    json!({ "regex": true }),
+                ],
+            )
+            .unwrap()
+            .unwrap();
+        let many_entry = many_preview
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["relativePath"] == "many.txt")
+            .expect("many.txt preview");
+        assert_eq!(many_entry["tooManyMatches"], true);
+        assert_eq!(many_entry["totalMatches"], MAX_PROJECT_REPLACE_MATCHES + 1);
+
+        // Preview caps timed-out files across the project at 3 (MAX_REGEX_TIMEOUTS).
+        let evil_content = format!("{}!", "a".repeat(35));
+        for i in 0..5 {
+            fs::write(project.join(format!("evil_{i}.txt")), &evil_content).unwrap();
+        }
+        let timeout_preview = svc
+            .handle_invoke(
+                "fs:replaceInFiles",
+                &[
+                    json!(root_id),
+                    json!(""),
+                    json!(r"(a+)+\1$"),
+                    json!("b"),
+                    json!({ "regex": true }),
+                ],
+            )
+            .unwrap()
+            .unwrap();
+        let timed_out_count = timeout_preview
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|e| e["regexTimedOut"] == true)
+            .count();
+        assert_eq!(timed_out_count, 3);
+
+        let _ = fs::remove_dir_all(&project);
+        let _ = fs::remove_dir_all(&user_data);
     }
 }
