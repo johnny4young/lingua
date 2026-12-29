@@ -733,14 +733,22 @@ impl RunnerService {
             return missing_binary_run("Node.js binary not found on PATH.", timeout_ms);
         };
         let file = saved_file_path(opts);
-        let module_type = node_module_type(source, file.as_deref());
+        let module_type = node_module_type(source, file.as_deref()).or_else(|| {
+            (has_module_syntax(source) && !detects_module_syntax(&bin, &env_map))
+                .then_some("module")
+        });
         // `--eval` resolves packages from the working folder; a staged file cannot.
         let inline_args = (source.len() <= NODE_INLINE_CODE_MAX_BYTES).then(|| {
             let mut args: Vec<String> = module_type
                 .map(|kind| format!("--input-type={kind}"))
                 .into_iter()
                 .collect();
-            args.push(format!("--eval={source}"));
+            // Node rejects `--eval=` for the empty source of a file with only types.
+            if source.is_empty() {
+                args.extend(["-e".to_string(), String::new()]);
+            } else {
+                args.push(format!("--eval={source}"));
+            }
             args
         });
         let script = Script {
@@ -1152,10 +1160,16 @@ pub fn build_runner_env(
     out
 }
 
+/// Windows sets only `USERPROFILE`.
+fn host_home_dir() -> Option<PathBuf> {
+    env::var_os("HOME")
+        .or_else(|| env::var_os("USERPROFILE"))
+        .map(PathBuf::from)
+}
+
 fn extra_toolchain_dirs() -> Vec<PathBuf> {
     let mut dirs = Vec::new();
-    if let Some(home) = env::var_os("HOME").or_else(|| env::var_os("USERPROFILE")) {
-        let h = PathBuf::from(home);
+    if let Some(h) = host_home_dir() {
         dirs.push(h.join(".cargo/bin"));
         dirs.push(h.join("go/bin"));
         dirs.push(h.join(".deno/bin"));
@@ -1313,10 +1327,7 @@ fn read_manifest(dir: &Path) -> Option<Value> {
 /// that only sets `type` marks a dialect, not a project.
 fn node_project_dir(file: &Path) -> PathBuf {
     let start = file.parent().unwrap_or(file);
-    let boundaries = [
-        env::var_os("HOME").map(PathBuf::from),
-        Some(env::temp_dir()),
-    ];
+    let boundaries = [host_home_dir(), Some(env::temp_dir())];
     let mut manifest_dir = None;
     let mut dialect_dir = None;
     for dir in start.ancestors().take(MAX_PROJECT_LOOKUP_DEPTH) {
@@ -1341,6 +1352,42 @@ fn node_project_dir(file: &Path) -> PathBuf {
         }
     }
     manifest_dir.or(dialect_dir).unwrap_or(start).to_path_buf()
+}
+
+/// Lines that only a module can contain. Checked just for Node versions that cannot tell.
+fn has_module_syntax(source: &str) -> bool {
+    source.lines().any(|line| {
+        let statement = line.trim_start();
+        let declares = |keyword: &str| {
+            statement.strip_prefix(keyword).is_some_and(|rest| {
+                rest.starts_with([' ', '{', '*', '"', '\'']) && !rest.trim_start().starts_with('(')
+            })
+        };
+        let awaits_at_top = !line.starts_with(char::is_whitespace)
+            && !line.contains("async")
+            && (line.starts_with("await ") || line.contains(" await "));
+        declares("import")
+            || declares("export")
+            || awaits_at_top
+            || statement.contains("import.meta")
+    })
+}
+
+/// Node detects module syntax on its own since 20.19 and 22.7.
+fn detects_module_syntax(node: &Path, env_map: &HashMap<String, String>) -> bool {
+    let limit = Duration::from_secs(5);
+    let Ok(out) = run_command_bounded(node, &["--version"], None, env_map, None, limit, None)
+    else {
+        return true;
+    };
+    let mut parts = out.stdout.trim().trim_start_matches('v').split('.');
+    let mut next = || parts.next().and_then(|part| part.parse::<u32>().ok());
+    match (next(), next()) {
+        (Some(20), Some(minor)) => minor >= 19,
+        (Some(22), Some(minor)) => minor >= 7,
+        (Some(major), _) => major > 22,
+        _ => true,
+    }
 }
 
 /// `None` lets Node detect module syntax itself, so no JavaScript parser is needed here.
@@ -1941,6 +1988,84 @@ mod tests {
             let expected = format!("{}\n", fs::canonicalize(&nested).unwrap().display());
             assert_eq!(res["stdout"], json!(expected), "{res}");
         }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_empty_node_source_succeeds() {
+        let (svc, dir) = make_service();
+        let res = svc.node_run(&[json!("")]);
+        assert_eq!(
+            (&res["kind"], &res["exitCode"]),
+            (&json!("success"), &json!(0)),
+            "{res}"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// The stand-in reports a version without syntax detection and prints what it was given.
+    #[cfg(unix)]
+    #[test]
+    fn an_older_node_is_told_that_the_source_is_a_module() {
+        use std::os::unix::fs::PermissionsExt;
+        let (svc, dir) = make_service();
+        let run = |version: &str, source: &str| {
+            let node = dir.join("node");
+            let script = format!(
+                "#!/bin/sh\nif [ \"$1\" = --version ]; then echo {version}; else echo \"$1\"; fi\n"
+            );
+            fs::write(&node, script).unwrap();
+            fs::set_permissions(&node, fs::Permissions::from_mode(0o755)).unwrap();
+            let opts = json!({ "userEnv": { "PATH": format!("{}:/bin:/usr/bin", dir.display()) } });
+            svc.node_run(&[json!(source), opts])["stdout"]
+                .as_str()
+                .unwrap()
+                .trim()
+                .to_string()
+        };
+        let long = format!("import fs from 'node:fs';//{}", "x".repeat(5_000));
+        for source in [
+            "import fs from 'node:fs';",
+            "export const a = 1;",
+            "const a = await b();",
+        ] {
+            assert_eq!(run("v20.10.0", source), "--input-type=module", "{source}");
+            assert_eq!(run("v22.7.0", source), format!("--eval={source}"));
+        }
+        assert!(run("v18.20.0", &long).ends_with(".mjs"));
+        let common = "const f = async () => { await 1; }; import('fs'); require('fs');";
+        assert_eq!(run("v18.20.0", common), format!("--eval={common}"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Runs in a child process: Windows sets USERPROFILE and no HOME.
+    #[test]
+    fn the_project_search_stops_at_a_windows_home() {
+        const CHILD: &str = "LINGUA_TEST_HOME_FILE";
+        if let Ok(file) = env::var(CHILD) {
+            let file = PathBuf::from(file);
+            assert_eq!(node_project_dir(&file), file.parent().unwrap());
+            return;
+        }
+        let (_, dir) = make_service();
+        let scripts = dir.join("home/scripts");
+        fs::create_dir_all(&scripts).unwrap();
+        fs::create_dir_all(dir.join("home/node_modules")).unwrap();
+        let output = Command::new(env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "runners::tests::the_project_search_stops_at_a_windows_home",
+            ])
+            .env_remove("HOME")
+            .env("USERPROFILE", dir.join("home"))
+            .env(CHILD, scripts.join("a.js"))
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stdout)
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 }
