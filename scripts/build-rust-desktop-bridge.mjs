@@ -45,7 +45,7 @@ export async function main(argv = process.argv.slice(2)) {
       return 1;
     }
     const existing = fs.readFileSync(OUTPUT_PATH, 'utf8');
-    if (existing !== code) {
+    if (existing.replace(/\r\n/g, '\n') !== code.replace(/\r\n/g, '\n')) {
       console.error(
         `Stale Wry desktop bridge at ${path.relative(repoRoot, OUTPUT_PATH)}. Run: node scripts/build-rust-desktop-bridge.mjs`
       );

@@ -1912,10 +1912,7 @@ mod tests {
             &svc.sandbox,
             Path::new("/usr/local/go/bin/go")
         ));
-        let home = env::var_os("HOME")
-            .or_else(|| env::var_os("USERPROFILE"))
-            .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from("/"));
+        let home = crate::fs_permissions::user_home_dir();
         assert!(is_blocked_toolchain_path(
             &svc.sandbox,
             &home.join(".ssh").join("go")
@@ -2028,7 +2025,8 @@ mod tests {
             .unwrap()
             .unwrap()
         };
-        let root = fs::canonicalize(&project).unwrap();
+        let root =
+            crate::fs_permissions::normalize_lexical_path(&fs::canonicalize(&project).unwrap());
         if find_executable("node").is_some() {
             let cwd = format!("{}\n", root.display());
             let common = "console.log(process.cwd()); console.log(require('dep'));";
@@ -2071,8 +2069,13 @@ mod tests {
         }
         if find_executable("ruby").is_some() {
             let res = run("ruby:run", "puts Dir.pwd", nested.join("a.rb"));
-            let expected = format!("{}\n", fs::canonicalize(&nested).unwrap().display());
-            assert_eq!(res["stdout"], json!(expected), "{res}");
+            let actual = res["stdout"].as_str().unwrap_or("").trim();
+            let actual_norm = crate::fs_permissions::normalize_lexical_path(
+                &fs::canonicalize(actual).unwrap_or_else(|_| PathBuf::from(actual)),
+            );
+            let expected_norm =
+                crate::fs_permissions::normalize_lexical_path(&fs::canonicalize(&nested).unwrap());
+            assert_eq!(actual_norm, expected_norm, "{res}");
         }
         let _ = fs::remove_dir_all(&dir);
     }

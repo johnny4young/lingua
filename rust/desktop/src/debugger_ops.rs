@@ -48,7 +48,7 @@ class BoundedBuffer(io.StringIO):
 class LinguaDebugger(bdb.Bdb):
     def __init__(self, target_file, tab_id, breakpoints, watches, capture):
         super().__init__()
-        self.target_file = os.path.realpath(target_file)
+        self.target_file = self.canonic(os.path.realpath(target_file))
         self.tab_id = tab_id
         self.watches = list(watches)
         self.capture = capture
@@ -63,7 +63,7 @@ class LinguaDebugger(bdb.Bdb):
                 self.set_break(self.target_file, ln)
 
     def _is_target(self, frame):
-        return os.path.realpath(frame.f_code.co_filename) == self.target_file
+        return self.canonic(os.path.realpath(frame.f_code.co_filename)) == self.target_file
 
     def _format_locals(self, frame):
         out = {}
@@ -437,8 +437,7 @@ impl DebuggerService {
         } = parsed;
         let source = req.get("source").and_then(Value::as_str).unwrap_or("");
 
-        let Some(python_bin) = find_executable("python3").or_else(|| find_executable("python"))
-        else {
+        let Some(python_bin) = find_python_executable() else {
             return debug_error("binary-missing", "Python 3 binary not found on PATH.");
         };
 
@@ -678,6 +677,27 @@ fn debug_error(reason: &str, message: &str) -> Value {
     })
 }
 
+fn find_python_executable() -> Option<PathBuf> {
+    let names = if cfg!(target_os = "windows") {
+        ["python", "python3"]
+    } else {
+        ["python3", "python"]
+    };
+    for name in names {
+        if let Some(bin) = find_executable(name)
+            && Command::new(&bin)
+                .arg("--version")
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .is_ok_and(|s| s.success())
+        {
+            return Some(bin);
+        }
+    }
+    None
+}
+
 fn session_not_found() -> Value {
     debug_error("session-not-found", "Debug session not found.")
 }
@@ -732,7 +752,7 @@ mod tests {
         assert_eq!(unapproved["kind"], "error");
         assert_eq!(unapproved["reason"], "unapproved-path");
 
-        if find_executable("python3").is_some() || find_executable("python").is_some() {
+        if find_python_executable().is_some() {
             let source = "x = 10\ny = x + 32\nprint('sum=', y)\n";
             let paused = svc
                 .handle_invoke(

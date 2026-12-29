@@ -768,8 +768,9 @@ fn persist_connections(user_data_dir: &Path, connections: &[Value]) {
 }
 
 fn read_ssh_alias(alias: &str) -> Option<Value> {
-    let home = env::var_os("HOME").or_else(|| env::var_os("USERPROFILE"))?;
-    let cfg_path = PathBuf::from(home).join(".ssh").join("config");
+    let cfg_path = crate::fs_permissions::user_home_dir()
+        .join(".ssh")
+        .join("config");
     let raw = fs::read_to_string(cfg_path).ok()?;
     let mut in_block = false;
     let mut out = Map::new();

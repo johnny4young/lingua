@@ -38,7 +38,7 @@ struct BlockedPathEntry {
     path: PathBuf,
 }
 
-fn user_home_dir() -> PathBuf {
+pub(crate) fn user_home_dir() -> PathBuf {
     #[cfg(target_os = "windows")]
     {
         if let Some(profile) = env::var_os("USERPROFILE") {
