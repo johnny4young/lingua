@@ -733,33 +733,35 @@ impl RunnerService {
             return missing_binary_run("Node.js binary not found on PATH.", timeout_ms);
         };
         let file = saved_file_path(opts);
-        let module_type = node_module_type(source, file.as_deref()).or_else(|| {
-            (has_module_syntax(source) && !detects_module_syntax(&bin, &env_map))
-                .then_some("module")
-        });
-        // `--eval` resolves packages from the working folder; a staged file cannot.
-        let inline_args = (source.len() <= NODE_INLINE_CODE_MAX_BYTES).then(|| {
-            let mut args: Vec<String> = module_type
-                .map(|kind| format!("--input-type={kind}"))
-                .into_iter()
-                .collect();
-            // Node rejects `--eval=` for the empty source of a file with only types.
-            if source.is_empty() {
-                args.extend(["-e".to_string(), String::new()]);
-            } else {
-                args.push(format!("--eval={source}"));
+        let script = |run: &Arc<ActiveRun>| {
+            let module_type = node_module_type(source, file.as_deref()).or_else(|| {
+                (has_module_syntax(source) && !detects_module_syntax(&bin, &env_map, run))
+                    .then_some("module")
+            });
+            // `--eval` resolves packages from the working folder; a staged file cannot.
+            let inline_args = (source.len() <= NODE_INLINE_CODE_MAX_BYTES).then(|| {
+                let mut args: Vec<String> = module_type
+                    .map(|kind| format!("--input-type={kind}"))
+                    .into_iter()
+                    .collect();
+                // Node rejects `--eval=` for the empty source of a file with only types.
+                if source.is_empty() {
+                    args.extend(["-e".to_string(), String::new()]);
+                } else {
+                    args.push(format!("--eval={source}"));
+                }
+                args
+            });
+            Script {
+                prefix_args: &[],
+                extension: match module_type {
+                    Some("module") => "mjs",
+                    Some(_) => "cjs",
+                    None => "js",
+                },
+                cwd: file.as_deref().map(node_project_dir),
+                inline_args,
             }
-            args
-        });
-        let script = Script {
-            prefix_args: &[],
-            extension: match module_type {
-                Some("module") => "mjs",
-                Some(_) => "cjs",
-                None => "js",
-            },
-            cwd: file.as_deref().map(node_project_dir),
-            inline_args,
         };
         self.run_script("node", &bin, script, source, opts, timeout_ms)
     }
@@ -820,7 +822,7 @@ impl RunnerService {
             cwd: None,
             inline_args: None,
         };
-        self.run_script(name, &bin, script, source, opts, timeout_ms)
+        self.run_script(name, &bin, |_| script, source, opts, timeout_ms)
     }
 
     // ---------------------------------------------------------------- Ruby
@@ -878,14 +880,15 @@ impl RunnerService {
             cwd: saved_file_path(opts).and_then(|file| file.parent().map(Path::to_path_buf)),
             inline_args: None,
         };
-        self.run_script("ruby", &bin, script, source, opts, timeout_ms)
+        self.run_script("ruby", &bin, |_| script, source, opts, timeout_ms)
     }
 
-    fn run_script(
+    /// `script` runs once the run can be stopped, since it may start a process of its own.
+    fn run_script<'a>(
         &self,
         runner_name: &str,
         bin: &Path,
-        script: Script<'_>,
+        script: impl FnOnce(&Arc<ActiveRun>) -> Script<'a>,
         source: &str,
         opts: Option<&Map<String, Value>>,
         timeout_ms: u64,
@@ -909,10 +912,14 @@ impl RunnerService {
             });
         }
         let _cleanup = TempDirGuard(temp_dir.clone());
+        let (key, handle) = self.register_run(runner_name, run_id);
+        let started = Instant::now();
+        let script = script(&handle);
         let script_path = temp_dir.join(format!("main.{}", script.extension));
         if script.inline_args.is_none()
             && let Err(err) = fs::write(&script_path, source)
         {
+            self.finish_run(&key, &handle);
             return json!({
                 "kind": "error",
                 "stdout": "",
@@ -936,17 +943,19 @@ impl RunnerService {
         }
         let arg_refs: Vec<&str> = cmd_args.iter().map(String::as_str).collect();
 
-        let (key, handle) = self.register_run(runner_name, run_id);
-        let started = Instant::now();
-        let res = run_command_bounded(
-            bin,
-            &arg_refs,
-            Some(script.cwd.as_deref().unwrap_or(&temp_dir)),
-            &env_map,
-            stdin_data,
-            Duration::from_millis(timeout_ms),
-            Some(&handle),
-        );
+        let res = if handle.cancelled.load(Ordering::SeqCst) {
+            Ok(BoundedOutput::stopped())
+        } else {
+            run_command_bounded(
+                bin,
+                &arg_refs,
+                Some(script.cwd.as_deref().unwrap_or(&temp_dir)),
+                &env_map,
+                stdin_data,
+                Duration::from_millis(timeout_ms),
+                Some(&handle),
+            )
+        };
         self.finish_run(&key, &handle);
         let elapsed = started.elapsed().as_millis() as u64;
 
@@ -1354,16 +1363,68 @@ fn node_project_dir(file: &Path) -> PathBuf {
     manifest_dir.or(dialect_dir).unwrap_or(start).to_path_buf()
 }
 
+/// Blank out comments and the contents of strings. Regular expressions are not recognized,
+/// so a quote inside one hides at most the rest of its line.
+fn without_comments_and_strings(source: &str) -> String {
+    let mut code = String::with_capacity(source.len());
+    let mut chars = source.chars().peekable();
+    while let Some(c) = chars.next() {
+        match (c, chars.peek()) {
+            ('/', Some('/')) => while chars.next_if(|c| *c != '\n').is_some() {},
+            ('/', Some('*')) => {
+                chars.next();
+                let mut previous = ' ';
+                for c in chars.by_ref() {
+                    if previous == '*' && c == '/' {
+                        break;
+                    }
+                    previous = c;
+                }
+                code.push(' ');
+            }
+            ('\'' | '"' | '`', _) => {
+                code.push(c);
+                while let Some(inner) = chars.next() {
+                    if inner == '\\' {
+                        chars.next();
+                    } else if inner == c || (inner == '\n' && c != '`') {
+                        code.push(inner);
+                        break;
+                    }
+                }
+            }
+            _ => code.push(c),
+        }
+    }
+    code
+}
+
+const COMMON_JS_TOKENS: [&str; 5] = [
+    "require(",
+    "module.exports",
+    "exports.",
+    "__dirname",
+    "__filename",
+];
+
+fn looks_common_js(source: &str) -> bool {
+    COMMON_JS_TOKENS.iter().any(|token| source.contains(token))
+}
+
 /// Lines that only a module can contain. Checked just for Node versions that cannot tell.
 fn has_module_syntax(source: &str) -> bool {
-    source.lines().any(|line| {
+    let code = without_comments_and_strings(source);
+    // Only `await` can also appear in CommonJS, inside a function this cannot see.
+    let may_await = !looks_common_js(&code);
+    code.lines().any(|line| {
         let statement = line.trim_start();
         let declares = |keyword: &str| {
             statement.strip_prefix(keyword).is_some_and(|rest| {
                 rest.starts_with([' ', '{', '*', '"', '\'']) && !rest.trim_start().starts_with('(')
             })
         };
-        let awaits_at_top = !line.starts_with(char::is_whitespace)
+        let awaits_at_top = may_await
+            && !line.starts_with(char::is_whitespace)
             && !line.contains("async")
             && (line.starts_with("await ") || line.contains(" await "));
         declares("import")
@@ -1374,9 +1435,13 @@ fn has_module_syntax(source: &str) -> bool {
 }
 
 /// Node detects module syntax on its own since 20.19 and 22.7.
-fn detects_module_syntax(node: &Path, env_map: &HashMap<String, String>) -> bool {
+fn detects_module_syntax(
+    node: &Path,
+    env_map: &HashMap<String, String>,
+    run: &Arc<ActiveRun>,
+) -> bool {
     let limit = Duration::from_secs(5);
-    let Ok(out) = run_command_bounded(node, &["--version"], None, env_map, None, limit, None)
+    let Ok(out) = run_command_bounded(node, &["--version"], None, env_map, None, limit, Some(run))
     else {
         return true;
     };
@@ -1400,16 +1465,13 @@ fn node_module_type(source: &str, file: Option<&Path>) -> Option<&'static str> {
         Some("cjs" | "cts") => return Some("commonjs"),
         _ => {}
     }
-    let looks_common_js = ["require(", "exports.", "__dirname", "__filename"]
-        .iter()
-        .any(|token| source.contains(token));
     let manifest = file?
         .ancestors()
         .skip(1)
         .take(MAX_PROJECT_LOOKUP_DEPTH)
         .find(|dir| dir.join("package.json").exists())
         .and_then(read_manifest)?;
-    (manifest["type"] == "module" && !looks_common_js).then_some("module")
+    (manifest["type"] == "module" && !looks_common_js(source)).then_some("module")
 }
 
 struct BoundedOutput {
@@ -1419,6 +1481,20 @@ struct BoundedOutput {
     timed_out: bool,
     stopped: bool,
     stdout_truncated: bool,
+}
+
+impl BoundedOutput {
+    /// A run that was stopped before its program started.
+    fn stopped() -> Self {
+        Self {
+            stdout: String::new(),
+            stderr: String::new(),
+            exit_code: -1,
+            timed_out: false,
+            stopped: true,
+            stdout_truncated: false,
+        }
+    }
 }
 
 fn run_command_bounded(
@@ -2033,8 +2109,19 @@ mod tests {
             assert_eq!(run("v22.7.0", source), format!("--eval={source}"));
         }
         assert!(run("v18.20.0", &long).ends_with(".mjs"));
-        let common = "const f = async () => { await 1; }; import('fs'); require('fs');";
-        assert_eq!(run("v18.20.0", common), format!("--eval={common}"));
+        let imports_require = "import { createRequire } from 'module';\nconst fs = createRequire('/')('fs'); require('x');";
+        assert_eq!(run("v18.20.0", imports_require), "--input-type=module");
+        for common in [
+            "const f = async () => { await 1; }; import('fs'); require('fs');",
+            "// Callers await this result\nconst fs = require('fs');",
+            "// Callers await this result\nconsole.log(1);",
+            "/*\nimport x from 'x';\nexport { x };\n*/\nconsole.log(1);",
+            "console.log(`\nimport x from 'x';\n`);",
+            "console.log('please await \\' await it', \"see import.meta\");",
+            "module.exports = (yes) => yes\nconst a = 1 // now await b",
+        ] {
+            assert_eq!(run("v18.20.0", common), format!("--eval={common}"));
+        }
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -2066,6 +2153,38 @@ mod tests {
             "{}",
             String::from_utf8_lossy(&output.stdout)
         );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_stop_during_the_version_check_cancels_the_run() {
+        use std::os::unix::fs::PermissionsExt;
+        let (svc, dir) = make_service();
+        let node = dir.join("node");
+        let script = format!(
+            "#!/bin/sh\ncd '{}'\nif [ \"$1\" = --version ]; then touch checking; sleep 2; echo v18.0.0; else touch ran; fi\n",
+            dir.display()
+        );
+        fs::write(&node, script).unwrap();
+        fs::set_permissions(&node, fs::Permissions::from_mode(0o755)).unwrap();
+        let env = json!({ "PATH": format!("{}:/bin:/usr/bin", dir.display()) });
+        let args = [
+            json!("export const a = 1;"),
+            json!({ "runId": "r1", "userEnv": env }),
+        ];
+        thread::scope(|scope| {
+            let run = scope.spawn(|| svc.node_run(&args));
+            while !dir.join("checking").exists() {
+                thread::sleep(Duration::from_millis(10));
+            }
+            let stopped = svc.stop_run("node", &[json!("r1")]);
+            let result = run.join().unwrap();
+            assert_eq!(stopped["stopped"], true);
+            assert_eq!(result["kind"], "stopped", "{result}");
+        });
+        assert!(!dir.join("ran").exists());
+        assert!(svc.active_runs.lock().unwrap().is_empty());
         let _ = fs::remove_dir_all(&dir);
     }
 }
