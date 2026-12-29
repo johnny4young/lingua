@@ -16,6 +16,8 @@ use crate::runners::{build_runner_env, find_executable, kill_process_tree, super
 use crate::utf8_stream::Utf8Stream;
 
 const DEFAULT_TEST_TIMEOUT_MS: u64 = 5 * 60 * 1000;
+const CONFIG_READ_LIMIT_BYTES: u64 = 512 * 1024;
+const MAX_TEST_FOLDER_ENTRIES: usize = 1_000;
 const MAX_OUTPUT_BYTES: usize = 512 * 1024;
 
 #[derive(Debug, Clone)]
@@ -253,7 +255,10 @@ impl ProjectTestsService {
         }
 
         let started = Instant::now();
-        let env_map = build_runner_env(None, true);
+        let mut env_map = build_runner_env(None, true);
+        if framework == "pytest" {
+            env_map.insert("PYTHONUNBUFFERED".to_string(), "1".to_string());
+        }
         let cwd = normalize_lexical_path(&resolved.absolute_path);
         let mut cmd = Command::new(&program);
         cmd.args(&argv)
@@ -551,27 +556,89 @@ fn detect_candidates(root: &Path) -> Vec<DetectedCandidate> {
     }
 
     // Pytest
-    let py_marker = ["pytest.ini", "pyproject.toml", "conftest.py"]
-        .into_iter()
-        .find(|f| root.join(f).is_file());
-    if let Some(marker) = py_marker {
-        let pytest = find_executable("pytest");
+    let evidence = pytest_evidence(root);
+    if !evidence.is_empty() {
+        let python = python_interpreter(root);
         out.push(DetectedCandidate {
             framework: "pytest",
-            command: "pytest".to_string(),
-            evidence: vec![marker.to_string()],
-            available: pytest.is_some(),
-            unavailable_reason: if pytest.is_some() {
-                None
-            } else {
-                Some("toolchain-not-found")
-            },
-            program: pytest,
-            base_args: Vec::new(),
+            command: "python -m pytest -q --color=no".to_string(),
+            evidence,
+            available: python.is_some(),
+            unavailable_reason: python.is_none().then_some("toolchain-not-found"),
+            program: python,
+            base_args: ["-m", "pytest", "-q", "--color=no"]
+                .map(String::from)
+                .to_vec(),
         });
     }
 
     out
+}
+
+fn read_small_text(path: &Path) -> Option<String> {
+    let meta = fs::metadata(path).ok()?;
+    (meta.is_file() && meta.len() <= CONFIG_READ_LIMIT_BYTES)
+        .then(|| fs::read_to_string(path).ok())
+        .flatten()
+}
+
+fn pytest_evidence(root: &Path) -> Vec<String> {
+    let mut evidence: Vec<String> = ["pytest.ini", "conftest.py"]
+        .into_iter()
+        .filter(|name| root.join(name).is_file())
+        .map(str::to_string)
+        .collect();
+    for (name, marker) in [
+        ("pyproject.toml", "[tool.pytest"),
+        ("setup.cfg", "[tool:pytest]"),
+        ("tox.ini", "[pytest]"),
+    ] {
+        if read_small_text(&root.join(name)).is_some_and(|text| text.contains(marker)) {
+            evidence.push(format!("{name}#{marker}"));
+        }
+    }
+    let requires_pytest = |line: &str| {
+        let line = line.trim_start().to_ascii_lowercase();
+        line.strip_prefix("pytest").is_some_and(|rest| {
+            rest.is_empty() || rest.starts_with(|c: char| c.is_whitespace() || "<=>!~".contains(c))
+        })
+    };
+    for name in ["requirements.txt", "requirements-dev.txt"] {
+        if read_small_text(&root.join(name)).is_some_and(|text| text.lines().any(requires_pytest)) {
+            evidence.push(format!("{name}#pytest"));
+        }
+    }
+    for folder in ["", "tests/"] {
+        let Ok(entries) = fs::read_dir(root.join(folder)) else {
+            continue;
+        };
+        let test_file = entries
+            .take(MAX_TEST_FOLDER_ENTRIES)
+            .flatten()
+            .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file()))
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .find(|name| {
+                name.strip_suffix(".py").is_some_and(|stem| {
+                    (stem.starts_with("test_") || stem.ends_with("_test")) && stem.len() > 5
+                })
+            });
+        evidence.extend(test_file.map(|name| format!("{folder}{name}")));
+    }
+    evidence
+}
+
+/// The project's own virtual environment first, since that is where pytest is installed.
+fn python_interpreter(root: &Path) -> Option<PathBuf> {
+    let (inside_venv, names) = if cfg!(windows) {
+        ("Scripts/python.exe", ["python", "py", "python3"].as_slice())
+    } else {
+        ("bin/python", ["python3", "python"].as_slice())
+    };
+    [".venv", "venv"]
+        .into_iter()
+        .map(|venv| root.join(venv).join(inside_venv))
+        .find(|python| python.is_file())
+        .or_else(|| names.iter().find_map(|name| find_executable(name)))
 }
 
 /// Invoke JS test runners directly through `node` (avoiding Windows `.cmd` / `cmd.exe`).
@@ -903,5 +970,50 @@ mod tests {
         let electron = include_str!("../../../src/main/projectTests.ts");
         assert!(electron.contains("const PROJECT_TEST_TIMEOUT_MS = 5 * 60 * 1000;"));
         assert_eq!(DEFAULT_TEST_TIMEOUT_MS, 5 * 60 * 1000);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn pytest_is_found_from_project_evidence_and_runs_with_the_project_interpreter() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = env::temp_dir().join(format!("lingua-pytest-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("tests")).unwrap();
+        let evidence = || {
+            detect_candidates(&root)
+                .into_iter()
+                .find(|c| c.framework == "pytest")
+                .map(|c| c.evidence)
+                .unwrap_or_default()
+        };
+        fs::write(root.join("pyproject.toml"), "[project]\nname = 'x'\n").unwrap();
+        assert!(
+            evidence().is_empty(),
+            "a plain manifest is not a test setup"
+        );
+        fs::write(root.join("pyproject.toml"), "[tool.pytest.ini_options]\n").unwrap();
+        fs::write(root.join("requirements-dev.txt"), "black\nPytest>=8\n").unwrap();
+        fs::write(root.join("tests/test_a.py"), "").unwrap();
+        assert_eq!(
+            evidence(),
+            [
+                "pyproject.toml#[tool.pytest",
+                "requirements-dev.txt#pytest",
+                "tests/test_a.py"
+            ]
+        );
+
+        let python = root.join(".venv/bin/python");
+        fs::create_dir_all(python.parent().unwrap()).unwrap();
+        fs::write(&python, "#!/bin/sh\necho \"$@\"\n").unwrap();
+        fs::set_permissions(&python, fs::Permissions::from_mode(0o755)).unwrap();
+        let sandbox = Arc::new(FsSandbox::new(&root.join("data")));
+        let (root_id, _) = sandbox.mint_root(&root);
+        let svc = ProjectTestsService::new(sandbox, Arc::new(|_, _| {}));
+        let result = svc
+            .run(&[json!(root_id), json!("pytest"), json!("run-py")])
+            .unwrap();
+        assert_eq!(result["stdout"], "-m pytest -q --color=no\n", "{result}");
+        let _ = fs::remove_dir_all(&root);
     }
 }
