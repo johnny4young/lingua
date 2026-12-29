@@ -150,14 +150,43 @@ impl Drop for PendingReply {
     }
 }
 
+/// Everything one language server owns, so the other language never waits for it.
+struct LanguageState {
+    slot: Arc<Mutex<Option<Arc<ActiveLspProcess>>>>,
+    status: Arc<Mutex<Value>>,
+    /// Held for a whole start, including the handshake. A stop never takes it.
+    lifecycle: Mutex<()>,
+    /// The project of the latest start, for a restart after that start failed.
+    requested_root: Mutex<Option<String>>,
+    /// Counts stops; a start that sees it change gives up.
+    stops: AtomicU64,
+}
+
+impl LanguageState {
+    fn new(status: Value) -> Self {
+        Self {
+            slot: Arc::new(Mutex::new(None)),
+            status: Arc::new(Mutex::new(status)),
+            lifecycle: Mutex::new(()),
+            requested_root: Mutex::new(None),
+            stops: AtomicU64::new(0),
+        }
+    }
+
+    /// End the running server and any start in progress, without waiting for either.
+    fn interrupt(&self) {
+        self.stops.fetch_add(1, Ordering::SeqCst);
+        if let Some(prev) = self.slot.lock().expect("lsp slot mutex").take() {
+            prev.stop();
+        }
+    }
+}
+
 pub struct LspService {
     sandbox: Arc<FsSandbox>,
     push: PushSender,
-    rust: Arc<Mutex<Option<Arc<ActiveLspProcess>>>>,
-    go: Arc<Mutex<Option<Arc<ActiveLspProcess>>>>,
-    rust_status: Arc<Mutex<Value>>,
-    go_status: Arc<Mutex<Value>>,
-    lifecycle_lock: Mutex<()>,
+    rust: LanguageState,
+    go: LanguageState,
 }
 
 impl LspService {
@@ -165,17 +194,13 @@ impl LspService {
         Self {
             sandbox,
             push,
-            rust: Arc::new(Mutex::new(None)),
-            go: Arc::new(Mutex::new(None)),
-            rust_status: Arc::new(Mutex::new(
-                json!({ "kind": "missing", "reason": "not-started" }),
-            )),
-            go_status: Arc::new(Mutex::new(json!({ "kind": "unknown" }))),
-            lifecycle_lock: Mutex::new(()),
+            rust: LanguageState::new(json!({ "kind": "missing", "reason": "not-started" })),
+            go: LanguageState::new(json!({ "kind": "unknown" })),
         }
     }
 
     pub fn stop_all(&self) {
+        // Runs on the main thread when the app quits, so neither stop may wait.
         let _ = self.stop(LspLanguage::Rust);
         let _ = self.stop(LspLanguage::Go);
     }
@@ -214,40 +239,34 @@ impl LspService {
 
     pub fn stop_for_root(&self, root_id: &str) {
         for lang in [LspLanguage::Rust, LspLanguage::Go] {
-            let matches = self
-                .slot(lang)
+            let requested = self
+                .state(lang)
+                .requested_root
                 .lock()
-                .expect("lsp slot mutex")
-                .as_ref()
-                .is_some_and(|p| p.root_id.as_deref() == Some(root_id));
-            if matches {
+                .expect("lsp root mutex")
+                .take_if(|requested| requested == root_id);
+            if requested.is_some() {
                 let _ = self.stop(lang);
             }
         }
     }
 
-    fn slot(&self, lang: LspLanguage) -> &Arc<Mutex<Option<Arc<ActiveLspProcess>>>> {
+    fn state(&self, lang: LspLanguage) -> &LanguageState {
         match lang {
             LspLanguage::Rust => &self.rust,
             LspLanguage::Go => &self.go,
         }
     }
 
-    fn status_slot(&self, lang: LspLanguage) -> &Arc<Mutex<Value>> {
-        match lang {
-            LspLanguage::Rust => &self.rust_status,
-            LspLanguage::Go => &self.go_status,
-        }
-    }
-
     fn set_status(&self, lang: LspLanguage, status: Value) -> Value {
-        *self.status_slot(lang).lock().expect("lsp status mutex") = status.clone();
+        *self.state(lang).status.lock().expect("lsp status mutex") = status.clone();
         (self.push)(lang.status_channel(), status.clone());
         status
     }
 
     fn status(&self, lang: LspLanguage) -> Value {
-        self.status_slot(lang)
+        self.state(lang)
+            .status
             .lock()
             .expect("lsp status mutex")
             .clone()
@@ -345,12 +364,14 @@ impl LspService {
     }
 
     fn start(&self, lang: LspLanguage, args: &[Value]) -> Value {
-        let _lifecycle = self.lifecycle_lock.lock().expect("lsp lifecycle mutex");
+        let state = self.state(lang);
+        let _lifecycle = state.lifecycle.lock().expect("lsp lifecycle mutex");
         let root_id = args
             .first()
             .and_then(Value::as_str)
             .filter(|s| !s.is_empty())
             .map(str::to_string);
+        *state.requested_root.lock().expect("lsp root mutex") = root_id.clone();
         let cwd: Option<PathBuf> = if let Some(ref id) = root_id {
             match self.sandbox.resolve_capability_path(id, "") {
                 Ok(resolved) => Some(resolved.absolute_path),
@@ -385,8 +406,11 @@ impl LspService {
         root_id: Option<String>,
         cwd: Option<PathBuf>,
     ) -> Value {
+        let state = self.state(lang);
+        let stops = state.stops.load(Ordering::SeqCst);
+        let is_stopped = || state.stops.load(Ordering::SeqCst) != stops;
         // Stop any existing server first.
-        if let Some(prev) = self.slot(lang).lock().expect("lsp slot mutex").take() {
+        if let Some(prev) = state.slot.lock().expect("lsp slot mutex").take() {
             prev.stop();
         }
 
@@ -404,6 +428,11 @@ impl LspService {
             cmd.current_dir(dir);
         }
 
+        // Locked until the process is stored, so a stop finds either no process or this one.
+        let mut slot = state.slot.lock().expect("lsp slot mutex");
+        if is_stopped() {
+            return self.set_status(lang, json!({ "kind": "stopped" }));
+        }
         let mut child = match cmd.spawn() {
             Ok(c) => c,
             Err(err) => {
@@ -441,10 +470,11 @@ impl LspService {
             pending: Arc::clone(&pending),
             next_id: AtomicU64::new(1),
         });
-        *self.slot(lang).lock().expect("lsp slot mutex") = Some(Arc::clone(&proc));
+        *slot = Some(Arc::clone(&proc));
+        drop(slot);
 
-        let slot_ref = Arc::clone(self.slot(lang));
-        let status_slot_ref = Arc::clone(self.status_slot(lang));
+        let slot_ref = Arc::clone(&state.slot);
+        let status_slot_ref = Arc::clone(&state.status);
         let proc_ref = Arc::clone(&proc);
         let push = Arc::clone(&self.push);
         let notif_channel = lang.notification_channel();
@@ -479,8 +509,17 @@ impl LspService {
             .send_request("initialize", &initialize_params(cwd.as_deref()))
             .ok_or_else(|| "The language server stopped.".to_string())
             .and_then(|pending| pending.result());
-        let mut slot = self.slot(lang).lock().expect("lsp slot mutex");
-        match initialized {
+        let mut slot = state.slot.lock().expect("lsp slot mutex");
+        if is_stopped() {
+            return self.set_status(lang, json!({ "kind": "stopped" }));
+        }
+        let is_current = slot.as_ref().is_some_and(|cur| Arc::ptr_eq(cur, &proc));
+        match initialized.and_then(|result| {
+            // It can exit right after answering, before this thread gets the lock.
+            is_current
+                .then_some(result)
+                .ok_or_else(|| "The language server stopped.".to_string())
+        }) {
             Ok(result) => {
                 let ready = json!({ "jsonrpc": "2.0", "method": "initialized", "params": {} });
                 let _ = write_lsp_frame(&proc.stdin, &ready);
@@ -509,29 +548,28 @@ impl LspService {
     }
 
     fn restart(&self, lang: LspLanguage) -> Value {
-        let prev_root = self
-            .slot(lang)
+        let requested = self
+            .state(lang)
+            .requested_root
             .lock()
-            .expect("lsp slot mutex")
-            .as_ref()
-            .and_then(|p| p.root_id.clone());
-        let args = prev_root
-            .map(|r| vec![Value::String(r)])
-            .unwrap_or_default();
+            .expect("lsp root mutex")
+            .clone();
+        let args: Vec<Value> = requested.map(Value::String).into_iter().collect();
         self.start(lang, &args)
     }
 
     fn stop(&self, lang: LspLanguage) -> Value {
-        // Ends a start that is still waiting for the server, which holds the lock below.
-        if let Some(prev) = self.slot(lang).lock().expect("lsp slot mutex").take() {
-            prev.stop();
+        self.state(lang).interrupt();
+        self.set_status(lang, json!({ "kind": "stopped" }))
+    }
+
+    /// Act on a stop as soon as it arrives. Its lane may be waiting for a start to finish.
+    pub fn interrupt_on_stop(&self, channel: &str) {
+        match channel {
+            "lsp:rust:stop" => self.rust.interrupt(),
+            "lsp:go:stop" => self.go.interrupt(),
+            _ => {}
         }
-        let _lifecycle = self.lifecycle_lock.lock().expect("lsp lifecycle mutex");
-        if let Some(prev) = self.slot(lang).lock().expect("lsp slot mutex").take() {
-            prev.stop();
-        }
-        let stopped = json!({ "kind": "stopped" });
-        self.set_status(lang, stopped)
     }
 
     /// Send a document request. `None` when the channel is not one; `Err` holds a refusal.
@@ -554,7 +592,13 @@ impl LspService {
             return refuse("unsupported-method");
         };
         let params = args.get(1).cloned().unwrap_or(Value::Null);
-        let Some(proc) = self.slot(lang).lock().expect("lsp slot mutex").clone() else {
+        let Some(proc) = self
+            .state(lang)
+            .slot
+            .lock()
+            .expect("lsp slot mutex")
+            .clone()
+        else {
             return refuse("not-started");
         };
         if !self.is_lsp_document_uri_allowed(proc.root_id.as_deref(), &params) {
@@ -575,7 +619,13 @@ impl LspService {
             return;
         };
         let params = args.get(1).cloned().unwrap_or(Value::Null);
-        let Some(proc) = self.slot(lang).lock().expect("lsp slot mutex").clone() else {
+        let Some(proc) = self
+            .state(lang)
+            .slot
+            .lock()
+            .expect("lsp slot mutex")
+            .clone()
+        else {
             return;
         };
         if !self.is_lsp_document_uri_allowed(proc.root_id.as_deref(), &params) {
@@ -854,7 +904,9 @@ mod tests {
     /// A server that, like the real ones, refuses everything before the handshake.
     #[cfg(unix)]
     const FAKE_SERVER: &str = r#"#!/usr/bin/env node
-if (process.argv[2]) { console.log('fake 1.0'); process.exit(0); }
+const MODE = 'normal';
+if (process.argv[2]) { if (MODE === 'slow-probe') Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 900);
+  console.log('fake 1.0'); process.exit(0); }
 const send = m => { const b = JSON.stringify({ jsonrpc: '2.0', ...m });
   process.stdout.write(`Content-Length: ${Buffer.byteLength(b)}\r\n\r\n${b}`); };
 let buf = Buffer.alloc(0), init = null, ready = false;
@@ -864,6 +916,11 @@ process.stdin.on('data', d => { buf = Buffer.concat([buf, d]);
     if (buf.length < at + 4 + len) return;
     const m = JSON.parse(buf.subarray(at + 4, at + 4 + len)); buf = buf.subarray(at + 4 + len);
     if (m.method === 'initialize') { init = m.params;
+      if (MODE === 'hang') continue;
+      const once = __dirname + '/failed-once';
+      if (MODE === 'fail-once' && !require('fs').existsSync(once)) {
+        require('fs').writeFileSync(once, ''); process.exit(1); }
+      if (MODE === 'exit') process.stdout.write = (write => b => write.call(process.stdout, b, () => process.exit(0)))(process.stdout.write);
       send({ id: m.id, result: { capabilities: { definitionProvider: true, referencesProvider: {} } } });
     } else if (m.method === 'initialized') ready = true;
     else if (!ready) { if (m.id) send({ id: m.id, error: { code: -32002, message: 'not ready' } }); }
@@ -940,6 +997,118 @@ process.stdin.on('data', d => { buf = Buffer.concat([buf, d]);
             assert_eq!(status["kind"], "startup-failed", "{status}");
             thread::sleep(Duration::from_millis(10));
             assert_eq!(svc.status(LspLanguage::Go), status);
+        }
+    }
+
+    #[cfg(unix)]
+    fn install_fake_server(path: &Path, mode: &str) {
+        use std::os::unix::fs::PermissionsExt;
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let script = FAKE_SERVER.replace("MODE = 'normal'", &format!("MODE = '{mode}'"));
+        fs::write(path, script).unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_server_that_exits_after_the_handshake_is_not_left_running() {
+        let base = env::temp_dir().join(format!("lingua-lsp-exit-{}", std::process::id()));
+        install_fake_server(&base.join("server"), "exit");
+        let sandbox = Arc::new(FsSandbox::new(&base.join("data")));
+        let svc = LspService::new(sandbox, Arc::new(|_, _| {}));
+        for _ in 0..8 {
+            svc.launch(LspLanguage::Go, &base.join("server"), None, None);
+            thread::sleep(Duration::from_millis(150));
+            assert_ne!(svc.status(LspLanguage::Go)["kind"], "running");
+        }
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_stop_during_the_version_check_cancels_the_start() {
+        let base = env::temp_dir().join(format!("lingua-lsp-probe-{}", std::process::id()));
+        install_fake_server(&base.join("server"), "slow-probe");
+        let sandbox = Arc::new(FsSandbox::new(&base.join("data")));
+        let svc = LspService::new(sandbox, Arc::new(|_, _| {}));
+        thread::scope(|scope| {
+            let start =
+                scope.spawn(|| svc.launch(LspLanguage::Go, &base.join("server"), None, None));
+            thread::sleep(Duration::from_millis(400));
+            svc.stop(LspLanguage::Go);
+            assert_eq!(start.join().unwrap()["kind"], "stopped");
+        });
+        assert_eq!(svc.status(LspLanguage::Go)["kind"], "stopped");
+        assert!(svc.go.slot.lock().unwrap().is_none());
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    /// Runs in a child process, so the servers are found through a PATH of its own.
+    #[cfg(unix)]
+    #[test]
+    fn languages_start_and_stop_on_their_own_and_restart_keeps_the_project() {
+        const CHILD: &str = "LINGUA_TEST_LSP_BASE";
+        let name =
+            "lsp_ops::tests::languages_start_and_stop_on_their_own_and_restart_keeps_the_project";
+        let Ok(base) = env::var(CHILD) else {
+            let base = env::temp_dir().join(format!("lingua-lsp-lanes-{}", std::process::id()));
+            let _ = fs::remove_dir_all(&base);
+            install_fake_server(&base.join("bin/rust-analyzer"), "hang");
+            install_fake_server(&base.join("bin/gopls"), "fail-once");
+            fs::create_dir_all(base.join("proj")).unwrap();
+            let path = format!(
+                "{}:{}",
+                base.join("bin").display(),
+                env::var("PATH").unwrap()
+            );
+            let output = Command::new(env::current_exe().unwrap())
+                .args(["--exact", name])
+                .env("PATH", path)
+                .env(CHILD, &base)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stdout)
+            );
+            let _ = fs::remove_dir_all(&base);
+            return;
+        };
+        let project = Path::new(&base).join("proj");
+        let sandbox = Arc::new(FsSandbox::new(&Path::new(&base).join("data")));
+        let (root_id, _) = sandbox.mint_root(&project);
+        let svc = LspService::new(sandbox, Arc::new(|_, _| {}));
+        let quick = Duration::from_secs(3);
+        thread::scope(|scope| {
+            let rust = scope.spawn(|| svc.start(LspLanguage::Rust, &[json!(root_id)]));
+            thread::sleep(Duration::from_millis(600));
+            let began = std::time::Instant::now();
+            assert_eq!(
+                svc.start(LspLanguage::Go, &[json!(root_id)])["kind"],
+                "startup-failed"
+            );
+            let restarted = svc.restart(LspLanguage::Go);
+            assert_eq!(restarted["kind"], "running", "{restarted}");
+            assert!(began.elapsed() < quick, "{:?}", began.elapsed());
+
+            let uri = Url::from_file_path(project.join("main.go"))
+                .unwrap()
+                .to_string();
+            let args = [
+                json!("textDocument/hover"),
+                json!({ "textDocument": { "uri": uri } }),
+            ];
+            let reply = svc.handle_invoke("lsp:go:request", &args).unwrap().unwrap();
+            assert_eq!(reply["ok"], true, "{reply}");
+
+            let began = std::time::Instant::now();
+            svc.stop_all();
+            assert_eq!(rust.join().unwrap()["kind"], "stopped");
+            assert!(began.elapsed() < quick, "{:?}", began.elapsed());
+        });
+        for lang in [LspLanguage::Rust, LspLanguage::Go] {
+            assert_eq!(svc.status(lang)["kind"], "stopped");
         }
     }
 }
