@@ -1553,7 +1553,7 @@ fn walk_visible_files<F>(
     );
 }
 
-fn base64_encode(input: &[u8]) -> String {
+pub fn base64_encode(input: &[u8]) -> String {
     const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
     for chunk in input.chunks(3) {
@@ -1577,7 +1577,7 @@ fn base64_encode(input: &[u8]) -> String {
     out
 }
 
-fn system_time_to_iso(time: Option<SystemTime>) -> String {
+pub fn system_time_to_iso(time: Option<SystemTime>) -> String {
     let secs = time
         .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
         .map(|d| d.as_secs() as i64)

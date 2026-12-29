@@ -9,6 +9,9 @@ use url::Url;
 use crate::fs_ops::{DialogBackend, FsService, PushSender, reveal_path_in_os};
 use crate::fs_permissions::FsSandbox;
 use crate::git_ops::GitService;
+use crate::http_ops::HttpService;
+use crate::runners::RunnerService;
+use crate::secrets_ops::SecretVault;
 
 const ALLOWED_QUICK_LAUNCHER_PRESETS: &[&str] = &[
     "CommandOrControl+Shift+Space",
@@ -35,6 +38,9 @@ pub struct DesktopState {
     pub smoke_probe_written: Arc<Mutex<bool>>,
     pub fs: Arc<FsService>,
     pub git: Arc<GitService>,
+    pub runners: Arc<RunnerService>,
+    pub http: Arc<HttpService>,
+    pub secrets: Arc<SecretVault>,
 }
 
 impl DesktopState {
@@ -48,10 +54,13 @@ impl DesktopState {
         let sandbox = Arc::new(FsSandbox::new(&user_data_dir));
         let fs = Arc::new(FsService::new(
             Arc::clone(&sandbox),
-            dialogs,
+            Arc::clone(&dialogs),
             Arc::clone(&push),
         ));
-        let git = Arc::new(GitService::new(sandbox, push));
+        let git = Arc::new(GitService::new(Arc::clone(&sandbox), Arc::clone(&push)));
+        let runners = Arc::new(RunnerService::new(user_data_dir.clone(), sandbox, dialogs));
+        let http = Arc::new(HttpService::new(push));
+        let secrets = Arc::new(SecretVault::new());
         Self {
             user_data_dir,
             device_id,
@@ -60,6 +69,9 @@ impl DesktopState {
             smoke_probe_written: Arc::new(Mutex::new(false)),
             fs,
             git,
+            runners,
+            http,
+            secrets,
         }
     }
 
@@ -420,7 +432,6 @@ fn dispatch_invoke(
             "devices": Value::Null,
             "deviceLimit": Value::Null,
         })),
-        "secrets:status" => Ok(json!({ "mode": "session" })),
         "local-mcp:get-state" => Ok(json!({ "status": "stopped" })),
         "utility-popout:list-open" => Ok(Value::Array(Vec::new())),
         "desktop-smoke:get-config" => Ok(Value::Null),
@@ -440,6 +451,12 @@ fn dispatch_invoke(
             if let Some(res) = state.fs.handle_invoke(channel, args) {
                 res
             } else if let Some(res) = state.git.handle_invoke(channel, args) {
+                res
+            } else if let Some(res) = state.runners.handle_invoke(channel, args) {
+                res
+            } else if let Some(res) = state.http.handle_invoke(channel, args) {
+                res
+            } else if let Some(res) = state.secrets.handle_invoke(channel, args) {
                 res
             } else {
                 Err(format!(

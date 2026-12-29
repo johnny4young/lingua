@@ -1,8 +1,11 @@
 mod fs_ops;
 mod fs_permissions;
 mod git_ops;
+mod http_ops;
 mod ipc;
 mod protocol;
+mod runners;
+mod secrets_ops;
 
 use std::borrow::Cow;
 use std::env;
@@ -68,6 +71,26 @@ const SMOKE_PROBE_SCRIPT: &str = r#"
       const blockedReopen = await window.lingua.fs.reopenRoot('/etc');
       const gitDetect = await window.lingua.git.detect();
       const gitBlocked = await window.lingua.git.status('/etc', 'passwd');
+      const nodeRun = await window.lingua.node.run('console.log(21 * 2);');
+      const rustFmt = await window.lingua.format.rustfmt('fn  main(){}');
+      const secretSet = await window.lingua.secrets.set('ai.api-key', 'probe-val');
+      const secretGot = await window.lingua.secrets.get('ai.api-key');
+      const secretDel = await window.lingua.secrets.delete('ai.api-key');
+      const secretDbBlocked = await window.lingua.secrets.set('db.prod', 'nope');
+      const httpPrivateBlocked = await window.lingua.http.execute(
+        'probe-http-1',
+        {
+          version: 1,
+          id: 'p1',
+          name: 'probe',
+          method: 'GET',
+          url: 'http://127.0.0.1:9/',
+          headers: [],
+          createdAt: '',
+          updatedAt: '',
+        },
+        { allowPrivateHosts: false, userSensitiveHeaders: [] }
+      );
       let unportedRejected = false;
       try {
         await window.lingua.db.catalog();
@@ -106,6 +129,22 @@ const SMOKE_PROBE_SCRIPT: &str = r#"
         typeof gitDetect.installed === 'boolean' &&
         gitBlocked &&
         gitBlocked.status === 'unknown' &&
+        nodeRun &&
+        nodeRun.kind === 'success' &&
+        String(nodeRun.stdout || '').trim() === '42' &&
+        rustFmt &&
+        rustFmt.available === true &&
+        rustFmt.success === true &&
+        secretSet &&
+        secretSet.ok === true &&
+        secretGot === 'probe-val' &&
+        secretDel &&
+        secretDel.ok === true &&
+        secretDbBlocked &&
+        secretDbBlocked.ok === false &&
+        secretDbBlocked.reason === 'invalid-id' &&
+        httpPrivateBlocked &&
+        httpPrivateBlocked.kind === 'network-error' &&
         unportedRejected &&
         errors.length === 0;
 
@@ -131,6 +170,11 @@ const SMOKE_PROBE_SCRIPT: &str = r#"
             blockedReopen,
             gitDetect,
             gitBlocked,
+            nodeStdout: nodeRun ? String(nodeRun.stdout || '').trim() : null,
+            rustFmtOk: Boolean(rustFmt && rustFmt.success),
+            secretRoundtripOk: secretGot === 'probe-val' && Boolean(secretDel && secretDel.ok),
+            secretDbBlocked,
+            httpPrivateBlockedKind: httpPrivateBlocked ? httpPrivateBlocked.kind : null,
             unportedRejected,
             consoleErrors: errors,
           },
