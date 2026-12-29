@@ -518,6 +518,24 @@ impl FsSandbox {
         root_id: &str,
         relative_path: &str,
     ) -> Result<ResolvedCapability, CapabilityErrorCode> {
+        self.resolve_capability(root_id, relative_path, true)
+    }
+
+    /// Like `resolve_capability_path`, but the last segment is kept as named on disk.
+    pub fn resolve_capability_entry(
+        &self,
+        root_id: &str,
+        relative_path: &str,
+    ) -> Result<ResolvedCapability, CapabilityErrorCode> {
+        self.resolve_capability(root_id, relative_path, false)
+    }
+
+    fn resolve_capability(
+        &self,
+        root_id: &str,
+        relative_path: &str,
+        follow_leaf: bool,
+    ) -> Result<ResolvedCapability, CapabilityErrorCode> {
         if root_id.is_empty() {
             return Err(CapabilityErrorCode::UnknownRoot);
         }
@@ -574,7 +592,12 @@ impl FsSandbox {
         }
 
         // Resolve symlinks to defeat symlink-escape and dangling-symlink attacks.
-        let real_candidate = resolve_real_candidate(&root_path, &real_root, &candidate)?;
+        let real_candidate = match (candidate.parent(), candidate.file_name()) {
+            (Some(parent), Some(name)) if !follow_leaf && candidate != root_path => {
+                resolve_real_candidate(&root_path, &real_root, parent)?.join(name)
+            }
+            _ => resolve_real_candidate(&root_path, &real_root, &candidate)?,
+        };
         if !is_path_within_project(&real_candidate, &real_root) {
             return Err(CapabilityErrorCode::EscapesRoot);
         }

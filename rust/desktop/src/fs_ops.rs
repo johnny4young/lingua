@@ -245,10 +245,8 @@ impl FsWatchRegistry {
                     return;
                 }
             };
-            let event_type = match event.kind {
-                EventKind::Create(_) | EventKind::Remove(_) => "rename",
-                EventKind::Modify(_) => "change",
-                _ => return,
+            let Some(event_type) = watch_event_type(&event.kind) else {
+                return;
             };
 
             if event.paths.is_empty() {
@@ -648,6 +646,14 @@ impl FsService {
             .map_err(|code| code.message())
     }
 
+    /// Resolve an entry without following it, so delete and rename act on a link itself.
+    fn resolve_entry_or_err(&self, root_id: &str, relative_path: &str) -> Result<PathBuf, String> {
+        self.sandbox
+            .resolve_capability_entry(root_id, relative_path)
+            .map(|r| r.absolute_path)
+            .map_err(|code| code.message())
+    }
+
     fn readdir(&self, args: &[Value]) -> Result<Value, String> {
         let root_id = req_str(args, 0, "fs:readdir", "rootId")?;
         let rel = args.get(1).and_then(Value::as_str).unwrap_or("");
@@ -793,6 +799,13 @@ impl FsService {
             && meta.file_type().is_symlink()
         {
             return Err("Refusing to write through a symlink".to_string());
+        }
+        // `rename(2)` only checks the parent folder, so a read-only file needs its own check.
+        if abs.exists() {
+            OpenOptions::new()
+                .write(true)
+                .open(&abs)
+                .map_err(|e| e.to_string())?;
         }
         let parent = abs
             .parent()
@@ -953,7 +966,7 @@ impl FsService {
             return Err("Cannot delete the approved project root.".to_string());
         }
         let is_directory = args.get(2).and_then(Value::as_bool).unwrap_or(false);
-        let abs = self.resolve_or_err(root_id, rel)?;
+        let abs = self.resolve_entry_or_err(root_id, rel)?;
 
         let name = abs
             .file_name()
@@ -964,7 +977,7 @@ impl FsService {
         }
 
         // Re-validate capability and entry kind after confirmation to prevent TOCTOU swaps.
-        let confirmed_path = self.resolve_or_err(root_id, rel)?;
+        let confirmed_path = self.resolve_entry_or_err(root_id, rel)?;
         let confirmed_meta = fs::symlink_metadata(&confirmed_path).map_err(|e| e.to_string())?;
         if confirmed_meta.is_dir() != is_directory {
             return Err("Delete target type changed during confirmation.".to_string());
@@ -972,7 +985,19 @@ impl FsService {
         if is_directory {
             fs::remove_dir_all(&confirmed_path).map_err(|e| e.to_string())?;
         } else {
-            fs::remove_file(&confirmed_path).map_err(|e| e.to_string())?;
+            // Windows removes a directory link with `remove_dir`.
+            #[cfg(windows)]
+            let removed = {
+                use std::os::windows::fs::FileTypeExt;
+                if confirmed_meta.file_type().is_symlink_dir() {
+                    fs::remove_dir(&confirmed_path)
+                } else {
+                    fs::remove_file(&confirmed_path)
+                }
+            };
+            #[cfg(not(windows))]
+            let removed = fs::remove_file(&confirmed_path);
+            removed.map_err(|e| e.to_string())?;
         }
         Ok(Value::Bool(true))
     }
@@ -984,7 +1009,7 @@ impl FsService {
         if !is_safe_entry_name(new_name) {
             return Err(format!("Invalid name for rename: \"{new_name}\""));
         }
-        let old_abs = self.resolve_or_err(root_id, old_rel)?;
+        let old_abs = self.resolve_entry_or_err(root_id, old_rel)?;
         let new_rel = join_relative(&dirname_relative(old_rel), new_name);
         // Validate capability and denylist for destination before building the exact target casing.
         let validated_new = self.resolve_or_err(root_id, &new_rel)?;
@@ -1198,7 +1223,8 @@ impl FsService {
                         };
                         file_total_matches += 1;
                         if file_matches.len() < max_per_file && total_preview_matches < max_total {
-                            let repl_text = expand_replacement(&caps, replacement, is_regex);
+                            let repl_text =
+                                expand_replacement(&pattern, &caps, line, replacement, is_regex);
                             let (preview, match_start, match_end) =
                                 build_match_preview(line, mat.start(), mat.end());
                             let replaced_line = format!(
@@ -1333,7 +1359,8 @@ impl FsService {
                             json!({ "ok": false, "replaced": 0, "reason": "too-many-matches" }),
                         );
                     }
-                    let repl = expand_replacement(&caps, replacement, is_regex);
+                    let repl =
+                        expand_replacement(&pattern, &caps, line_body, replacement, is_regex);
                     if out.len() + (mat.start() - last) + repl.len() > max_output_bytes {
                         return Ok(json!({ "ok": false, "replaced": 0, "reason": "too-large" }));
                     }
@@ -1511,6 +1538,16 @@ pub fn reveal_path_in_os(path: &Path) -> bool {
     }
 }
 
+fn watch_event_type(kind: &EventKind) -> Option<&'static str> {
+    match kind {
+        EventKind::Create(_)
+        | EventKind::Remove(_)
+        | EventKind::Modify(notify::event::ModifyKind::Name(_)) => Some("rename"),
+        EventKind::Modify(_) => Some("change"),
+        _ => None,
+    }
+}
+
 fn req_str<'a>(
     args: &'a [Value],
     idx: usize,
@@ -1661,13 +1698,74 @@ fn compile_search_regex(
         .build()
 }
 
-fn expand_replacement(caps: &regex::Captures<'_>, replacement: &str, is_regex: bool) -> String {
-    if !is_regex {
+/// Expand `replacement` with JavaScript's `String.replace` rules; `Captures::expand`
+/// reads `$1New` as a group named `1New` and would drop the captured text.
+fn expand_replacement(
+    pattern: &Regex,
+    caps: &regex::Captures<'_>,
+    line: &str,
+    replacement: &str,
+    is_regex: bool,
+) -> String {
+    let Some(matched) = caps.get(0).filter(|_| is_regex) else {
         return replacement.to_string();
+    };
+    let group = |idx: usize| caps.get(idx).map_or("", |m| m.as_str());
+    let has_named_groups = pattern.capture_names().flatten().next().is_some();
+    let mut out = String::new();
+    let mut rest = replacement;
+    while let Some(pos) = rest.find('$') {
+        out.push_str(&rest[..pos]);
+        let token = &rest[pos + 1..];
+        let bytes = token.as_bytes();
+        let digit = |idx: usize| {
+            bytes
+                .get(idx)
+                .filter(|b| b.is_ascii_digit())
+                .map(|b| usize::from(b - b'0'))
+        };
+        let valid = |idx: &usize| (1..caps.len()).contains(idx);
+        let used = match bytes.first() {
+            Some(b'$') => {
+                out.push('$');
+                1
+            }
+            Some(b'&') => {
+                out.push_str(matched.as_str());
+                1
+            }
+            Some(b'`') => {
+                out.push_str(&line[..matched.start()]);
+                1
+            }
+            Some(b'\'') => {
+                out.push_str(&line[matched.end()..]);
+                1
+            }
+            Some(b'<') if has_named_groups && token.contains('>') => {
+                let close = token.find('>').unwrap_or(0);
+                out.push_str(caps.name(&token[1..close]).map_or("", |m| m.as_str()));
+                close + 1
+            }
+            _ => {
+                let one = digit(0);
+                let two = one.zip(digit(1)).map(|(a, b)| a * 10 + b);
+                if let Some(idx) = two.filter(valid) {
+                    out.push_str(group(idx));
+                    2
+                } else if let Some(idx) = one.filter(valid) {
+                    out.push_str(group(idx));
+                    1
+                } else {
+                    out.push('$');
+                    0
+                }
+            }
+        };
+        rest = &token[used..];
     }
-    let mut expanded = String::new();
-    caps.expand(replacement, &mut expanded);
-    expanded
+    out.push_str(rest);
+    out
 }
 
 fn build_match_preview(line: &str, start_byte: usize, end_byte: usize) -> (String, usize, usize) {
@@ -2176,5 +2274,143 @@ mod tests {
 
         let _ = fs::remove_dir_all(&user_data);
         let _ = fs::remove_dir_all(&project);
+    }
+
+    fn approved_project(prefix: &str) -> (FsService, String, PathBuf, PathBuf) {
+        let user_data = make_temp(&format!("{prefix}-data"));
+        let project = make_temp(&format!("{prefix}-proj"));
+        let sandbox = Arc::new(FsSandbox::new(&user_data));
+        let (root_id, _) = sandbox.mint_root(&project);
+        let dialogs: Arc<dyn DialogBackend> = Arc::new(MockDialogs {
+            dir: None,
+            file: None,
+            save: None,
+            confirm_delete: true,
+        });
+        let svc = FsService::new(sandbox, dialogs, Arc::new(|_, _| {}));
+        (svc, root_id, project, user_data)
+    }
+
+    #[test]
+    fn regex_replacement_follows_javascript_substitution_rules() {
+        let (svc, root_id, project, user_data) = approved_project("lingua-js-replace");
+        let cases = [
+            (r"(\w+)Old", "$1New", "fooOld", "fooNew"),
+            (r"(\w+)=(\w+)", "$1_x:$2", "foo=bar", "foo_x:bar"),
+            ("b+", "[$&|$`|$']", "abbc", "a[bb|a|c]c"),
+            ("(b)", "$$1 $2 $0 $01", "b", "$1 $2 $0 b"),
+            ("(?<first>a)(b)?", "$<first>$<none>$2!", "a", "a!"),
+            ("(a)", "$<first>", "a", "$<first>"),
+        ];
+        for (query, replacement, before, after) in cases {
+            fs::write(project.join("f.txt"), before).unwrap();
+            let opts = json!({ "regex": true, "caseSensitive": true });
+            let args = [
+                json!(root_id),
+                json!("f.txt"),
+                json!(query),
+                json!(replacement),
+                opts,
+            ];
+            let applied = svc
+                .handle_invoke("fs:applyReplaceInFile", &args)
+                .unwrap()
+                .unwrap();
+            assert_eq!(applied["ok"], true, "{query}");
+            assert_eq!(
+                fs::read_to_string(project.join("f.txt")).unwrap(),
+                after,
+                "{query} -> {replacement}"
+            );
+        }
+        let _ = fs::remove_dir_all(&project);
+        let _ = fs::remove_dir_all(&user_data);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn delete_and_rename_act_on_a_symlink_not_on_its_target() {
+        use std::os::unix::fs::symlink;
+        let (svc, root_id, project, user_data) = approved_project("lingua-link-ops");
+        let outside = make_temp("lingua-link-outside");
+        fs::create_dir_all(project.join("docs")).unwrap();
+        fs::write(project.join("docs/real.txt"), "keep").unwrap();
+        symlink(project.join("docs/real.txt"), project.join("link.txt")).unwrap();
+        symlink(project.join("docs"), project.join("dirlink")).unwrap();
+        symlink(project.join("gone"), project.join("dangling")).unwrap();
+        symlink(&outside, project.join("up")).unwrap();
+        fs::write(outside.join("theirs.txt"), "keep").unwrap();
+
+        svc.handle_invoke(
+            "fs:rename",
+            &[json!(root_id), json!("link.txt"), json!("alias.txt")],
+        )
+        .unwrap()
+        .unwrap();
+        assert!(project.join("docs/real.txt").is_file());
+        assert!(
+            fs::symlink_metadata(project.join("alias.txt"))
+                .unwrap()
+                .is_symlink()
+        );
+
+        for link in ["alias.txt", "dirlink", "dangling"] {
+            svc.handle_invoke("fs:delete", &[json!(root_id), json!(link), json!(false)])
+                .unwrap()
+                .unwrap();
+            assert!(fs::symlink_metadata(project.join(link)).is_err(), "{link}");
+        }
+        assert_eq!(
+            fs::read_to_string(project.join("docs/real.txt")).unwrap(),
+            "keep"
+        );
+
+        // A link used as a parent folder still cannot reach outside the root.
+        for channel in ["fs:delete", "fs:rename"] {
+            let last = if channel == "fs:delete" {
+                json!(false)
+            } else {
+                json!("x.txt")
+            };
+            assert!(
+                svc.handle_invoke(channel, &[json!(root_id), json!("up/theirs.txt"), last])
+                    .unwrap()
+                    .is_err()
+            );
+        }
+        assert!(outside.join("theirs.txt").is_file());
+        for dir in [&project, &user_data, &outside] {
+            let _ = fs::remove_dir_all(dir);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_refuses_a_read_only_file() {
+        use std::os::unix::fs::PermissionsExt;
+        let (svc, root_id, project, user_data) = approved_project("lingua-readonly");
+        let file = project.join("locked.txt");
+        fs::write(&file, "original").unwrap();
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o444)).unwrap();
+        assert!(
+            svc.handle_invoke(
+                "fs:write",
+                &[json!(root_id), json!("locked.txt"), json!("changed")]
+            )
+            .unwrap()
+            .is_err()
+        );
+        assert_eq!(fs::read_to_string(&file).unwrap(), "original");
+        let _ = fs::remove_dir_all(&project);
+        let _ = fs::remove_dir_all(&user_data);
+    }
+
+    #[test]
+    fn file_moves_are_reported_as_renames() {
+        use notify::event::{DataChange, ModifyKind, RenameMode};
+        let name = EventKind::Modify(ModifyKind::Name(RenameMode::Any));
+        let data = EventKind::Modify(ModifyKind::Data(DataChange::Any));
+        assert_eq!(watch_event_type(&name), Some("rename"));
+        assert_eq!(watch_event_type(&data), Some("change"));
     }
 }
