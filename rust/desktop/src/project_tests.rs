@@ -1565,8 +1565,9 @@ mod tests {
                 "[package]\nname = \"mini-{name}\"\nversion = \"{version}\"\nedition = \"2021\"\n{extra}\n"
             )
         };
-        // More metadata than a program's captured output may hold.
-        let long = format!("description = \"{}\"", "x".repeat(600 * 1024));
+        // More metadata than a program's captured output may hold. Cargo passes fields such as
+        // `description` to rustc as variables, which Linux limits to 128 KB each.
+        let long = format!("[package.metadata]\npad = \"{}\"", "x".repeat(600 * 1024));
         // A dependency that shares its name with the member that uses it.
         let vendored = base.join("vendored");
         fs::create_dir_all(vendored.join("src")).unwrap();
@@ -1605,13 +1606,18 @@ mod tests {
                     format!("{file} {status} {}", text("failureFile"))
                 })
                 .collect();
-            (result["kind"].as_str().unwrap().to_string(), cases)
+            let kind = result["kind"].as_str().unwrap().to_string();
+            // Cargo echoes the arguments of a failed command, which can be very long.
+            let mut detail = result.to_string();
+            let cut = detail.floor_char_boundary(4000);
+            detail.truncate(cut);
+            (kind, cases, detail)
         };
         let failed = |file: &str| format!("{file} failed {file}");
         let passed = |file: &str| format!("{file} passed -");
 
-        let (kind, cases) = run(&project, Value::Null);
-        assert_eq!(kind, "failed");
+        let (kind, cases, detail) = run(&project, Value::Null);
+        assert_eq!(kind, "failed", "{detail}");
         assert_eq!(
             cases,
             [
@@ -1619,25 +1625,31 @@ mod tests {
                 failed("crates/a/tests/api.rs"),
                 passed("crates/b/src/lib.rs"),
                 passed("crates/b/tests/api.rs"),
-            ]
+            ],
+            "{detail}"
         );
         for file in ["crates/b/src/lib.rs", "crates/b/tests/api.rs"] {
             let test = json!({ "kind": "test", "file": file, "path": ["works"] });
             for scope in [json!({ "kind": "file", "file": file }), test] {
-                let (kind, cases) = run(&project, scope);
-                assert_eq!((kind.as_str(), cases), ("success", vec![passed(file)]));
+                let (kind, cases, detail) = run(&project, scope);
+                let expected = ("success", vec![passed(file)]);
+                assert_eq!((kind.as_str(), cases), expected, "{detail}");
             }
         }
 
         // A member opened on its own: Rust still reports paths from the workspace root.
         let member = project.join("crates").join("a");
-        let (_, cases) = run(&member, Value::Null);
-        assert_eq!(cases, [failed("src/lib.rs"), failed("tests/api.rs")]);
-        let (_, cases) = run(&member, json!({ "kind": "file", "file": "tests/api.rs" }));
-        assert_eq!(cases, [failed("tests/api.rs")]);
+        let (_, cases, detail) = run(&member, Value::Null);
+        assert_eq!(
+            cases,
+            [failed("src/lib.rs"), failed("tests/api.rs")],
+            "{detail}"
+        );
+        let (_, cases, detail) = run(&member, json!({ "kind": "file", "file": "tests/api.rs" }));
+        assert_eq!(cases, [failed("tests/api.rs")], "{detail}");
         let member = project.join("crates").join("b");
-        let (_, cases) = run(&member, json!({ "kind": "file", "file": "src/lib.rs" }));
-        assert_eq!(cases, [passed("src/lib.rs")]);
+        let (_, cases, detail) = run(&member, json!({ "kind": "file", "file": "src/lib.rs" }));
+        assert_eq!(cases, [passed("src/lib.rs")], "{detail}");
         let _ = fs::remove_dir_all(&base);
     }
 
