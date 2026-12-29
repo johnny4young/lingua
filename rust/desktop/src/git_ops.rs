@@ -20,6 +20,10 @@ const MAX_CHANGED_PATHS: usize = 5_000;
 const GIT_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_GIT_STDOUT_BYTES: usize = MAX_DIFF_BYTES + 1;
 
+/// Settings that change query results but cannot run code. Queries read no other user
+/// configuration, and repositories owned by someone else need `safe.directory`.
+const FORWARDED_USER_CONFIG: &str = r"^(safe\.directory|core\.(autocrlf|eol|excludesfile))$";
+
 const GIT_ENV_ALLOWLIST: &[&str] = &[
     "PATH",
     "HOME",
@@ -64,6 +68,52 @@ fn supports_safe_queries(version: &str) -> bool {
 struct GitOutput {
     status_code: i32,
     stdout: Vec<u8>,
+    /// The output reached the cap, which also makes git fail with a closed pipe.
+    is_cut: bool,
+}
+
+type GitConfig = Vec<(String, String)>;
+
+static USER_CONFIG: Mutex<Option<GitConfig>> = Mutex::new(None);
+
+fn user_config(refresh: bool) -> GitConfig {
+    let mut cached = USER_CONFIG.lock().expect("git user config mutex");
+    if refresh {
+        *cached = None;
+    }
+    cached.get_or_insert_with(read_user_config).clone()
+}
+
+fn read_user_config() -> GitConfig {
+    ["--system", "--global"]
+        .into_iter()
+        .filter_map(|scope| {
+            let mut cmd = Command::new("git");
+            cmd.env_clear();
+            cmd.args(["config", scope, "--includes", "-z", "--get-regexp"])
+                .arg(FORWARDED_USER_CONFIG);
+            run_git_command(cmd).filter(|out| out.status_code == 0)
+        })
+        .flat_map(|out| {
+            String::from_utf8_lossy(&out.stdout)
+                .split('\0')
+                .filter(|entry| !entry.is_empty())
+                .map(|entry| {
+                    let (key, value) = entry.split_once('\n').unwrap_or((entry, ""));
+                    (key.to_string(), value.to_string())
+                })
+                .collect::<Vec<_>>()
+        })
+        .collect()
+}
+
+/// The entries of a NUL-separated list, without one that the output cap cut short.
+fn whole_entries(stdout: &[u8], is_cut: bool) -> (String, bool) {
+    let end = match is_cut {
+        true => stdout.iter().rposition(|b| *b == 0).map_or(0, |at| at + 1),
+        false => stdout.len(),
+    };
+    (String::from_utf8_lossy(&stdout[..end]).into_owned(), is_cut)
 }
 
 fn run_git_raw(
@@ -72,6 +122,7 @@ fn run_git_raw(
     extra_config: &[(String, String)],
 ) -> Option<GitOutput> {
     let mut cmd = Command::new("git");
+    cmd.env_clear();
     cmd.args([
         "--no-pager",
         "--no-replace-objects",
@@ -97,26 +148,31 @@ fn run_git_raw(
     if let Some(dir) = cwd {
         cmd.current_dir(dir);
     }
-    cmd.stdin(Stdio::null());
-    cmd.stdout(Stdio::piped());
-    cmd.stderr(Stdio::null());
-    cmd.env_clear();
+    cmd.env("GIT_CONFIG_NOSYSTEM", "1");
+    cmd.env("GIT_CONFIG_SYSTEM", git_null_file());
+    cmd.env("GIT_CONFIG_GLOBAL", git_null_file());
+    cmd.env("GIT_OPTIONAL_LOCKS", "0");
+    cmd.env("GIT_NO_LAZY_FETCH", "1");
+    let mut config = user_config(false);
+    config.extend_from_slice(extra_config);
+    cmd.env("GIT_CONFIG_COUNT", config.len().to_string());
+    for (idx, (key, value)) in config.iter().enumerate() {
+        cmd.env(format!("GIT_CONFIG_KEY_{idx}"), key);
+        cmd.env(format!("GIT_CONFIG_VALUE_{idx}"), value);
+    }
+    run_git_command(cmd)
+}
+
+fn run_git_command(mut cmd: Command) -> Option<GitOutput> {
     for key in GIT_ENV_ALLOWLIST {
         if let Ok(val) = std::env::var(key) {
             cmd.env(key, val);
         }
     }
-    cmd.env("GIT_CONFIG_NOSYSTEM", "1");
-    cmd.env("GIT_CONFIG_SYSTEM", git_null_file());
-    cmd.env("GIT_CONFIG_GLOBAL", git_null_file());
     cmd.env("GIT_TERMINAL_PROMPT", "0");
-    cmd.env("GIT_OPTIONAL_LOCKS", "0");
-    cmd.env("GIT_NO_LAZY_FETCH", "1");
-    cmd.env("GIT_CONFIG_COUNT", extra_config.len().to_string());
-    for (idx, (key, value)) in extra_config.iter().enumerate() {
-        cmd.env(format!("GIT_CONFIG_KEY_{idx}"), key);
-        cmd.env(format!("GIT_CONFIG_VALUE_{idx}"), value);
-    }
+    cmd.stdin(Stdio::null());
+    cmd.stdout(Stdio::piped());
+    cmd.stderr(Stdio::null());
 
     let mut child = cmd.spawn().ok()?;
     let stdout_pipe = child.stdout.take()?;
@@ -152,6 +208,7 @@ fn run_git_raw(
     let stdout = reader.join().unwrap_or_default();
     Some(GitOutput {
         status_code,
+        is_cut: stdout.len() >= MAX_GIT_STDOUT_BYTES,
         stdout,
     })
 }
@@ -353,6 +410,8 @@ impl GitService {
             return json!({ "installed": true, "version": version });
         }
 
+        // Opening a project is the moment to notice an edited user configuration.
+        user_config(true);
         let Some(top_out) = run_git_raw(&["rev-parse", "--show-toplevel"], Some(folder_path), &[])
         else {
             return json!({ "installed": true, "version": version });
@@ -492,7 +551,7 @@ impl GitService {
             Some(repo_root),
             &overrides,
         )
-        .filter(|o| o.status_code == 0)
+        .filter(|o| o.status_code == 0 || o.is_cut)
         .map(|o| o.stdout)
         .unwrap_or_default();
         let original_content = truncate_utf8(&original_bytes, MAX_DIFF_BYTES, &mut truncated);
@@ -553,7 +612,7 @@ impl GitService {
         ) else {
             return Value::Null;
         };
-        if out.status_code != 0 {
+        if out.status_code != 0 && !out.is_cut {
             return Value::Null;
         }
 
@@ -569,10 +628,9 @@ impl GitService {
             .map(|p| p.to_string_lossy().replace('\\', "/"))
             .unwrap_or_default();
 
-        let text = String::from_utf8_lossy(&out.stdout);
+        let (text, mut truncated) = whole_entries(&out.stdout, out.is_cut);
         let tokens: Vec<&str> = text.split('\0').collect();
         let mut paths = Vec::new();
-        let mut truncated = false;
         let mut idx = 0;
 
         while idx < tokens.len() {
@@ -842,6 +900,11 @@ fn read_numstat(repo_root: &Path, rel_path: &str, overrides: &[(String, String)]
 }
 
 fn truncate_utf8(bytes: &[u8], cap: usize, truncated: &mut bool) -> String {
+    // Binary: the renderer shows a placeholder instead of decoded bytes.
+    if bytes.contains(&0) {
+        *truncated = true;
+        return String::new();
+    }
     if bytes.len() <= cap {
         return String::from_utf8_lossy(bytes).into_owned();
     }
@@ -1056,5 +1119,98 @@ mod tests {
         let _ = fs::remove_dir_all(&user_data);
         let _ = fs::remove_dir_all(&repo);
         let _ = fs::remove_dir_all(&outside);
+    }
+
+    #[test]
+    fn large_and_binary_versions_keep_the_electron_contract() {
+        let base = make_temp("lingua-git-large");
+        let repo = base.join("repo");
+        fs::create_dir_all(&repo).unwrap();
+        git_ok(&repo, &["init", "-q", "-b", "main"]);
+        fs::write(
+            repo.join("big.txt"),
+            "line\n".repeat(MAX_DIFF_BYTES / 5 + 100_000),
+        )
+        .unwrap();
+        fs::write(repo.join("bin.dat"), b"a\0b").unwrap();
+        git_ok(&repo, &["add", "."]);
+        git_ok(&repo, &["commit", "-q", "-m", "init"]);
+        fs::write(repo.join("big.txt"), "small\n").unwrap();
+        let sandbox = Arc::new(FsSandbox::new(&base.join("data")));
+        sandbox.remember_approved_root(&repo);
+        let git = GitService::new(sandbox, Arc::new(|_, _| {}));
+        let diff = |name: &str| git.diff(&[json!(repo.to_string_lossy()), json!(name)]);
+        let big = diff("big.txt");
+        assert_eq!(
+            big["originalContent"].as_str().unwrap().len(),
+            MAX_DIFF_BYTES
+        );
+        assert_eq!(
+            (&big["modifiedContent"], &big["truncated"]),
+            (&json!("small\n"), &json!(true))
+        );
+        assert_eq!(
+            diff("bin.dat"),
+            json!({ "originalContent": "", "modifiedContent": "", "truncated": true })
+        );
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    /// Runs in a child process, since git finds the user configuration through HOME.
+    #[test]
+    fn user_ignore_rules_apply_to_changes() {
+        const CHILD: &str = "LINGUA_TEST_GIT_BASE";
+        let name = "git_ops::tests::user_ignore_rules_apply_to_changes";
+        if let Ok(base) = std::env::var(CHILD) {
+            let repo = Path::new(&base).join("repo");
+            let sandbox = Arc::new(FsSandbox::new(&Path::new(&base).join("data")));
+            sandbox.remember_approved_root(&repo);
+            let git = GitService::new(sandbox, Arc::new(|_, _| {}));
+            let root = json!(repo.to_string_lossy());
+            assert_eq!(
+                git.changes(&[root.clone(), root])["paths"],
+                json!([{ "path": "seen.txt", "status": "untracked" }])
+            );
+            return;
+        }
+        let base = make_temp("lingua-git-user");
+        let repo = base.join("repo");
+        fs::create_dir_all(&repo).unwrap();
+        git_ok(&repo, &["init", "-q", "-b", "main"]);
+        fs::write(repo.join("seen.txt"), "x").unwrap();
+        fs::write(repo.join("notes.private"), "x").unwrap();
+        fs::write(base.join("ignore"), "*.private\n").unwrap();
+        fs::write(
+            base.join(".gitconfig"),
+            "[core]\n\texcludesfile = ~/ignore\n\tfsmonitor = /usr/bin/false\n",
+        )
+        .unwrap();
+        let output = Command::new(env::current_exe().unwrap())
+            .args(["--exact", name])
+            .env("HOME", &base)
+            .env("USERPROFILE", &base)
+            .env(CHILD, &base)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn a_cut_status_list_keeps_only_whole_entries() {
+        let (text, cut) = whole_entries(b" M a.txt\0?? half-na", true);
+        assert_eq!((text.as_str(), cut), (" M a.txt\0", true));
+        let (text, cut) = whole_entries(b" M a.txt\0", false);
+        assert_eq!((text.as_str(), cut), (" M a.txt\0", false));
+    }
+
+    #[test]
+    fn forwards_only_the_settings_the_electron_queries_forward() {
+        let electron = include_str!("../../../src/main/git.ts");
+        assert!(electron.contains(&FORWARDED_USER_CONFIG.replace("(?:", "(")));
     }
 }
