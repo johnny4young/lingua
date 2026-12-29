@@ -1,4 +1,5 @@
 mod bundle_ops;
+mod cargo_workspace;
 mod debugger_ops;
 mod dependencies_ops;
 mod fs_ops;

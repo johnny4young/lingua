@@ -119,6 +119,30 @@ impl NativeDialogBackend {
     }
 }
 
+/// rfd reports the pressed custom button by its label, and a dismissed or failed dialog as Cancel.
+fn is_confirmed(result: &rfd::MessageDialogResult, confirm_label: &str) -> bool {
+    match result {
+        rfd::MessageDialogResult::Ok | rfd::MessageDialogResult::Yes => true,
+        rfd::MessageDialogResult::Custom(label) => label == confirm_label,
+        _ => false,
+    }
+}
+
+/// 0 for the primary button, 1 for the secondary one, and 2 for anything else.
+fn three_way_choice(
+    result: &rfd::MessageDialogResult,
+    primary_label: &str,
+    secondary_label: &str,
+) -> i32 {
+    match result {
+        rfd::MessageDialogResult::Yes => 0,
+        rfd::MessageDialogResult::No => 1,
+        rfd::MessageDialogResult::Custom(label) if label == primary_label => 0,
+        rfd::MessageDialogResult::Custom(label) if label == secondary_label => 1,
+        _ => 2,
+    }
+}
+
 struct SilentPageCopy {
     title: &'static str,
     message: &'static str,
@@ -151,8 +175,7 @@ fn silent_page_copy(language: &str) -> &'static SilentPageCopy {
     }
 }
 
-/// Only the button that closes counts. Windows may show Yes, No and Cancel instead of the
-/// custom labels, and a dismissed or failed dialog reports Cancel.
+/// Only the button that closes counts: a dismissed or failed dialog reports Cancel.
 fn chose_to_close(result: &rfd::MessageDialogResult, copy: &SilentPageCopy) -> bool {
     match result {
         rfd::MessageDialogResult::No => true,
@@ -232,11 +255,7 @@ impl DialogBackend for NativeDialogBackend {
                 .set_description(desc)
                 .set_buttons(rfd::MessageButtons::OkCancelCustom(confirm.clone(), cancel))
                 .show();
-            match result {
-                rfd::MessageDialogResult::Ok | rfd::MessageDialogResult::Yes => true,
-                rfd::MessageDialogResult::Custom(ref s) if s == &confirm => true,
-                _ => false,
-            }
+            is_confirmed(&result, &confirm)
         })
         .unwrap_or(false)
     }
@@ -258,13 +277,7 @@ impl DialogBackend for NativeDialogBackend {
                     cancel,
                 ))
                 .show();
-            match result {
-                rfd::MessageDialogResult::Yes => 0,
-                rfd::MessageDialogResult::No => 1,
-                rfd::MessageDialogResult::Custom(ref s) if s == &primary => 0,
-                rfd::MessageDialogResult::Custom(ref s) if s == &secondary => 1,
-                _ => 2,
-            }
+            three_way_choice(&result, &primary, &secondary)
         })
         .unwrap_or(2)
     }
@@ -281,10 +294,10 @@ impl DialogBackend for NativeDialogBackend {
                 .set_description(desc)
                 .set_buttons(rfd::MessageButtons::OkCancelCustom(confirm.clone(), cancel))
                 .show();
-            match result {
-                rfd::MessageDialogResult::Ok | rfd::MessageDialogResult::Yes => 0,
-                rfd::MessageDialogResult::Custom(ref s) if s == &confirm => 0,
-                _ => 1,
+            if is_confirmed(&result, &confirm) {
+                0
+            } else {
+                1
             }
         })
         .unwrap_or(1)
@@ -2021,7 +2034,7 @@ fn build_close_app_dialog_copy(files: &[String], language: &str) -> ThreeWayDial
     }
 }
 
-/// Windows shows Yes, No and Cancel instead of our labels, so the text has to ask the question.
+/// Windows quit prompts end with the question that their buttons answer.
 fn ask_to_save(copy: &mut ThreeWayDialogCopy, language: &str) {
     let question = build_close_tab_dialog_copy("", language).detail;
     copy.detail = format_dialog_description(&copy.detail, &question);
@@ -3559,7 +3572,42 @@ mod tests {
     }
 
     #[test]
-    fn the_windows_quit_prompt_asks_what_its_yes_and_no_mean() {
+    fn only_the_button_that_acts_counts_in_every_dialog() {
+        use rfd::MessageDialogResult::{Cancel, Custom};
+        let pressed = |label: &str| Custom(label.to_string());
+        for language in ["en", "es"] {
+            for copy in [
+                build_delete_dialog_copy("a.ts", false, language),
+                build_profile_replace_dialog_copy(1, 1, language),
+                build_recovery_reset_dialog_copy("factory", language),
+            ] {
+                let confirm = &copy.confirm_label;
+                assert!(is_confirmed(&pressed(confirm), confirm));
+                assert!(!is_confirmed(&pressed(&copy.cancel_label), confirm));
+                assert!(!is_confirmed(&Cancel, confirm));
+            }
+            let files = ["a.ts".to_string()];
+            for copy in [
+                build_close_app_dialog_copy(&files, language),
+                build_close_tab_dialog_copy("a.ts", language),
+            ] {
+                let choice =
+                    |result| three_way_choice(&result, &copy.primary_label, &copy.secondary_label);
+                assert_eq!(choice(pressed(&copy.primary_label)), 0);
+                assert_eq!(choice(pressed(&copy.secondary_label)), 1);
+                assert_eq!(choice(pressed(&copy.cancel_label)), 2);
+                assert_eq!(choice(Cancel), 2);
+            }
+            let copy = silent_page_copy(language);
+            assert!(chose_to_close(&pressed(copy.close), copy));
+            assert!(!chose_to_close(&pressed(copy.keep), copy));
+            assert!(!chose_to_close(&pressed(copy.cancel), copy));
+            assert!(!chose_to_close(&Cancel, copy));
+        }
+    }
+
+    #[test]
+    fn the_windows_quit_prompt_asks_a_question() {
         for (language, question) in [
             ("en", "Do you want to save before closing?"),
             ("es", "¿Quieres guardar antes de cerrar?"),

@@ -9,6 +9,8 @@ use fancy_regex::Regex as FancyRegex;
 use regex::Regex;
 use serde_json::{Map, Value, json};
 
+use crate::cargo_workspace::CargoWorkspace;
+
 pub const PROJECT_TEST_MAX_CASES: usize = 5_000;
 const PROJECT_TEST_VALUE_LIMIT: usize = 120;
 const MESSAGE_LIMIT: usize = 2_000;
@@ -60,8 +62,9 @@ static GO_LINE_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^\s+([\w.-]+\.go):(\d+):").expect("go line regex"));
 static GO_PKG_LINE_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^([\w./-]+\.go):(\d+):").expect("go pkg line regex"));
-static CARGO_RUNNING_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^\s*Running (?:unittests )?(\S+) \(").expect("cargo running re"));
+static CARGO_RUNNING_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^\s*Running (?:unittests )?(\S+) \((.*)\)$").expect("cargo running re")
+});
 static CARGO_DOCTEST_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^\s*Doc-tests \S+").expect("cargo doctest re"));
 static CARGO_HEADER_RE: LazyLock<Regex> =
@@ -448,9 +451,9 @@ fn relative_to_root_inner(
     Some(rel)
 }
 
-fn relative_to_root(root_path: &Path, absolute: &str) -> Option<String> {
+pub(crate) fn relative_to_root(root_path: &Path, absolute: &Path) -> Option<String> {
     let root_norm = crate::fs_permissions::normalize_lexical_path(root_path);
-    let abs_norm = crate::fs_permissions::normalize_lexical_path(Path::new(absolute));
+    let abs_norm = crate::fs_permissions::normalize_lexical_path(absolute);
     relative_to_root_inner(
         &root_norm.to_string_lossy(),
         &abs_norm.to_string_lossy(),
@@ -476,7 +479,7 @@ pub fn parse_jest_style_report(
 
     for suite in suites {
         let absolute = suite.get("name").and_then(Value::as_str).unwrap_or("");
-        let Some(file) = relative_to_root(root_path, absolute) else {
+        let Some(file) = relative_to_root(root_path, Path::new(absolute)) else {
             continue;
         };
         let assertions = suite
@@ -1157,7 +1160,10 @@ impl GoTestCollector {
 }
 
 /// Parses `cargo test` libtest text output into structured test cases.
-pub fn parse_cargo_test_output(text: &str) -> ParsedProjectTestCases {
+pub fn parse_cargo_test_output(
+    text: &str,
+    workspace: Option<&CargoWorkspace>,
+) -> ParsedProjectTestCases {
     struct CargoFailure {
         file: Option<String>,
         line: Option<u64>,
@@ -1176,7 +1182,10 @@ pub fn parse_cargo_test_output(text: &str) -> ParsedProjectTestCases {
     for raw in text.split('\n') {
         let line = raw.strip_suffix('\r').unwrap_or(raw);
         if let Some(caps) = CARGO_RUNNING_RE.captures(line) {
-            file = Some(caps[1].replace('\\', "/"));
+            let source = caps[1].replace('\\', "/");
+            file = workspace
+                .and_then(|workspace| workspace.suite_file(&source, &caps[2]))
+                .or(Some(source));
             suite = line;
             doc = false;
             section = None;
@@ -1239,6 +1248,9 @@ pub fn parse_cargo_test_output(text: &str) -> ParsedProjectTestCases {
             let entry = if doc {
                 let mut parts = name.splitn(2, " - ");
                 let doc_file = parts.next().unwrap_or(name).replace('\\', "/");
+                let doc_file = workspace
+                    .and_then(|workspace| workspace.location(doc_file.clone()))
+                    .unwrap_or(doc_file);
                 let doc_name = parts.next().filter(|s| !s.is_empty()).unwrap_or(name);
                 ProjectTestCase {
                     file: doc_file,
@@ -1281,10 +1293,14 @@ pub fn parse_cargo_test_output(text: &str) -> ParsedProjectTestCases {
         if let Some(&idx) = index_by_key.get(&key)
             && let Some(entry) = list.cases.get_mut(idx)
         {
+            let file = match workspace {
+                Some(workspace) => fail.file.and_then(|file| workspace.location(file)),
+                None => fail.file,
+            };
             apply_failure_fields(
                 entry,
                 AssertionFamily::Cargo,
-                fail.file,
+                file,
                 fail.line,
                 &fail.message.join("\n"),
             );
@@ -1319,7 +1335,7 @@ note: run with `RUST_BACKTRACE=1`
    Doc-tests demo
 test src/lib.rs - add (line 2) ... ok
 "#;
-        let parsed = contained_cases(parse_cargo_test_output(output));
+        let parsed = contained_cases(parse_cargo_test_output(output, None));
         assert!(!parsed.truncated);
         assert_eq!(parsed.cases.len(), 4);
         assert_eq!(parsed.cases[0].file, "src/lib.rs");
@@ -1474,7 +1490,7 @@ test src/lib.rs - add (line 2) ... ok
              test result: FAILED. 0 passed; 2 failed\n     \
              Running unittests src/lib.rs (target/debug/deps/b-1)\n\
              test tests::it_works ... ok\n";
-        let cases = parse_cargo_test_output(output).cases;
+        let cases = parse_cargo_test_output(output, None).cases;
         assert_eq!(cases.len(), 3);
         assert_eq!(cases[0].path, ["tests", "boom"]);
         assert_eq!(

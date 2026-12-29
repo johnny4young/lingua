@@ -1,8 +1,8 @@
 use std::collections::HashMap;
 use std::fs;
-use std::io::Read;
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
+use crate::cargo_workspace::CargoWorkspace;
 use crate::fs_ops::PushSender;
 use crate::fs_permissions::{FsSandbox, normalize_lexical_path};
 use crate::ipc::generate_uuid_v4;
@@ -260,11 +261,18 @@ impl ProjectTestsService {
                 let collector = GoTestCollector::new(module_path);
                 Some(CaseSource::Go(Arc::new(Mutex::new(collector))))
             }
-            "cargo" => Some(CaseSource::Cargo(Arc::default())),
+            "cargo" => Some(CaseSource::Cargo(Arc::new(CargoCases {
+                workspace: CargoWorkspace::load(&program, &cwd, &build_runner_env(None, true)),
+                ..CargoCases::default()
+            }))),
             _ => None,
         };
         append_report_args(framework, report_file.as_deref(), &mut argv);
-        if !append_scope_args(framework, &scope, &mut argv) {
+        let workspace = match case_source {
+            Some(CaseSource::Cargo(ref cases)) => cases.workspace.as_ref(),
+            _ => None,
+        };
+        if !append_scope_args(framework, &scope, workspace, &mut argv) {
             return Ok(invalid_run_result(Some(framework), None));
         }
         if framework == "vitest"
@@ -325,8 +333,15 @@ impl ProjectTestsService {
             cmd.process_group(0);
         }
 
-        let mut child = match cmd.spawn() {
-            Ok(c) => c,
+        // Cargo names each test binary on stderr and libtest reports on stdout. Only a shared
+        // pipe keeps every result under its own header.
+        let spawned = if framework == "cargo" {
+            spawn_with_joined_output(cmd)
+        } else {
+            cmd.spawn().map(|child| (child, None))
+        };
+        let (mut child, joined_pipe) = match spawned {
+            Ok(spawned) => spawned,
             Err(err) => {
                 self.active_runs
                     .lock()
@@ -350,7 +365,10 @@ impl ProjectTestsService {
         *handle.child_pid.lock().expect("test child_pid mutex") = Some(child_pid);
 
         let ordered = Arc::new(Mutex::new(String::new()));
-        let stdout_pipe = child.stdout.take();
+        let stdout_pipe: Option<Box<dyn Read + Send>> = match joined_pipe {
+            Some(pipe) => Some(Box::new(pipe)),
+            None => child.stdout.take().map(|pipe| Box::new(pipe) as _),
+        };
         let stderr_pipe = child.stderr.take();
 
         // Closed with the run, so a leftover process cannot write into the next one.
@@ -376,12 +394,8 @@ impl ProjectTestsService {
         let err_thread = {
             let (push, ordered) = (push, Arc::clone(&ordered));
             let (run_id, sink) = (run_id.to_string(), Arc::clone(&stderr));
-            // Cargo names each test binary on stderr; Go's events are all on stdout.
-            let cases = case_source
-                .clone()
-                .filter(|source| matches!(source, CaseSource::Cargo(_)));
             thread::spawn(move || {
-                stream_pipe(stderr_pipe, "stderr", &run_id, push, ordered, &sink, cases);
+                stream_pipe(stderr_pipe, "stderr", &run_id, push, ordered, &sink, None);
             })
         };
 
@@ -450,7 +464,20 @@ impl ProjectTestsService {
 enum CaseSource {
     Go(Arc<Mutex<GoTestCollector>>),
     /// Kept apart from the shown output, which compiler warnings alone can fill.
-    Cargo(Arc<Mutex<String>>),
+    Cargo(Arc<CargoCases>),
+}
+
+#[derive(Default)]
+struct CargoCases {
+    transcript: Mutex<String>,
+    workspace: Option<CargoWorkspace>,
+}
+
+/// The command is consumed because it holds write ends that would keep the pipe open.
+fn spawn_with_joined_output(mut cmd: Command) -> io::Result<(Child, Option<io::PipeReader>)> {
+    let (reader, writer) = io::pipe()?;
+    cmd.stdout(writer.try_clone()?).stderr(writer);
+    Ok((cmd.spawn()?, Some(reader)))
 }
 
 fn stream_pipe<R: Read>(
@@ -465,8 +492,8 @@ fn stream_pipe<R: Read>(
     stream_text(pipe, |text| {
         let emit_text = match case_source {
             Some(CaseSource::Go(ref go)) => go.lock().expect("go collector mutex").push(text),
-            Some(CaseSource::Cargo(ref transcript)) => {
-                append_bounded(transcript, text, REPORT_READ_LIMIT_BYTES as usize);
+            Some(CaseSource::Cargo(ref cases)) => {
+                append_bounded(&cases.transcript, text, REPORT_READ_LIMIT_BYTES as usize);
                 text.to_string()
             }
             None => text.to_string(),
@@ -623,9 +650,9 @@ fn read_project_test_cases(
 ) -> Option<ParsedProjectTestCases> {
     match case_source {
         Some(CaseSource::Go(go)) => return Some(go.lock().expect("go mutex").finish()),
-        Some(CaseSource::Cargo(transcript)) => {
-            let text = transcript.lock().expect("cargo transcript mutex");
-            let mut parsed = parse_cargo_test_output(&text);
+        Some(CaseSource::Cargo(cases)) => {
+            let text = cases.transcript.lock().expect("cargo transcript mutex");
+            let mut parsed = parse_cargo_test_output(&text, cases.workspace.as_ref());
             // A character that did not fit leaves up to 3 bytes free.
             parsed.truncated |= text.len() + 3 >= REPORT_READ_LIMIT_BYTES as usize;
             return Some(parsed);
@@ -1082,7 +1109,16 @@ fn scoped_vitest_args(
 }
 
 /// Returns false when the framework cannot run just this scope.
-fn append_scope_args(framework: &str, scope: &ParsedScope, argv: &mut Vec<String>) -> bool {
+fn append_scope_args(
+    framework: &str,
+    scope: &ParsedScope,
+    workspace: Option<&CargoWorkspace>,
+    argv: &mut Vec<String>,
+) -> bool {
+    let cargo_args = |file: &str| match workspace {
+        Some(workspace) => workspace.scope_args(file),
+        None => cargo_target_args(file),
+    };
     match (framework, scope) {
         (_, ParsedScope::All) => {}
         ("vitest", ParsedScope::File(file)) => argv.push(file.clone()),
@@ -1129,12 +1165,12 @@ fn append_scope_args(framework: &str, scope: &ParsedScope, argv: &mut Vec<String
                 .collect();
             argv.push(escaped_parts.join("/"));
         }
-        ("cargo", ParsedScope::File(file)) => match cargo_target_args(file) {
+        ("cargo", ParsedScope::File(file)) => match cargo_args(file) {
             Some(target) => argv.extend(target),
             None => return false,
         },
         ("cargo", ParsedScope::Test { file, path }) => {
-            let Some(target) = cargo_target_args(file) else {
+            let Some(target) = cargo_args(file) else {
                 return false;
             };
             argv.extend(target);
@@ -1381,7 +1417,7 @@ mod tests {
         };
         let pattern = |framework: &str| {
             let mut argv = Vec::new();
-            append_scope_args(framework, &scope, &mut argv);
+            append_scope_args(framework, &scope, None, &mut argv);
             argv.pop().unwrap()
         };
         assert_eq!(pattern("vitest"), r"^math(?: | > )adds \(2\)$");
@@ -1400,7 +1436,7 @@ mod tests {
                 None => ParsedScope::File(file),
             };
             let mut argv = Vec::new();
-            append_scope_args("cargo", &scope, &mut argv).then(|| argv.join(" "))
+            append_scope_args("cargo", &scope, None, &mut argv).then(|| argv.join(" "))
         };
         assert_eq!(args("src/lib.rs", None).as_deref(), Some("--lib"));
         assert_eq!(args("src/main.rs", None).as_deref(), Some("--bins"));
@@ -1411,6 +1447,77 @@ mod tests {
         );
         assert_eq!(args("src/util.rs", None), None);
         assert_eq!(args("tests/api/main.rs", Some("works")), None);
+    }
+
+    #[test]
+    fn cargo_workspace_members_keep_their_own_files_and_runs() {
+        let base = env::temp_dir().join(format!("lingua-ptests-members-{}", generate_uuid_v4()));
+        let project = base.join("project");
+        for (member, value) in [("a", 1), ("b", 2)] {
+            let dir = project.join("crates").join(member);
+            fs::create_dir_all(dir.join("src")).unwrap();
+            fs::create_dir_all(dir.join("tests")).unwrap();
+            let manifest = format!(
+                "[package]\nname = \"mini-{member}\"\nversion = \"0.1.0\"\nedition = \"2021\"\n"
+            );
+            fs::write(dir.join("Cargo.toml"), manifest).unwrap();
+            let test = format!("#[test]\nfn works() {{\n    assert_eq!({value}, 2);\n}}\n");
+            fs::write(dir.join("src/lib.rs"), &test).unwrap();
+            fs::write(dir.join("tests/api.rs"), &test).unwrap();
+        }
+        fs::write(
+            project.join("Cargo.toml"),
+            "[workspace]\nmembers = [\"crates/a\", \"crates/b\"]\nresolver = \"2\"\n",
+        )
+        .unwrap();
+
+        let run = |root: &Path, scope: Value| {
+            let sandbox = Arc::new(FsSandbox::new(&base.join("data")));
+            let (root_id, _) = sandbox.mint_root(root);
+            let svc = ProjectTestsService::new(sandbox, Arc::new(|_, _| {}));
+            let args = [json!(root_id), json!("cargo"), json!("run-1"), scope];
+            let result = svc.run(&args).unwrap();
+            let cases: Vec<String> = result["cases"]
+                .as_array()
+                .unwrap_or_else(|| panic!("{result}"))
+                .iter()
+                .map(|case| {
+                    let text = |key: &str| case[key].as_str().unwrap_or("-").to_string();
+                    let (file, status) = (text("file"), text("status"));
+                    format!("{file} {status} {}", text("failureFile"))
+                })
+                .collect();
+            (result["kind"].as_str().unwrap().to_string(), cases)
+        };
+        let failed = |file: &str| format!("{file} failed {file}");
+        let passed = |file: &str| format!("{file} passed -");
+
+        let (kind, cases) = run(&project, Value::Null);
+        assert_eq!(kind, "failed");
+        assert_eq!(
+            cases,
+            [
+                failed("crates/a/src/lib.rs"),
+                failed("crates/a/tests/api.rs"),
+                passed("crates/b/src/lib.rs"),
+                passed("crates/b/tests/api.rs"),
+            ]
+        );
+        for file in ["crates/b/src/lib.rs", "crates/b/tests/api.rs"] {
+            let test = json!({ "kind": "test", "file": file, "path": ["works"] });
+            for scope in [json!({ "kind": "file", "file": file }), test] {
+                let (kind, cases) = run(&project, scope);
+                assert_eq!((kind.as_str(), cases), ("success", vec![passed(file)]));
+            }
+        }
+
+        // A member opened on its own: Rust still reports paths from the workspace root.
+        let member = project.join("crates").join("a");
+        let (_, cases) = run(&member, Value::Null);
+        assert_eq!(cases, [failed("src/lib.rs"), failed("tests/api.rs")]);
+        let (_, cases) = run(&member, json!({ "kind": "file", "file": "tests/api.rs" }));
+        assert_eq!(cases, [failed("tests/api.rs")]);
+        let _ = fs::remove_dir_all(&base);
     }
 
     #[test]
@@ -1443,8 +1550,8 @@ mod tests {
 
     #[test]
     fn compiler_output_does_not_crowd_out_cargo_cases() {
-        let transcript = Arc::new(Mutex::new(String::new()));
-        let source = CaseSource::Cargo(Arc::clone(&transcript));
+        let cases = Arc::new(CargoCases::default());
+        let source = CaseSource::Cargo(Arc::clone(&cases));
         let shown = Arc::new(Mutex::new(String::new()));
         let output = format!(
             "{}     Running unittests src/lib.rs (target/debug/deps/a-1)\ntest adds ... ok\n",
@@ -1467,7 +1574,7 @@ mod tests {
         assert!(!read().truncated);
 
         let filler = "x".repeat(REPORT_READ_LIMIT_BYTES as usize);
-        append_bounded(&transcript, &filler, REPORT_READ_LIMIT_BYTES as usize);
+        append_bounded(&cases.transcript, &filler, REPORT_READ_LIMIT_BYTES as usize);
         assert!(read().truncated);
     }
 

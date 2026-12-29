@@ -43,19 +43,19 @@ migration.
 - Project test runs parse per-test structured cases (`cases` / `casesTruncated`)
   for Cargo, Go (`go test -json`), pytest (`junit_family=xunit1`), Vitest, and
   Jest with project-root path containment and assertion `expected`/`received`
-  extraction.
+  extraction. In a Cargo workspace, `cargo metadata` maps each test binary to
+  its member, so file and single-test runs reach only that package and target.
 - Regex replace preview and apply use `fancy-regex` with a 2-second budget per
   file, supporting lookaround and backreferences and reporting `regexTimedOut`
   / `regex-timeout` when a search exceeds it.
 - Native confirmation dialogs (delete, unsaved app/tab close, profile replace,
-  recovery reset, and silent-page close) localize titles, messages and details in
-  English and Latin American Spanish (`es`), and button labels on macOS and Linux.
+  recovery reset, and silent-page close) localize titles, messages, details, and
+  button labels in English and Latin American Spanish (`es`). On Windows the
+  labels need comctl32 version 6, which `build.rs` requests by embedding
+  `windows.manifest` in MSVC builds; a GNU build does not start without it.
 
 Known gaps against the Electron app:
 
-- On Windows, confirmation dialogs show the system Yes/No/Cancel or OK/Cancel
-  buttons. Custom labels need the `common-controls-v6` feature of `rfd` and an
-  application manifest.
 - The preview iframe is blocked on Linux, where the WebView does not report
   which frame sent an IPC message.
 - Go and Rust debugging has no DAP stepping. Python steps through an embedded
