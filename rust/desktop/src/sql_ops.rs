@@ -8,26 +8,17 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
 use serde_json::{Map, Value, json};
-use url::Url;
 
 use crate::fs_ops::{DialogBackend, system_time_to_iso};
-use crate::fs_permissions::{
-    FsSandbox, normalize_lexical_path, user_home_dir, without_macos_temp_firmlink,
-};
+use crate::fs_permissions::{FsSandbox, normalize_lexical_path, user_home_dir};
 use crate::http_ops::{is_blocked_hostname, is_private_ip};
 use crate::ipc::{generate_uuid_v4, write_private_file_atomic};
-use crate::runners::{ActiveRun, build_runner_env, find_executable, run_command_bounded_limit};
 
 const CONNECTIONS_FILE: &str = "sql-connections.json";
 const MAX_SAVED_CONNECTIONS: usize = 64;
 const MAX_ADHOC_CONNECTIONS: usize = 20;
 const MAX_SESSION_SECRETS: usize = 128;
 const MAX_TRUSTED_HOST_KEYS: usize = 256;
-const MAX_QUERY_BYTES: usize = 256 * 1024;
-const MAX_ENV_FILE_BYTES: u64 = 1024 * 1024;
-const MAX_SQLITE_STDOUT_BYTES: usize = 4 * 1024 * 1024;
-const DEFAULT_SQL_TIMEOUT_MS: u64 = 30_000;
-const MAX_SQL_TIMEOUT_MS: u64 = 300_000;
 const DNS_LOOKUP_TIMEOUT: Duration = Duration::from_secs(5);
 
 const SQL_REMOTE_ENGINES: &[&str] = &[
@@ -65,7 +56,6 @@ pub struct SqlService {
     adhoc_connections: Mutex<Vec<Value>>,
     session_secrets: Mutex<HashMap<String, StoredSecrets>>,
     trusted_host_keys: Mutex<HashMap<String, String>>,
-    active_runs: Mutex<HashMap<String, Arc<ActiveRun>>>,
 }
 
 impl SqlService {
@@ -84,14 +74,6 @@ impl SqlService {
             adhoc_connections: Mutex::new(Vec::new()),
             session_secrets: Mutex::new(HashMap::new()),
             trusted_host_keys: Mutex::new(HashMap::new()),
-            active_runs: Mutex::new(HashMap::new()),
-        }
-    }
-
-    pub fn stop_all(&self) {
-        let mut guard = self.active_runs.lock().expect("sql active_runs mutex");
-        for (_, run) in guard.drain() {
-            run.stop();
         }
     }
 
@@ -155,20 +137,19 @@ impl SqlService {
                 "errorMessage": "This result is closed or no longer available.",
                 "closed": true,
             }))),
-            "sql-db:cancel" => Some(Ok(self.cancel_run(args))),
+            "sql-db:cancel" => Some(Ok(json!({ "cancelled": false }))),
             "sql-db:close-run" => Some(Ok(json!({ "ok": true }))),
             "sql-db:estimate" => Some(Ok(Value::Null)),
             "sql-db:pick-file" => Some(Ok(self.pick_file(args))),
             "sql-db:introspect" => Some(Ok(json!({
                 "errorMessage": "Database introspection is not yet wired in the Rust desktop shell.",
             }))),
-            "sql-db:import-file" => Some(Ok(json!({
+            "sql-db:import-file" | "sql-db:import-env" => Some(Ok(json!({
                 "canceled": false,
                 "found": [],
                 "skipped": 0,
                 "error": "unreadable",
             }))),
-            "sql-db:import-env" => Some(Ok(self.import_env(args))),
             "sql-db:export" => Some(Ok(self.export_catalog())),
             "sql-db:apply-edits" => Some(Ok(json!({
                 "ok": false,
@@ -715,275 +696,18 @@ impl SqlService {
         }
     }
 
-    fn cancel_run(&self, args: &[Value]) -> Value {
-        let Some(run_id) = args
-            .first()
-            .and_then(Value::as_str)
-            .filter(|s| !s.is_empty())
-        else {
-            return json!({ "cancelled": false });
-        };
-        let removed = self
-            .active_runs
-            .lock()
-            .expect("sql active_runs mutex")
-            .remove(run_id);
-        if let Some(run) = removed {
-            run.stop();
-            json!({ "cancelled": true })
-        } else {
-            json!({ "cancelled": false })
-        }
-    }
-
+    /// No engine runs in this shell. A query answers with that instead of empty rows.
     fn execute(&self, args: &[Value]) -> Value {
-        let run_id = args.first().and_then(Value::as_str).unwrap_or("");
         let conn_id = args.get(1).and_then(Value::as_str).unwrap_or("");
-        let sql = args.get(2).and_then(Value::as_str).unwrap_or("");
-        let timeout_ms = args
-            .get(3)
-            .and_then(|o| o.get("timeoutMs"))
-            .and_then(Value::as_u64)
-            .unwrap_or(DEFAULT_SQL_TIMEOUT_MS)
-            .clamp(100, MAX_SQL_TIMEOUT_MS);
-        let started = Instant::now();
-
         let Some(conn) = self.lookup_target(&json!({ "connectionId": conn_id })) else {
-            return failed_sql_run("postgres", 0, "connection-failed", "Connection not found.");
+            return failed_sql_run("postgres", "connection-failed", "Connection not found.");
         };
-        let engine = conn
-            .get("engine")
-            .and_then(Value::as_str)
-            .filter(|e| SQL_REMOTE_ENGINES.contains(e))
-            .unwrap_or("postgres");
-
-        if sql.len() > MAX_QUERY_BYTES {
-            return failed_sql_run("sqlite", 0, "sql-error", "Query exceeds 256 KiB limit.");
-        }
-
-        if engine == "sqlite" {
-            let file_path = extract_file_db_path(&conn);
-            let p = Path::new(file_path);
-            if file_path.is_empty()
-                || file_path.starts_with('-')
-                || self.sandbox.is_blocked_lexical_or_real(p)
-            {
-                return failed_sql_run(
-                    "sqlite",
-                    0,
-                    "blocked-target",
-                    "SQLite file path is invalid or blocked.",
-                );
-            }
-            let Ok(real_p) = fs::canonicalize(p) else {
-                return failed_sql_run(
-                    "sqlite",
-                    0,
-                    "connection-failed",
-                    "SQLite database file does not exist.",
-                );
-            };
-            let real_check = without_macos_temp_firmlink(&normalize_lexical_path(&real_p));
-            if !real_p.is_file() || self.sandbox.is_blocked_lexical_or_real(&real_check) {
-                return failed_sql_run(
-                    "sqlite",
-                    0,
-                    "blocked-target",
-                    "SQLite file path is invalid or blocked.",
-                );
-            }
-            // Defense in depth alongside `-safe`: reject sqlite3 CLI dot-commands upfront.
-            if sql.trim_start().starts_with('.') {
-                return failed_sql_run(
-                    "sqlite",
-                    0,
-                    "sql-error",
-                    "SQLite CLI dot-commands are not permitted.",
-                );
-            }
-            let Some(sqlite_bin) = find_executable("sqlite3") else {
-                return failed_sql_run(
-                    "sqlite",
-                    0,
-                    "engine-load-failed",
-                    "sqlite3 binary not found on PATH.",
-                );
-            };
-
-            let handle = Arc::new(ActiveRun::new());
-            let track_key = if run_id.is_empty() {
-                generate_uuid_v4()
-            } else {
-                run_id.to_string()
-            };
-            {
-                let mut guard = self.active_runs.lock().expect("sql active_runs mutex");
-                if let Some(prev) = guard.insert(track_key.clone(), Arc::clone(&handle)) {
-                    prev.stop();
-                }
-            }
-
-            let real_path = real_p.to_string_lossy();
-            let exec = run_command_bounded_limit(
-                &sqlite_bin,
-                &["-safe", "-readonly", "-json", "--", real_path.as_ref(), sql],
-                None,
-                &build_runner_env(None, false),
-                None,
-                Duration::from_millis(timeout_ms),
-                Some(&handle),
-                MAX_SQLITE_STDOUT_BYTES,
-            );
-
-            {
-                let mut guard = self.active_runs.lock().expect("sql active_runs mutex");
-                if let Some(curr) = guard.get(&track_key)
-                    && Arc::ptr_eq(curr, &handle)
-                {
-                    guard.remove(&track_key);
-                }
-            }
-
-            let elapsed = started.elapsed().as_millis() as u64;
-            let exec = match exec {
-                Ok(out) => out,
-                Err(err) => return failed_sql_run("sqlite", elapsed, "engine-load-failed", &err),
-            };
-            if exec.stopped {
-                return failed_sql_run("sqlite", elapsed, "cancelled", "Query cancelled.");
-            }
-            if exec.timed_out {
-                return failed_sql_run("sqlite", elapsed, "timeout", "SQLite query timed out.");
-            }
-            if exec.stdout_truncated {
-                return failed_sql_run(
-                    "sqlite",
-                    elapsed,
-                    "too-large",
-                    "SQLite query result exceeded 4 MiB limit.",
-                );
-            }
-            if exec.exit_code == 0 {
-                let output = exec.stdout.trim();
-                // A statement without rows prints nothing at all.
-                let parsed = if output.is_empty() {
-                    Ok(Vec::new())
-                } else {
-                    serde_json::from_str::<Vec<Value>>(output)
-                };
-                let Ok(rows) = parsed else {
-                    return failed_sql_run(
-                        "sqlite",
-                        elapsed,
-                        "sql-error",
-                        "SQLite returned output that is not a single result. Run one statement at a time.",
-                    );
-                };
-                let columns: Vec<Value> = rows
-                    .first()
-                    .and_then(Value::as_object)
-                    .map(|obj| {
-                        obj.keys()
-                            .map(|k| json!({ "name": k, "type": "TEXT" }))
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                let row_count = rows.len();
-                return json!({
-                    "status": "success",
-                    "engine": "sqlite",
-                    "columns": columns,
-                    "rows": rows,
-                    "rowCount": row_count,
-                    "tooLarge": false,
-                    "rowCountIsLowerBound": false,
-                    "hasMore": false,
-                    "durationMs": elapsed,
-                });
-            }
-            let msg = exec.stderr.trim();
-            return failed_sql_run(
-                "sqlite",
-                elapsed,
-                "sql-error",
-                if msg.is_empty() {
-                    "SQLite query failed."
-                } else {
-                    msg
-                },
-            );
-        }
-
+        let engine = conn["engine"].as_str().unwrap_or("postgres");
         failed_sql_run(
             engine,
-            started.elapsed().as_millis() as u64,
             "engine-load-failed",
-            &format!("Native {engine} query driver is not yet wired in the Rust desktop shell."),
+            &format!("Native {engine} queries are not yet wired in the Rust desktop shell."),
         )
-    }
-
-    fn import_env(&self, args: &[Value]) -> Value {
-        let Some(root_id) = args
-            .first()
-            .and_then(Value::as_str)
-            .filter(|s| !s.is_empty())
-        else {
-            return json!({ "canceled": false, "found": [], "skipped": 0 });
-        };
-        let Ok(resolved) = self.sandbox.resolve_capability_path(root_id, ".env") else {
-            return json!({ "canceled": false, "found": [], "skipped": 0 });
-        };
-        let Ok(meta) = fs::metadata(&resolved.absolute_path) else {
-            return json!({ "canceled": false, "found": [], "skipped": 0 });
-        };
-        if meta.len() > MAX_ENV_FILE_BYTES {
-            return json!({
-                "canceled": false,
-                "found": [],
-                "skipped": 0,
-                "error": "unreadable",
-            });
-        }
-        let Ok(raw) = fs::read_to_string(&resolved.absolute_path) else {
-            return json!({
-                "canceled": false,
-                "found": [],
-                "skipped": 0,
-                "error": "unreadable",
-            });
-        };
-        let mut found = Vec::new();
-        let mut skipped: usize = 0;
-        for line in raw.lines() {
-            let trimmed = line.trim();
-            if trimmed.is_empty() || trimmed.starts_with('#') {
-                continue;
-            }
-            let Some((k, v)) = trimmed.split_once('=') else {
-                continue;
-            };
-            let key = k.trim();
-            let val = v.trim().trim_matches(['"', '\'']);
-            if !(val.starts_with("postgres://")
-                || val.starts_with("postgresql://")
-                || val.starts_with("mysql://"))
-            {
-                continue;
-            }
-            if found.len() >= MAX_SAVED_CONNECTIONS {
-                skipped += 1;
-                continue;
-            }
-            match parse_env_connection_candidate(key, val) {
-                Some(candidate) => found.push(candidate),
-                None => skipped += 1,
-            }
-        }
-        json!({
-            "canceled": false,
-            "found": found,
-            "skipped": skipped,
-        })
     }
 
     fn export_catalog(&self) -> Value {
@@ -1257,53 +981,7 @@ fn same_connection_target(prev: &Value, next: &Map<String, Value>) -> bool {
     TARGET_KEYS.iter().all(|k| prev.get(*k) == next.get(*k))
 }
 
-fn parse_env_connection_candidate(key: &str, raw_url: &str) -> Option<Value> {
-    let parsed = Url::parse(raw_url).ok()?;
-    let engine = match parsed.scheme() {
-        "postgres" | "postgresql" => "postgres",
-        "mysql" => "mysql",
-        _ => return None,
-    };
-    let host = parsed.host_str()?.trim();
-    if host.is_empty() {
-        return None;
-    }
-    let port = parsed
-        .port()
-        .unwrap_or_else(|| default_port_for_engine(engine));
-    let database = parsed.path().trim_start_matches('/');
-    let user = parsed.username();
-
-    let mut draft = Map::new();
-    draft.insert(
-        "name".to_string(),
-        Value::String(if key.is_empty() {
-            host.to_string()
-        } else {
-            key.to_string()
-        }),
-    );
-    draft.insert("engine".to_string(), Value::String(engine.to_string()));
-    draft.insert("host".to_string(), Value::String(host.to_string()));
-    draft.insert("port".to_string(), json!(port));
-    if !database.is_empty() {
-        draft.insert("database".to_string(), Value::String(database.to_string()));
-    }
-    if !user.is_empty() {
-        draft.insert("user".to_string(), Value::String(user.to_string()));
-    }
-    draft.insert("readOnly".to_string(), Value::Bool(true));
-    draft.insert(
-        "passwordMode".to_string(),
-        Value::String("session".to_string()),
-    );
-    Some(json!({
-        "draft": Value::Object(draft),
-        "origin": key,
-    }))
-}
-
-fn failed_sql_run(engine: &str, duration_ms: u64, status: &str, message: &str) -> Value {
+fn failed_sql_run(engine: &str, status: &str, message: &str) -> Value {
     json!({
         "status": status,
         "engine": engine,
@@ -1313,7 +991,7 @@ fn failed_sql_run(engine: &str, duration_ms: u64, status: &str, message: &str) -
         "tooLarge": false,
         "rowCountIsLowerBound": false,
         "hasMore": false,
-        "durationMs": duration_ms,
+        "durationMs": 0,
         "errorMessage": message,
     })
 }
@@ -1435,7 +1113,6 @@ fn read_ssh_alias_from_str(alias: &str, raw: &str) -> Option<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::process::Command;
     use std::time::UNIX_EPOCH;
 
     use crate::fs_ops::NativeDialogBackend;
@@ -1567,22 +1244,12 @@ mod tests {
             .unwrap();
         assert_eq!(imp_file["found"], json!([]));
 
-        // import-env returns SqlDbImportResult with candidates and no password.
-        fs::write(
-            proj.join(".env"),
-            "DATABASE_URL=postgres://alice:s3cret@db.example.com:5432/app\n",
-        )
-        .expect("env");
+        // Nothing is imported or run here, and neither may look like an empty success.
         let imp_env = svc
             .handle_invoke("sql-db:import-env", &[json!(root_id)])
             .unwrap()
             .unwrap();
-        assert_eq!(imp_env["canceled"], false);
-        assert_eq!(imp_env["found"].as_array().unwrap().len(), 1);
-        assert_eq!(imp_env["found"][0]["origin"], "DATABASE_URL");
-        assert_eq!(imp_env["found"][0]["draft"]["engine"], "postgres");
-        assert_eq!(imp_env["found"][0]["draft"]["host"], "db.example.com");
-        assert!(!imp_env.to_string().contains("s3cret"));
+        assert_eq!(imp_env["error"], "unreadable");
 
         let catalog = svc.handle_invoke("sql-db:catalog", &[]).unwrap().unwrap();
         assert_eq!(catalog["used"], 1);
@@ -1690,117 +1357,24 @@ Match host other
     }
 
     #[test]
-    fn sqlite_execute_blocks_dot_commands_attach_and_flag_injection() {
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .expect("clock")
-            .as_nanos();
-        let user_data = env::temp_dir().join(format!("lingua-sql-lite-{nanos}"));
-        let proj = env::temp_dir().join(format!("lingua-sql-lite-db-{nanos}"));
-        fs::create_dir_all(&proj).expect("proj");
-        let db_path = proj.join("sample.db");
-
+    fn queries_report_that_no_engine_is_wired() {
+        let user_data = env::temp_dir().join(format!("lingua-sql-run-{}", generate_uuid_v4()));
         let sandbox = Arc::new(FsSandbox::new(&user_data));
         let dialogs: Arc<dyn DialogBackend> = Arc::new(NativeDialogBackend::new(None));
         let svc = SqlService::new(user_data.clone(), sandbox, dialogs);
-
-        // Flag-like path rejected cleanly.
-        let flag_saved = svc
-            .handle_invoke(
-                "sql-db:save",
-                &[json!({ "engine": "sqlite", "name": "Flag", "path": "-cmd" })],
-            )
-            .unwrap()
-            .unwrap();
-        let flag_id = flag_saved["connection"]["id"].as_str().unwrap().to_string();
-        let flag_res = svc
-            .handle_invoke(
-                "sql-db:execute",
-                &[json!("r-flag"), json!(flag_id), json!(".shell echo pwned")],
-            )
-            .unwrap()
-            .unwrap();
-        assert_eq!(flag_res["status"], "blocked-target");
-
-        if let Some(sqlite_bin) = find_executable("sqlite3") {
-            let init = Command::new(&sqlite_bin)
-                .arg(&db_path)
-                .arg("CREATE TABLE items(id INT, label TEXT); INSERT INTO items VALUES (1, 'ok');")
-                .status();
-            if init.is_ok_and(|s| s.success()) {
-                let saved = svc
-                    .handle_invoke(
-                        "sql-db:save",
-                        &[json!({
-                            "engine": "sqlite",
-                            "name": "Sample",
-                            "path": db_path.to_string_lossy()
-                        })],
-                    )
-                    .unwrap()
-                    .unwrap();
-                let cid = saved["connection"]["id"].as_str().unwrap().to_string();
-
-                let test_ok = svc
-                    .handle_invoke("sql-db:test", &[json!({ "connectionId": cid })])
-                    .unwrap()
-                    .unwrap();
-                assert_eq!(test_ok["ok"], true);
-                assert!(test_ok["totalMs"].is_u64());
-
-                // Valid query works via `path` field.
-                let ok_res = svc
-                    .handle_invoke(
-                        "sql-db:execute",
-                        &[
-                            json!("r1"),
-                            json!(cid),
-                            json!("SELECT id, label FROM items;"),
-                        ],
-                    )
-                    .unwrap()
-                    .unwrap();
-                assert_eq!(ok_res["status"], "success");
-                assert_eq!(ok_res["rowCount"], 1);
-                assert_eq!(ok_res["rows"][0]["label"], "ok");
-
-                // Several results are not one JSON document, so they must not look empty.
-                let multi_res = svc
-                    .handle_invoke(
-                        "sql-db:execute",
-                        &[json!("r-multi"), json!(cid), json!("SELECT 1; SELECT 2;")],
-                    )
-                    .unwrap()
-                    .unwrap();
-                assert_eq!(multi_res["status"], "sql-error");
-
-                // Dot-command rejected.
-                let dot_res = svc
-                    .handle_invoke(
-                        "sql-db:execute",
-                        &[json!("r2"), json!(cid), json!(".shell echo NOPE")],
-                    )
-                    .unwrap()
-                    .unwrap();
-                assert_eq!(dot_res["status"], "sql-error");
-
-                // ATTACH DATABASE rejected in -safe mode.
-                let attach_sql = format!(
-                    "ATTACH DATABASE '{}' AS other; SELECT 1;",
-                    db_path.to_string_lossy()
-                );
-                let attach_res = svc
-                    .handle_invoke(
-                        "sql-db:execute",
-                        &[json!("r3"), json!(cid), json!(attach_sql)],
-                    )
-                    .unwrap()
-                    .unwrap();
-                assert_eq!(attach_res["status"], "sql-error");
-            }
-        }
-
+        fs::create_dir_all(&user_data).unwrap();
+        let db_path = user_data.join("sample.db");
+        fs::write(&db_path, "").unwrap();
+        let draft = json!({ "engine": "sqlite", "name": "Sample", "path": db_path });
+        let saved = svc.handle_invoke("sql-db:save", &[draft]).unwrap().unwrap();
+        let args = [
+            json!("r1"),
+            saved["connection"]["id"].clone(),
+            json!("SELECT 1"),
+        ];
+        let run = svc.handle_invoke("sql-db:execute", &args).unwrap().unwrap();
+        assert_eq!(run["status"], "engine-load-failed");
+        assert_eq!(run["engine"], "sqlite");
         let _ = fs::remove_dir_all(&user_data);
-        let _ = fs::remove_dir_all(&proj);
     }
 }

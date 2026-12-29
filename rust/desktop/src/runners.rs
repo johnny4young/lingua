@@ -1493,13 +1493,13 @@ fn node_module_type(source: &str, file: Option<&Path>) -> Option<&'static str> {
     (manifest["type"] == "module" && !looks_common_js(source)).then_some("module")
 }
 
-pub(crate) struct BoundedOutput {
-    pub(crate) stdout: String,
-    pub(crate) stderr: String,
-    pub(crate) exit_code: i32,
-    pub(crate) timed_out: bool,
-    pub(crate) stopped: bool,
-    pub(crate) stdout_truncated: bool,
+struct BoundedOutput {
+    stdout: String,
+    stderr: String,
+    exit_code: i32,
+    timed_out: bool,
+    stopped: bool,
+    stdout_truncated: bool,
 }
 
 impl BoundedOutput {
@@ -1538,7 +1538,7 @@ fn run_command_bounded(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn run_command_bounded_limit(
+fn run_command_bounded_limit(
     bin: &Path,
     args: &[&str],
     cwd: Option<&Path>,

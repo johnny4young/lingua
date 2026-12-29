@@ -43,15 +43,15 @@ Known gaps against the Electron app:
 - The native save and discard buttons and the delete dialog are always in English.
 - The macOS Edit menu, and the clipboard shortcuts that depend on it, are
   unconfirmed.
-- Go/Rust DAP stepping, native DuckDB local SQL (falls back cleanly to
-  DuckDB-WASM via `sql-local:status`; folder mounts are metadata-only), and
-  non-SQLite database engines (`.duckdb` files, Postgres, MySQL, SQL Server,
-  ClickHouse, Turso/libSQL, Neon, D1), SQL introspection, result streaming,
-  write estimation, row edits, remote staging, file import, SSH tunnels, and
-  keychain-backed SQL secrets are not yet wired in the Rust shell (SQLite
-  read-only CLI execution in `-safe` mode, persisted connection catalog with
-  session-only secrets, `.env` import, TCP/file test diagnostics, Python `bdb`
-  debugging, dependencies, and native utility pop-out windows are implemented).
+- Go and Rust debugging has no DAP stepping. Python steps through an embedded
+  `bdb` driver.
+- Local SQL has no native DuckDB engine. `sql-local:status` reports it as
+  unavailable, so the renderer uses DuckDB-WASM, and folder mounts are metadata
+  only.
+- Database connections can be saved, exported and tested, but no engine runs
+  their queries, SQLite included. A test checks the file, or DNS and TCP. There
+  is no introspection, streaming, write estimate, row edit, remote staging, file
+  or `.env` import, or SSH tunnel, and passwords last only for the session.
 
 ## Before a promotion decision
 

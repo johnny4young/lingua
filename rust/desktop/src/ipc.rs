@@ -187,7 +187,6 @@ impl DesktopState {
         self.http.stop_all();
         self.dependencies.stop_all();
         self.debugger.stop_all();
-        self.sql.stop_all();
         self.utility_popout.close_all();
     }
 }
