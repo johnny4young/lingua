@@ -5,6 +5,7 @@
  * Workers KV namespace. Used by:
  *   - /trials/start         (per-IP, 3/day)
  *   - /education/start      (per-IP, 3/day)
+ *   - /education/renew      (per-IP and per-email, 3/day)
  *   - /licenses/recover/start (per-IP, 3/day; per-email check
  *                             also fires upstream)
  *

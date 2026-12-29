@@ -30,6 +30,7 @@ import paidLicenseTemplate from '../emails/paidLicense.html';
 import trialTemplate from '../emails/trial.html';
 import educationConfirmationTemplate from '../emails/educationConfirmation.html';
 import educationTokenTemplate from '../emails/educationToken.html';
+import educationRenewalConfirmationTemplate from '../emails/educationRenewalConfirmation.html';
 import educationRenewalTemplate from '../emails/educationRenewal.html';
 import recoveryConfirmationTemplate from '../emails/recoveryConfirmation.html';
 import recoveryTokenTemplate from '../emails/recoveryToken.html';
@@ -372,6 +373,36 @@ export async function sendEducationConfirmationEmail(
     fromName: input.fromName,
     apiKey: input.apiKey,
     subject: 'Confirm your Lingua Education plan',
+    html,
+    text,
+    fetchImpl: input.fetchImpl,
+  });
+}
+
+export async function sendEducationRenewalConfirmationEmail(
+  input: SendEducationConfirmationEmailInput
+): Promise<ResendResult> {
+  const html = renderEmailFromTemplate(educationRenewalConfirmationTemplate, {
+    issuedTo: escapeHtml(input.issuedTo),
+    confirmLink: input.confirmLink,
+  });
+  const text = [
+    `Hi ${input.issuedTo},`,
+    '',
+    'A renewal of your Lingua Pro Education plan was requested. Click the link',
+    'below to confirm — once confirmed, we will email you the new token:',
+    '',
+    input.confirmLink,
+    '',
+    'This link expires in 24 hours and can only be used once.',
+    'If you did not request this, ignore this email.',
+  ].join('\n');
+  return postToResend({
+    to: input.to,
+    fromEmail: input.fromEmail,
+    fromName: input.fromName,
+    apiKey: input.apiKey,
+    subject: 'Confirm your Lingua Education renewal',
     html,
     text,
     fetchImpl: input.fetchImpl,

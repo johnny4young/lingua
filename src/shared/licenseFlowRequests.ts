@@ -12,7 +12,7 @@ import type {
   EducationRenewFailureReason,
   EducationRenewInput,
   EducationRenewResult,
-  EducationRenewSuccess,
+  EducationRenewPending,
   EducationStartFailureReason,
   EducationStartInput,
   EducationStartPending,
@@ -165,6 +165,10 @@ const EDUCATION_RENEW_REASONS = [
   'not-educational',
   'unknown-license',
   'email-mismatch',
+  'license-refunded',
+  'renewal-too-early',
+  'rate-limited',
+  'confirmation-email-failed',
   'not-implemented',
 ] as const satisfies readonly EducationRenewFailureReason[];
 
@@ -179,14 +183,15 @@ export async function requestEducationRenew(
   const { response, body } = result;
 
   if (response.status >= 500) return serverError(response);
-  if (response.ok && body?.ok === true) {
-    return body as unknown as EducationRenewSuccess;
+  if (response.ok && body?.ok === true && body.pending === true) {
+    return body as unknown as EducationRenewPending;
   }
   return {
     ok: false,
     reason: pickReason(body?.reason, EDUCATION_RENEW_REASONS),
     message: readMessage(body),
     issues: readIssues(body),
+    retryAfter: typeof body?.retryAfter === 'number' ? body.retryAfter : undefined,
   };
 }
 
