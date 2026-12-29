@@ -528,16 +528,18 @@ fn dispatch_invoke(
         "plugins:list" => Ok(Value::Array(Vec::new())),
         "utility-popout:list-open" => Ok(Value::Array(Vec::new())),
         "fs:revoke-root" => {
+            // Revoked first, so nothing can start for the project while its services stop.
+            let revoked = state
+                .fs
+                .handle_invoke(channel, args)
+                .unwrap_or(Ok(Value::Bool(false)));
             if let Some(root_id) = args.first().and_then(Value::as_str) {
                 state.terminal.stop_for_root(root_id);
                 state.lsp.stop_for_root(root_id);
                 state.local_mcp.stop_for_root(root_id);
                 state.project_tests.stop_for_root(root_id);
             }
-            state
-                .fs
-                .handle_invoke(channel, args)
-                .unwrap_or(Ok(Value::Bool(false)))
+            revoked
         }
         "desktop-smoke:get-config" => Ok(Value::Null),
         "desktop-smoke:get-offline-blocks" => Ok(Value::Array(Vec::new())),
@@ -732,6 +734,34 @@ mod tests {
         assert!(resp.is_none());
         assert_eq!(action, IpcAction::Quit(0));
 
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_revoked_project_is_unusable_before_its_services_stop() {
+        use std::sync::OnceLock;
+        let (_, dir) = test_state();
+        let project = dir.join("project");
+        fs::create_dir_all(&project).unwrap();
+        let sandbox: Arc<OnceLock<(Arc<FsSandbox>, String)>> = Arc::new(OnceLock::new());
+        let usable_at_stop = Arc::new(Mutex::new(None));
+        let (known, seen) = (Arc::clone(&sandbox), Arc::clone(&usable_at_stop));
+        let push: PushSender = Arc::new(move |_, payload| {
+            if payload["reason"] == "project-revoked" {
+                let (sandbox, root_id) = known.get().unwrap();
+                *seen.lock().unwrap() = Some(sandbox.resolve_capability_path(root_id, "").is_ok());
+            }
+        });
+        let dialogs = Arc::new(crate::fs_ops::NativeDialogBackend::new(None));
+        let state = DesktopState::new(dir.join("data"), None, push, dialogs);
+        let (root_id, _) = state.fs.sandbox.mint_root(&project);
+        let _ = sandbox.set((Arc::clone(&state.fs.sandbox), root_id.clone()));
+        let acknowledged = json!([root_id, { "readOnlySourceAccess": true }]);
+        let started = invoke(&state, 1, "local-mcp:start", acknowledged);
+        assert_eq!(started["value"]["ok"], true, "{started}");
+        let revoked = invoke(&state, 2, "fs:revoke-root", json!([root_id]));
+        assert_eq!(revoked["value"], true, "{revoked}");
+        assert_eq!(*usable_at_stop.lock().unwrap(), Some(false));
         let _ = fs::remove_dir_all(&dir);
     }
 }

@@ -239,14 +239,25 @@ impl LspService {
 
     pub fn stop_for_root(&self, root_id: &str) {
         for lang in [LspLanguage::Rust, LspLanguage::Go] {
-            let requested = self
-                .state(lang)
+            let state = self.state(lang);
+            let requested = state
                 .requested_root
                 .lock()
                 .expect("lsp root mutex")
                 .take_if(|requested| requested == root_id);
             if requested.is_some() {
                 let _ = self.stop(lang);
+                continue;
+            }
+            // A failed start for another project leaves the earlier server running.
+            let running = state
+                .slot
+                .lock()
+                .expect("lsp slot mutex")
+                .take_if(|proc| proc.root_id.as_deref() == Some(root_id));
+            if let Some(proc) = running {
+                proc.stop();
+                self.set_status(lang, json!({ "kind": "stopped" }));
             }
         }
     }
@@ -365,6 +376,8 @@ impl LspService {
 
     fn start(&self, lang: LspLanguage, args: &[Value]) -> Value {
         let state = self.state(lang);
+        // Read before anything else, so a stop or a revoked project always cancels this start.
+        let stops = state.stops.load(Ordering::SeqCst);
         let _lifecycle = state.lifecycle.lock().expect("lsp lifecycle mutex");
         let root_id = args
             .first()
@@ -396,7 +409,7 @@ impl LspService {
             );
         };
 
-        self.launch(lang, &bin, root_id, cwd)
+        self.launch(lang, &bin, root_id, cwd, stops)
     }
 
     fn launch(
@@ -405,9 +418,9 @@ impl LspService {
         bin: &Path,
         root_id: Option<String>,
         cwd: Option<PathBuf>,
+        stops: u64,
     ) -> Value {
         let state = self.state(lang);
-        let stops = state.stops.load(Ordering::SeqCst);
         let is_stopped = || state.stops.load(Ordering::SeqCst) != stops;
         // Stop any existing server first.
         if let Some(prev) = state.slot.lock().expect("lsp slot mutex").take() {
@@ -951,6 +964,7 @@ process.stdin.on('data', d => { buf = Buffer.concat([buf, d]);
             &server,
             Some(root_id),
             Some(project.clone()),
+            0,
         );
         assert_eq!(
             status,
@@ -993,7 +1007,7 @@ process.stdin.on('data', d => { buf = Buffer.concat([buf, d]);
         let sandbox = Arc::new(FsSandbox::new(&env::temp_dir().join("lingua-lsp-none")));
         let svc = LspService::new(sandbox, Arc::new(|_, _| {}));
         for _ in 0..10 {
-            let status = svc.launch(LspLanguage::Go, Path::new("/usr/bin/true"), None, None);
+            let status = svc.launch(LspLanguage::Go, Path::new("/usr/bin/true"), None, None, 0);
             assert_eq!(status["kind"], "startup-failed", "{status}");
             thread::sleep(Duration::from_millis(10));
             assert_eq!(svc.status(LspLanguage::Go), status);
@@ -1017,7 +1031,7 @@ process.stdin.on('data', d => { buf = Buffer.concat([buf, d]);
         let sandbox = Arc::new(FsSandbox::new(&base.join("data")));
         let svc = LspService::new(sandbox, Arc::new(|_, _| {}));
         for _ in 0..8 {
-            svc.launch(LspLanguage::Go, &base.join("server"), None, None);
+            svc.launch(LspLanguage::Go, &base.join("server"), None, None, 0);
             thread::sleep(Duration::from_millis(150));
             assert_ne!(svc.status(LspLanguage::Go)["kind"], "running");
         }
@@ -1033,7 +1047,7 @@ process.stdin.on('data', d => { buf = Buffer.concat([buf, d]);
         let svc = LspService::new(sandbox, Arc::new(|_, _| {}));
         thread::scope(|scope| {
             let start =
-                scope.spawn(|| svc.launch(LspLanguage::Go, &base.join("server"), None, None));
+                scope.spawn(|| svc.launch(LspLanguage::Go, &base.join("server"), None, None, 0));
             thread::sleep(Duration::from_millis(400));
             svc.stop(LspLanguage::Go);
             assert_eq!(start.join().unwrap()["kind"], "stopped");
@@ -1092,6 +1106,17 @@ process.stdin.on('data', d => { buf = Buffer.concat([buf, d]);
             assert_eq!(restarted["kind"], "running", "{restarted}");
             assert!(began.elapsed() < quick, "{:?}", began.elapsed());
 
+            // A stop while the start still waits to publish its project.
+            let held = svc.go.requested_root.lock().unwrap();
+            let late = scope.spawn(|| svc.start(LspLanguage::Go, &[json!(root_id)]));
+            while svc.go.lifecycle.try_lock().is_ok() {
+                thread::yield_now();
+            }
+            svc.stop(LspLanguage::Go);
+            drop(held);
+            assert_eq!(late.join().unwrap()["kind"], "stopped");
+            assert_eq!(svc.restart(LspLanguage::Go)["kind"], "running");
+
             let uri = Url::from_file_path(project.join("main.go"))
                 .unwrap()
                 .to_string();
@@ -1110,5 +1135,29 @@ process.stdin.on('data', d => { buf = Buffer.concat([buf, d]);
         for lang in [LspLanguage::Rust, LspLanguage::Go] {
             assert_eq!(svc.status(lang)["kind"], "stopped");
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn revoking_a_project_stops_its_server_after_another_start_failed() {
+        let base = env::temp_dir().join(format!("lingua-lsp-revoke-{}", std::process::id()));
+        install_fake_server(&base.join("server"), "normal");
+        let sandbox = Arc::new(FsSandbox::new(&base.join("data")));
+        let (root_id, _) = sandbox.mint_root(&base);
+        let svc = LspService::new(sandbox, Arc::new(|_, _| {}));
+        let status = svc.launch(
+            LspLanguage::Go,
+            &base.join("server"),
+            Some(root_id.clone()),
+            Some(base.clone()),
+            0,
+        );
+        assert_eq!(status["kind"], "running", "{status}");
+        let failed = svc.start(LspLanguage::Go, &[json!("unknown-root")]);
+        assert_eq!(failed["kind"], "startup-failed");
+        svc.stop_for_root(&root_id);
+        assert!(svc.go.slot.lock().unwrap().is_none());
+        assert_eq!(svc.status(LspLanguage::Go)["kind"], "stopped");
+        let _ = fs::remove_dir_all(&base);
     }
 }
