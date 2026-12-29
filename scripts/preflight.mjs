@@ -50,6 +50,11 @@ export const GATES = [
       ['pnpm', 'run', 'check:rust-cli'],
     ],
   },
+  {
+    name: 'rust-desktop',
+    full: true,
+    steps: [['pnpm', 'run', 'check:rust-desktop']],
+  },
 ];
 
 export function selectGates(gates, { full = false, only = [] } = {}) {
@@ -128,8 +133,8 @@ function printHelp() {
   console.log(`Usage: pnpm run preflight [--full] [--only <gate,...>] [--jobs <n>]
 
 Runs the static CI gates locally and reports every failure, not only the first.
---full adds the web build and performance budget. The pre-push hook runs the
-default set; skip it once with git push --no-verify.
+--full adds the web build/budget and Rust CLI/desktop gates. The pre-push hook runs
+the default set; skip it once with git push --no-verify.
 
 Gates: ${GATES.map((gate) => `${gate.name}${gate.full ? ' (full)' : ''}`).join(', ')}`);
 }

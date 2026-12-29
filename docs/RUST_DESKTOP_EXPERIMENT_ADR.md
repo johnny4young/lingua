@@ -25,10 +25,11 @@ migration.
 
 ## Current state
 
-- No hosted CI job builds, lints or tests `rust/desktop`. CI only checks its
-  dependency licenses and that its generated bridge file is current.
-- It has only been run on macOS. Nothing here shows that it works on Windows or
-  Linux.
+- Hosted CI (`rust-desktop` on Linux and `windows-path-hardening` on Windows)
+  checks `wry-bridge.js` drift, `cargo fmt --check`, `cargo clippy -D warnings`,
+  and `cargo test` for `rust/desktop`, in addition to license auditing.
+- Live WebView `--smoke-probe` has been verified on macOS; interactive GUI
+  parity on Windows and Linux still needs manual confirmation.
 - No startup, memory or size comparison with Electron is recorded here, so this
   ADR claims no gain.
 
@@ -42,8 +43,15 @@ Known gaps against the Electron app:
 - The native save and discard buttons and the delete dialog are always in English.
 - The macOS Edit menu, and the clipboard shortcuts that depend on it, are
   unconfirmed.
-- Debuggers, remote and native local SQL, dependency installation and utility
-  pop-out windows have no native handlers.
+- Go and Rust debugging has no DAP stepping. Python steps through an embedded
+  `bdb` driver.
+- Local SQL has no native DuckDB engine. `sql-local:status` reports it as
+  unavailable, so the renderer uses DuckDB-WASM, and folder mounts are metadata
+  only.
+- Database connections can be saved, exported and tested, but no engine runs
+  their queries, SQLite included. A test checks the file, or DNS and TCP, and
+  does not cover SSH or Cloudflare D1. There is no introspection, streaming, write estimate, row edit, remote staging, file
+  or `.env` import, or SSH tunnel, and passwords last only for the session.
 
 ## Before a promotion decision
 

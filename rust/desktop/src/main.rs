@@ -1,4 +1,6 @@
 mod bundle_ops;
+mod debugger_ops;
+mod dependencies_ops;
 mod fs_ops;
 mod fs_permissions;
 mod git_ops;
@@ -11,10 +13,13 @@ mod project_tests;
 mod protocol;
 mod runners;
 mod secrets_ops;
+mod sql_ops;
 mod terminal_ops;
 mod utf8_stream;
+mod utility_popout;
 
 use std::borrow::Cow;
+use std::collections::HashMap;
 use std::env;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, mpsc};
@@ -35,10 +40,11 @@ use crate::fs_ops::{
 };
 use crate::ipc::{
     DesktopState, IpcAction, SmokeProbeConfig, begin_lsp_request, desktop_platform_name,
-    detect_system_languages, handle_wire_message,
+    detect_system_languages, handle_wire_message_from,
 };
 use crate::lsp_ops::LspArrival;
 use crate::protocol::{DESKTOP_RENDERER_SCHEME, RENDERER_ENTRY_URL, handle_protocol_request};
+use crate::utility_popout::PopoutWindowHost;
 
 const WRY_BRIDGE_SCRIPT: &str = include_str!("wry-bridge.js");
 
@@ -106,14 +112,18 @@ const SMOKE_PROBE_SCRIPT: &str = r#"
       const badLicense = await window.lingua.license.applyToken('bad.token');
       const lspGoStatus = await window.lingua.lsp.go.status();
       const lspRustStatus = await window.lingua.lsp.rust.status();
-      let unportedRejected = false;
-      try {
-        await window.lingua.db.catalog();
-      } catch (err) {
-        unportedRejected = String(err && err.message ? err.message : err).startsWith(
-          'NOT_IMPLEMENTED:'
-        );
-      }
+      const scratchpadList = await window.lingua.dependencies.scratchpad.list();
+      const invalidPopout = await window.lingua.utilityPopout.open('not-a-tool');
+      const sqlLocalStatus = await window.lingua.sqlLocal.status();
+      const sqlCatalog = await window.lingua.db.catalog();
+      const pyDbgUnapproved = await window.lingua.pythonDebugger.start({
+        tabId: 'probe-tab',
+        source: 'x = 1\n',
+        fileName: 'main.py',
+        rootId: 'unapproved-probe-root',
+        breakpoints: [],
+        watches: [],
+      });
       const ok =
         mounted &&
         appInfo &&
@@ -167,7 +177,19 @@ const SMOKE_PROBE_SCRIPT: &str = r#"
         lspGoStatus.kind === 'unknown' &&
         lspRustStatus &&
         typeof lspRustStatus.kind === 'string' &&
-        unportedRejected &&
+        scratchpadList &&
+        Array.isArray(scratchpadList.packages) &&
+        invalidPopout &&
+        invalidPopout.ok === false &&
+        invalidPopout.reason === 'invalid-utility' &&
+        sqlLocalStatus &&
+        sqlLocalStatus.available === false &&
+        sqlCatalog &&
+        Array.isArray(sqlCatalog.connections) &&
+        sqlCatalog.vault === 'session' &&
+        pyDbgUnapproved &&
+        pyDbgUnapproved.kind === 'error' &&
+        pyDbgUnapproved.reason === 'unapproved-path' &&
         errors.length === 0;
 
       window.ipc.postMessage(
@@ -200,7 +222,11 @@ const SMOKE_PROBE_SCRIPT: &str = r#"
             badLicense,
             lspGoKind: lspGoStatus ? lspGoStatus.kind : null,
             lspRustKind: lspRustStatus ? lspRustStatus.kind : null,
-            unportedRejected,
+            scratchpadCount: scratchpadList ? scratchpadList.packages.length : null,
+            invalidPopout,
+            sqlLocalAvailable: sqlLocalStatus ? sqlLocalStatus.available : null,
+            sqlCatalogVault: sqlCatalog ? sqlCatalog.vault : null,
+            pyDbgUnapproved,
             consoleErrors: errors,
           },
         })
@@ -232,8 +258,79 @@ const MAX_CONCURRENT_IPC_WORKERS: usize = 32;
 
 enum UserEvent {
     DeliverJs(String),
+    DeliverPopoutJs {
+        utility_id: String,
+        script: String,
+    },
+    BroadcastPushJs(String),
     RunMainThread(Box<dyn FnOnce() + Send>),
+    PopoutOpen {
+        utility_id: String,
+        always_on_top: bool,
+        reply: mpsc::SyncSender<bool>,
+    },
+    PopoutPin {
+        utility_id: String,
+        always_on_top: bool,
+        reply: mpsc::SyncSender<bool>,
+    },
+    PopoutTitle {
+        utility_id: String,
+        title: String,
+    },
+    FocusMain(mpsc::SyncSender<bool>),
+    CloseAllPopouts,
     Exit(i32),
+}
+
+struct TaoPopoutHost {
+    proxy: tao::event_loop::EventLoopProxy<UserEvent>,
+}
+
+impl PopoutWindowHost for TaoPopoutHost {
+    fn open_or_focus(&self, utility_id: &str, always_on_top: bool) -> bool {
+        let (tx, rx) = mpsc::sync_channel(1);
+        if self
+            .proxy
+            .send_event(UserEvent::PopoutOpen {
+                utility_id: utility_id.to_string(),
+                always_on_top,
+                reply: tx,
+            })
+            .is_err()
+        {
+            return false;
+        }
+        rx.recv_timeout(Duration::from_secs(5)).unwrap_or(false)
+    }
+
+    fn set_always_on_top(&self, utility_id: &str, always_on_top: bool) -> bool {
+        let (tx, rx) = mpsc::sync_channel(1);
+        if self
+            .proxy
+            .send_event(UserEvent::PopoutPin {
+                utility_id: utility_id.to_string(),
+                always_on_top,
+                reply: tx,
+            })
+            .is_err()
+        {
+            return false;
+        }
+        rx.recv_timeout(Duration::from_secs(5)).unwrap_or(false)
+    }
+
+    fn focus_main(&self) -> bool {
+        let (tx, rx) = mpsc::sync_channel(1);
+        if self.proxy.send_event(UserEvent::FocusMain(tx)).is_err() {
+            return false;
+        }
+        rx.recv_timeout(Duration::from_secs(5)).unwrap_or(false)
+    }
+
+    fn close_all(&self) {
+        let _ = self.proxy.send_event(UserEvent::CloseAllPopouts);
+    }
 }
 
 struct LaunchOptions {
@@ -402,6 +499,9 @@ pub fn is_allowed_renderer_url(raw: &str) -> bool {
     if let Some(query) = parsed.query()
         && !query.is_empty()
         && query != "safeMode=1"
+        && !query
+            .strip_prefix("utility-popout=")
+            .is_some_and(utility_popout::is_developer_utility_id)
     {
         return false;
     }
@@ -632,25 +732,72 @@ impl WorkerSemaphore {
     }
 }
 
+/// `set_focus` does nothing on a minimized or hidden window.
+fn bring_to_front(window: &tao::window::Window) {
+    window.set_minimized(false);
+    window.set_visible(true);
+    window.set_focus();
+}
+
+/// Keep a new window only while its opener still waits. After a timeout it was already
+/// reported as unavailable, and nothing would track it.
+fn keep_if_awaited<T>(
+    open: &mut HashMap<String, T>,
+    id: String,
+    item: T,
+    reply: &mpsc::SyncSender<bool>,
+) {
+    if reply.send(true).is_ok() {
+        open.insert(id, item);
+    }
+}
+
+/// Pop-outs only hear about pop-outs. Terminal, project and install output stays in the main window.
+fn push_event(channel: &str, script: String) -> UserEvent {
+    if channel.starts_with("utility-popout:") {
+        UserEvent::BroadcastPushJs(script)
+    } else {
+        UserEvent::DeliverJs(script)
+    }
+}
+
+fn send_deliver_js(
+    proxy: &tao::event_loop::EventLoopProxy<UserEvent>,
+    sender_popout: Option<&str>,
+    script: String,
+) {
+    let event = match sender_popout {
+        Some(utility_id) => UserEvent::DeliverPopoutJs {
+            utility_id: utility_id.to_string(),
+            script,
+        },
+        None => UserEvent::DeliverJs(script),
+    };
+    let _ = proxy.send_event(event);
+}
+
 fn dispatch_wire_body(
     state: &DesktopState,
     proxy: &tao::event_loop::EventLoopProxy<UserEvent>,
     body: &str,
+    sender_popout: Option<&str>,
 ) {
     let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        handle_wire_message(state, body)
+        handle_wire_message_from(state, body, sender_popout)
     }));
     match outcome {
         Ok((response, action)) => {
             if let Some(msg) = response
                 && let Some(js) = build_deliver_js(&msg)
             {
-                let _ = proxy.send_event(UserEvent::DeliverJs(js));
+                send_deliver_js(proxy, sender_popout, js);
             }
-            match action {
-                IpcAction::None => {}
-                IpcAction::Quit(code) => {
-                    let _ = proxy.send_event(UserEvent::Exit(code));
+            if sender_popout.is_none() {
+                match action {
+                    IpcAction::None => {}
+                    IpcAction::Quit(code) => {
+                        let _ = proxy.send_event(UserEvent::Exit(code));
+                    }
                 }
             }
         }
@@ -663,7 +810,7 @@ fn dispatch_wire_body(
                     "error": "Internal desktop host error",
                 });
                 if let Some(js) = build_deliver_js(&err_msg) {
-                    let _ = proxy.send_event(UserEvent::DeliverJs(js));
+                    send_deliver_js(proxy, sender_popout, js);
                 }
             }
         }
@@ -692,7 +839,7 @@ fn main() {
             "payload": payload,
         });
         if let Some(js) = build_deliver_js(&msg) {
-            let _ = push_proxy.send_event(UserEvent::DeliverJs(js));
+            let _ = push_proxy.send_event(push_event(channel, js));
         }
     });
 
@@ -703,11 +850,15 @@ fn main() {
     let dialogs: Arc<dyn DialogBackend> =
         Arc::new(NativeDialogBackend::new(Some(main_thread_dispatcher)));
 
-    let state = Arc::new(DesktopState::new(
+    let popout_host: Arc<dyn PopoutWindowHost> = Arc::new(TaoPopoutHost {
+        proxy: proxy.clone(),
+    });
+    let state = Arc::new(DesktopState::with_popout_host(
         options.user_data_dir.clone(),
         options.smoke_probe.clone(),
         Arc::clone(&push_sender),
         dialogs,
+        popout_host,
     ));
 
     if is_smoke_probe {
@@ -746,10 +897,12 @@ fn main() {
     let renderer_root = Arc::new(options.renderer_dir);
     let protocol_root = Arc::clone(&renderer_root);
     let ipc_state = Arc::clone(&state);
+    let page_debugger = Arc::clone(&state.debugger);
     let ipc_proxy = proxy.clone();
 
     let lanes = IpcLanes::start();
     let worker_sem = Arc::new(WorkerSemaphore::new(MAX_CONCURRENT_IPC_WORKERS));
+    let popout_worker_sem = Arc::clone(&worker_sem);
 
     let init_script = build_initialization_script(is_smoke_probe);
 
@@ -781,6 +934,12 @@ fn main() {
         .with_navigation_handler(|url| is_allowed_navigation(&url))
         .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
         .with_initialization_script(&init_script)
+        .with_on_page_load_handler(move |event, _| {
+            // A reloaded page has forgotten its debug sessions, and nothing else would end them.
+            if matches!(event, wry::PageLoadEvent::Started) {
+                page_debugger.stop_all();
+            }
+        })
         .with_ipc_handler(move |request| {
             let origin_uri = request.uri().to_string();
             if !is_allowed_renderer_url(&origin_uri) {
@@ -824,7 +983,7 @@ fn main() {
                             }
                         });
                     } else {
-                        dispatch_wire_body(&state, &proxy, &body);
+                        dispatch_wire_body(&state, &proxy, &body, None);
                     }
                 });
                 return;
@@ -832,7 +991,7 @@ fn main() {
             let sem = Arc::clone(&worker_sem);
             thread::spawn(move || {
                 sem.acquire();
-                dispatch_wire_body(&state, &proxy, &body);
+                dispatch_wire_body(&state, &proxy, &body, None);
                 sem.release();
             });
         })
@@ -852,14 +1011,32 @@ fn main() {
 
     let close_push = Arc::clone(&push_sender);
     let shutdown_state = Arc::clone(&state);
+    let popout_renderer_root = Arc::clone(&renderer_root);
+    let popout_init_script = build_initialization_script(false);
+    let popout_devtools = options.devtools;
+    let popout_ipc_state = Arc::clone(&state);
+    let popout_proxy = proxy.clone();
+    let mut popouts: HashMap<String, (tao::window::Window, wry::WebView)> = HashMap::new();
 
-    event_loop.run(move |event, _, control_flow| {
+    event_loop.run(move |event, target, control_flow| {
         *control_flow = ControlFlow::Wait;
         match event {
             Event::WindowEvent {
+                window_id,
                 event: WindowEvent::CloseRequested,
                 ..
             } => {
+                if window_id != window.id() {
+                    let closed_id = popouts
+                        .iter()
+                        .find(|(_, (w, _))| w.id() == window_id)
+                        .map(|(k, _)| k.clone());
+                    if let Some(uid) = closed_id {
+                        popouts.remove(&uid);
+                        shutdown_state.utility_popout.notify_closed(&uid);
+                    }
+                    return;
+                }
                 let step = if is_smoke_probe {
                     CloseStep::Close
                 } else {
@@ -869,6 +1046,7 @@ fn main() {
                 };
                 match step {
                     CloseStep::Close => {
+                        popouts.clear();
                         shutdown_state.shutdown();
                         *control_flow = ControlFlow::Exit;
                     }
@@ -882,10 +1060,148 @@ fn main() {
             Event::UserEvent(UserEvent::DeliverJs(script)) => {
                 let _ = webview.evaluate_script(&script);
             }
+            Event::UserEvent(UserEvent::DeliverPopoutJs { utility_id, script }) => {
+                if let Some((_, pop_wv)) = popouts.get(&utility_id) {
+                    let _ = pop_wv.evaluate_script(&script);
+                }
+            }
+            Event::UserEvent(UserEvent::BroadcastPushJs(script)) => {
+                let _ = webview.evaluate_script(&script);
+                for (_, pop_wv) in popouts.values() {
+                    let _ = pop_wv.evaluate_script(&script);
+                }
+            }
             Event::UserEvent(UserEvent::RunMainThread(task)) => {
                 task();
             }
+            Event::UserEvent(UserEvent::PopoutOpen {
+                utility_id,
+                always_on_top,
+                reply,
+            }) => {
+                if let Some((win, _)) = popouts.get(&utility_id) {
+                    win.set_always_on_top(always_on_top);
+                    bring_to_front(win);
+                    let _ = reply.send(true);
+                    return;
+                }
+                let Ok(pop_win) = WindowBuilder::new()
+                    .with_title("Lingua")
+                    .with_inner_size(LogicalSize::new(760.0, 640.0))
+                    .with_min_inner_size(LogicalSize::new(440.0, 420.0))
+                    .with_always_on_top(always_on_top)
+                    .build(target)
+                else {
+                    let _ = reply.send(false);
+                    return;
+                };
+                let proto_root = Arc::clone(&popout_renderer_root);
+                let pop_state = Arc::clone(&popout_ipc_state);
+                let pop_ev_proxy = popout_proxy.clone();
+                let pop_sem = Arc::clone(&popout_worker_sem);
+                let sender_id = utility_id.clone();
+                let title_proxy = popout_proxy.clone();
+                let title_id = utility_id.clone();
+                let pop_url = format!("{}?utility-popout={utility_id}", build_entry_url());
+                let pop_wv_res = WebViewBuilder::new()
+                    .with_custom_protocol(
+                        DESKTOP_RENDERER_SCHEME.into(),
+                        move |_webview_id, request| {
+                            let resp = handle_protocol_request(
+                                &proto_root,
+                                request.method().as_str(),
+                                &request.uri().to_string(),
+                            );
+                            let status = StatusCode::from_u16(resp.status)
+                                .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+                            let mut builder = Response::builder()
+                                .status(status)
+                                .header(header::CONTENT_TYPE, resp.content_type)
+                                .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff");
+                            if let Some(csp) = resp.csp {
+                                builder = builder.header("content-security-policy", csp);
+                            }
+                            builder
+                                .body(Cow::Owned(resp.body))
+                                .unwrap_or_else(|_| Response::new(Cow::Borrowed(b"" as &[u8])))
+                        },
+                    )
+                    .with_navigation_handler(|url| is_allowed_navigation(&url))
+                    .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
+                    .with_initialization_script(&popout_init_script)
+                    .with_document_title_changed_handler(move |title| {
+                        let _ = title_proxy.send_event(UserEvent::PopoutTitle {
+                            utility_id: title_id.clone(),
+                            title,
+                        });
+                    })
+                    .with_ipc_handler(move |request| {
+                        if !is_allowed_renderer_url(&request.uri().to_string()) {
+                            return;
+                        }
+                        let body = request.into_body();
+                        if body.len() > MAX_IPC_BODY_BYTES {
+                            if let Some(id) = extract_invoke_id(&body) {
+                                let err_msg = json!({
+                                    "kind": "response",
+                                    "id": id,
+                                    "ok": false,
+                                    "error": "IPC payload exceeds maximum size",
+                                });
+                                if let Some(js) = build_deliver_js(&err_msg) {
+                                    send_deliver_js(&pop_ev_proxy, Some(&sender_id), js);
+                                }
+                            }
+                            return;
+                        }
+                        let s = Arc::clone(&pop_state);
+                        let p = pop_ev_proxy.clone();
+                        let sem = Arc::clone(&pop_sem);
+                        let uid = sender_id.clone();
+                        thread::spawn(move || {
+                            sem.acquire();
+                            dispatch_wire_body(&s, &p, &body, Some(&uid));
+                            sem.release();
+                        });
+                    })
+                    .with_devtools(popout_devtools)
+                    .with_url(&pop_url)
+                    .build(&pop_win);
+                match pop_wv_res {
+                    Ok(pop_wv) => {
+                        keep_if_awaited(&mut popouts, utility_id, (pop_win, pop_wv), &reply);
+                    }
+                    Err(_) => {
+                        let _ = reply.send(false);
+                    }
+                }
+            }
+            Event::UserEvent(UserEvent::PopoutPin {
+                utility_id,
+                always_on_top,
+                reply,
+            }) => {
+                if let Some((win, _)) = popouts.get(&utility_id) {
+                    win.set_always_on_top(always_on_top);
+                    let _ = reply.send(true);
+                } else {
+                    let _ = reply.send(false);
+                }
+            }
+            Event::UserEvent(UserEvent::PopoutTitle { utility_id, title }) => {
+                if let Some((win, _)) = popouts.get(&utility_id) {
+                    win.set_title(&title);
+                }
+            }
+            Event::UserEvent(UserEvent::FocusMain(reply)) => {
+                bring_to_front(&window);
+                let _ = reply.send(true);
+            }
+            Event::UserEvent(UserEvent::CloseAllPopouts) => {
+                popouts.clear();
+            }
             Event::UserEvent(UserEvent::Exit(code)) => {
+                popouts.clear();
                 shutdown_state.shutdown();
                 *control_flow = ControlFlow::ExitWithCode(code);
             }
@@ -916,6 +1232,12 @@ mod tests {
         ));
         assert!(!is_allowed_renderer_url("app://lingua/assets/app.js"));
         assert!(!is_allowed_renderer_url("app://lingua/index.html?evil=1"));
+        assert!(is_allowed_renderer_url(
+            "app://lingua/index.html?utility-popout=json"
+        ));
+        assert!(!is_allowed_renderer_url(
+            "app://lingua/index.html?utility-popout=not-a-tool"
+        ));
     }
 
     #[test]
@@ -1041,5 +1363,30 @@ mod tests {
             .collect();
         assert_eq!(seen, [0, 1, 2]);
         release.send(()).unwrap();
+    }
+
+    #[test]
+    fn popouts_only_receive_popout_pushes() {
+        for channel in [
+            "project-terminal:data",
+            "project-tests:output",
+            "dependencies:js:install:log",
+        ] {
+            let event = push_event(channel, String::new());
+            assert!(matches!(event, UserEvent::DeliverJs(_)), "{channel}");
+        }
+        let event = push_event("utility-popout:theme-changed", String::new());
+        assert!(matches!(event, UserEvent::BroadcastPushJs(_)));
+    }
+
+    #[test]
+    fn a_window_nobody_waits_for_is_not_kept() {
+        let mut open = HashMap::new();
+        let (reply, waiting) = mpsc::sync_channel(1);
+        keep_if_awaited(&mut open, "json".to_string(), (), &reply);
+        assert_eq!(waiting.recv(), Ok(true));
+        drop(waiting);
+        keep_if_awaited(&mut open, "uuid".to_string(), (), &reply);
+        assert_eq!(open.keys().collect::<Vec<_>>(), ["json"]);
     }
 }

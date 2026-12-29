@@ -61,7 +61,7 @@ Before pushing, run the two commands the pre-push hook and CI rely on:
 
 ```bash
 pnpm test -- --run       # unit and component suites
-pnpm run preflight       # changelog, types, lint, i18n, licenses, dead code; add --full when the web bundle can change
+pnpm run preflight       # changelog, types, lint, i18n, licenses, dead code; add --full for web budget and Rust gates
 ```
 
 The individual gates, for when one of them fails:
@@ -101,6 +101,7 @@ reference for what each command owns.
 | `dev:desktop:sync`           | Desktop launcher after rebuilding/resyncing main and preload artifacts.                                                                                                                                                              |
 | `dev:desktop:pro`            | Desktop launcher plus throwaway signed license token for local Pro UI testing.                                                                                                                                                       |
 | `dev:desktop:prod`           | Production-mode desktop dev launcher for packaged-env parity checks.                                                                                                                                                                 |
+| `dev:desktop:rust`           | Builds the Wry bridge (and desktop renderer if absent) and launches the experimental native Rust desktop shell (`rust/desktop`).                                                                                                     |
 | `build:web`                  | Production web bundle under `dist/web`.                                                                                                                                                                                              |
 | `build:cli`                  | Rebuilds the distributable `lingua` CLI bundle.                                                                                                                                                                                      |
 | `package:cli`                | Builds and validates the public npm tarball; on Linux/Windows x64 it also emits a native Node single-executable archive, with optional post-injection Authenticode signing on Windows.                                                                                       |
@@ -121,6 +122,7 @@ reference for what each command owns.
 | `check:licenses`             | Enforces the third-party license allowlist.                                                                                                                                                                                          |
 | `check:rust-licenses`        | Checks every Cargo manifest under `rust/` for `FSL-1.1-MIT` (`license-file`), rejects crates outside the approved license list, and requires a notice for each direct crate.                                                         |
 | `check:rust-cli`             | Runs `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, and `cargo test` across `rust/app` and its 11 pure-Rust library crates.                                                                                       |
+| `check:rust-desktop`         | Verifies `rust/desktop/src/wry-bridge.js` drift, `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, and `cargo test` for `rust/desktop`.                                                                              |
 | `license:report`             | Regenerates `docs/THIRD_PARTY_LICENSE_REPORT.md`.                                                                                                                                                                                    |
 | `compliance:release`         | Regenerates the complete release compliance artifact set.                                                                                                                                                                            |
 | `check:release-infra`        | Probes the public R2 web-runtime assets (`R2_PUBLIC_BASE`) for public access + CORS before a release. Desktop release binaries are not stored there.                                                                                 |
@@ -135,7 +137,7 @@ reference for what each command owns.
 | `check:performance`          | Compares current measurements against the committed baseline.                                                                                                                                                                        |
 | `changelog:draft`            | Drafts changelog entries from conventional commits.                                                                                                                                                                                  |
 | `changelog:check`            | Blocks version/changelog drift before release.                                                                                                                                                                                       |
-| `preflight`                  | Runs the static CI gates locally (`--full` adds the web build and budget); the pre-push hook runs it.                                                                                                                                |
+| `preflight`                  | Runs the static CI gates locally (`--full` adds the web build/budget and Rust CLI/desktop gates); the pre-push hook runs it.                                                                                                         |
 | `test`                       | Runs the Vitest suite once.                                                                                                                                                                                                          |
 | `check:deadcode`             | Complete Knip gate across the root app, standalone website, license Worker, and update Worker (config in `knip.jsonc`): unreferenced files, unused/unlisted dependencies, unresolved imports, dead exports/types, duplicates, unexpected binaries, and configuration hints. Narrow dynamic-runtime and host-command allowlists are documented in place. Stops with the install commands when a sub-project has no `node_modules`. |
 | `check:deadcode:config`      | Negative configuration proof: creates one temporary unused source file inside each of the four package boundaries, requires Knip to report all four, and removes every probe in a `finally` block. |

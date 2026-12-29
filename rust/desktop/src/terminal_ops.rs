@@ -176,7 +176,9 @@ impl ProjectTerminalService {
         for (k, v) in build_runner_env(None, false) {
             cmd.env(k, v);
         }
-        cmd.cwd(&resolved.absolute_path);
+        cmd.cwd(crate::fs_permissions::normalize_lexical_path(
+            &resolved.absolute_path,
+        ));
         cmd.env("TERM", "xterm-256color");
         let Ok(mut child) = pair.slave.spawn_command(cmd) else {
             return json!({ "ok": false, "reason": "spawn-failed" });
@@ -531,6 +533,23 @@ mod tests {
             false
         );
 
+        if cfg!(target_os = "windows") {
+            // Windows ConPTY sends a VT100 DSR cursor-position query (`ESC[6n`) on startup
+            // and blocks output until the terminal emulator replies (`ESC[1;1R`).
+            let mut replied_dsr = false;
+            for _ in 0..40 {
+                let snapshot = output.lock().expect("output").clone();
+                if !replied_dsr && snapshot.contains("\x1b[6n") {
+                    let _ = svc
+                        .handle_invoke("project-terminal:write", &[json!(sid), json!("\x1b[1;1R")]);
+                    replied_dsr = true;
+                } else if !snapshot.is_empty() && (!replied_dsr || snapshot.len() > 4) {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(50));
+            }
+        }
+
         let cmd = if cfg!(target_os = "windows") {
             "echo lingua-pty-marker\r\nexit\r\n"
         } else {
@@ -543,14 +562,54 @@ mod tests {
             true
         );
 
-        // Wait up to 4s for PTY output to arrive.
-        for _ in 0..80 {
-            if output.lock().expect("output").contains("lingua-pty-marker") {
+        let strip_ansi = |raw: &str| -> String {
+            let mut out = String::with_capacity(raw.len());
+            let mut chars = raw.chars().peekable();
+            while let Some(c) = chars.next() {
+                if c == '\x1b' {
+                    match chars.peek() {
+                        Some('[') => {
+                            chars.next();
+                            for next in chars.by_ref() {
+                                if ('@'..='~').contains(&next) {
+                                    break;
+                                }
+                            }
+                        }
+                        Some(']') => {
+                            chars.next();
+                            while let Some(next) = chars.next() {
+                                if next == '\x07' || (next == '\x1b' && chars.peek() == Some(&'\\'))
+                                {
+                                    if next == '\x1b' {
+                                        chars.next();
+                                    }
+                                    break;
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                    continue;
+                }
+                out.push(c);
+            }
+            out
+        };
+
+        // Wait up to 6s for PTY output to arrive.
+        for _ in 0..120 {
+            let snapshot = output.lock().expect("output").clone();
+            if strip_ansi(&snapshot).contains("lingua-pty-marker") {
                 break;
             }
             thread::sleep(Duration::from_millis(50));
         }
-        assert!(output.lock().expect("output").contains("lingua-pty-marker"));
+        let raw_output = output.lock().expect("output").clone();
+        assert!(
+            strip_ansi(&raw_output).contains("lingua-pty-marker"),
+            "missing marker in pty output: {raw_output:?}"
+        );
 
         let _ = svc.handle_invoke("project-terminal:stop", &[json!(sid)]);
         let _ = fs::remove_dir_all(&user_data);

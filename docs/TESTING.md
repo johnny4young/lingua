@@ -149,8 +149,8 @@ pnpm run preview:web   # serves dist/web on http://localhost:4173
 ```
 
 Pull requests run the full `pnpm run test:e2e:web` suite in a dedicated
-`web-e2e` job. It runs in parallel with the Linux gate jobs (`static`, `unit`,
-`coverage`, `build-web`, and `subprojects`), so a red gate in one of them
+`web-e2e` job. It runs in parallel with the Linux gate jobs (`static`, `rust-cli`,
+`rust-desktop`, `unit`, `coverage`, `build-web`, and `subprojects`), so a red gate in one of them
 never hides the result of another. The job is a matrix of five shards on
 separate runners; each shard builds its own `dist/web`, runs its slice of the
 suite with `--shard=<n>/5`, and on failure uploads its traces and screenshots

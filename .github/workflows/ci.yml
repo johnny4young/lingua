@@ -189,6 +189,36 @@ jobs:
           ./rust/app/target/release/lingua --version
           printf hello | ./rust/app/target/release/lingua utility base64-encode | grep -Fx aGVsbG8=
 
+  rust-desktop:
+    name: Rust Desktop (bridge + fmt + clippy + tests)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          check-latest: true
+          cache: 'pnpm'
+          cache-dependency-path: |
+            pnpm-lock.yaml
+            license-server/pnpm-lock.yaml
+            update-server/pnpm-lock.yaml
+      - name: Install WebKitGTK and GTK3 system headers
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev libjavascriptcoregtk-4.1-dev
+      - run: pnpm install --frozen-lockfile
+      - name: Ensure Rust stable toolchain (rustfmt + clippy)
+        run: |
+          rustup toolchain install stable --profile minimal --component rustfmt --component clippy --no-self-update
+          rustup default stable
+          rustc --version
+          cargo --version
+      - name: Rust desktop bridge sync, fmt, clippy, and unit tests
+        run: pnpm run check:rust-desktop
+
   unit:
     name: Unit tests + project template smoke ${{ matrix.shard }}/2
     runs-on: ubuntu-latest
@@ -812,3 +842,5 @@ jobs:
         run: pnpm run check:rust-cli
       - name: Windows Rust CLI binary smoke
         run: cargo run --locked --manifest-path rust/app/Cargo.toml -- --version
+      - name: Windows Rust desktop bridge sync, fmt, clippy and unit tests
+        run: pnpm run check:rust-desktop

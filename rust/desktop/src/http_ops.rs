@@ -831,7 +831,7 @@ fn extract_request_body(
     Ok((Some(content.as_bytes().to_vec()), default_ct))
 }
 
-fn is_blocked_hostname(host: &str) -> bool {
+pub(crate) fn is_blocked_hostname(host: &str) -> bool {
     let trimmed = host.trim_end_matches('.').to_ascii_lowercase();
     trimmed == "localhost"
         || trimmed.ends_with(".localhost")
@@ -840,7 +840,7 @@ fn is_blocked_hostname(host: &str) -> bool {
         || trimmed == "ip6-loopback"
 }
 
-fn is_private_ip(ip: IpAddr) -> bool {
+pub(crate) fn is_private_ip(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(v4) => is_private_ipv4(v4),
         IpAddr::V6(v6) => is_private_ipv6(v6),

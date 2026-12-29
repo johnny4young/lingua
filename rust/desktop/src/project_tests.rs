@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 use crate::fs_ops::PushSender;
 use crate::fs_permissions::{FsSandbox, normalize_lexical_path};
 use crate::runners::{build_runner_env, find_executable, kill_process_tree, supervise_child};
-use crate::utf8_stream::Utf8Stream;
+use crate::utf8_stream::{append_bounded, stream_text};
 
 const DEFAULT_TEST_TIMEOUT_MS: u64 = 5 * 60 * 1000;
 const CONFIG_READ_LIMIT_BYTES: u64 = 512 * 1024;
@@ -390,43 +390,18 @@ fn stream_pipe<R: Read>(
     ordered: Arc<Mutex<String>>,
     collected: &Mutex<String>,
 ) {
-    let Some(mut reader) = pipe else {
-        return;
-    };
-    let mut decoder = Utf8Stream::default();
-    let mut chunk = [0u8; 4096];
-    loop {
-        let read = reader.read(&mut chunk).unwrap_or(0);
-        let text = if read == 0 {
-            decoder.finish()
-        } else {
-            decoder.push(&chunk[..read])
-        };
-        if !text.is_empty() {
-            append_bounded(&ordered, &text);
-            append_bounded(collected, &text);
-            push(
-                "project-tests:output",
-                json!({
-                    "runId": run_id,
-                    "stream": stream_name,
-                    "chunk": text,
-                }),
-            );
-        }
-        if read == 0 {
-            break;
-        }
-    }
-}
-
-fn append_bounded(sink: &Mutex<String>, text: &str) {
-    let mut sink = sink.lock().expect("output mutex");
-    let mut end = text.len().min(MAX_OUTPUT_BYTES.saturating_sub(sink.len()));
-    while !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    sink.push_str(&text[..end]);
+    stream_text(pipe, |text| {
+        append_bounded(&ordered, text, MAX_OUTPUT_BYTES);
+        append_bounded(collected, text, MAX_OUTPUT_BYTES);
+        push(
+            "project-tests:output",
+            json!({
+                "runId": run_id,
+                "stream": stream_name,
+                "chunk": text,
+            }),
+        );
+    });
 }
 
 fn detect_candidates(root: &Path) -> Vec<DetectedCandidate> {
@@ -632,17 +607,28 @@ fn pytest_evidence(root: &Path) -> Vec<String> {
     evidence
 }
 
-/// The project's own virtual environment first, since that is where pytest is installed.
-fn python_interpreter(root: &Path) -> Option<PathBuf> {
-    let (inside_venv, names) = if cfg!(windows) {
-        ("Scripts/python.exe", ["python", "py", "python3"].as_slice())
+/// Interpreters of the project's own virtual environments, most conventional first.
+pub(crate) fn venv_pythons(root: &Path) -> impl Iterator<Item = PathBuf> {
+    let inside_venv = if cfg!(windows) {
+        "Scripts/python.exe"
     } else {
-        ("bin/python", ["python3", "python"].as_slice())
+        "bin/python"
     };
     [".venv", "venv"]
         .into_iter()
-        .map(|venv| root.join(venv).join(inside_venv))
-        .find(|python| python.is_file())
+        .map(move |venv| root.join(venv).join(inside_venv))
+        .filter(|python| python.is_file())
+}
+
+/// The virtual environment first, since that is where pytest is installed.
+fn python_interpreter(root: &Path) -> Option<PathBuf> {
+    let names = if cfg!(windows) {
+        ["python", "py", "python3"].as_slice()
+    } else {
+        ["python3", "python"].as_slice()
+    };
+    venv_pythons(root)
+        .next()
         .or_else(|| names.iter().find_map(|name| find_executable(name)))
 }
 
@@ -902,7 +888,7 @@ mod tests {
             )
             .unwrap()
             .unwrap();
-        assert_eq!(result["kind"], "success");
+        assert_eq!(result["kind"], "success", "{result}");
         assert_eq!(result["exitCode"], 0);
         assert!(
             result["stdout"]

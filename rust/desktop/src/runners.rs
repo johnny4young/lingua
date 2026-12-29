@@ -10,7 +10,9 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use serde_json::{Map, Value, json};
+use url::Url;
 
+use crate::dependencies_ops::SCRATCHPAD_DIR_NAME;
 use crate::fs_ops::{DialogBackend, base64_encode};
 use crate::fs_permissions::FsSandbox;
 use crate::ipc::generate_uuid_v4;
@@ -25,6 +27,33 @@ const KILL_DRAIN_GRACE: Duration = Duration::from_millis(200);
 const MAX_STREAM_BYTES: usize = 512 * 1024;
 const MAX_FORMAT_SOURCE_BYTES: usize = 2 * 1024 * 1024;
 const TOOLCHAIN_PREFS_FILE: &str = "toolchain-binaries.json";
+
+/// Node without `registerHooks` loads the same rule through `register`. Versions with neither
+/// run unchanged, and their imports do not see scratchpad packages.
+const SCRATCHPAD_IMPORT_HOOK: &str = r#"
+import * as mod from 'node:module';
+const anchor = ANCHOR;
+const isPackage = name => Boolean(name) && !/^(\.|\/|node:|file:)/.test(name);
+if (typeof mod.registerHooks === 'function') {
+  mod.registerHooks({
+    resolve(name, context, next) {
+      try { return next(name, context); } catch (err) {
+        if (!isPackage(name)) throw err;
+        return next(name, { ...context, parentURL: anchor });
+      }
+    },
+  });
+} else if (typeof mod.register === 'function') {
+  const code = `const isPackage = ${isPackage};
+    export async function resolve(name, context, next) {
+      try { return await next(name, context); } catch (err) {
+        if (!isPackage(name)) throw err;
+        return next(name, { ...context, parentURL: ${JSON.stringify(anchor)} });
+      }
+    }`;
+  mod.register(`data:text/javascript,${encodeURIComponent(code)}`);
+}
+"#;
 
 const BASELINE_HOST_ENV: &[&str] = &[
     "PATH",
@@ -44,15 +73,30 @@ const BASELINE_HOST_ENV: &[&str] = &[
     "GOMODCACHE",
     "CARGO_HOME",
     "RUSTUP_HOME",
+    "RUSTUP_TOOLCHAIN",
     "DENO_DIR",
     "BUN_INSTALL",
     "SYSTEMROOT",
+    "SystemDrive",
     "COMSPEC",
     "USERPROFILE",
     "APPDATA",
     "LOCALAPPDATA",
     "PATHEXT",
     "WINDIR",
+    "OS",
+    "PROCESSOR_ARCHITECTURE",
+    "ProgramFiles",
+    "ProgramFiles(x86)",
+    "CommonProgramFiles",
+    "CommonProgramFiles(x86)",
+    "ProgramData",
+    "VSINSTALLDIR",
+    "VCToolsInstallDir",
+    "WindowsSdkDir",
+    "WindowsSDKVersion",
+    "LIB",
+    "INCLUDE",
 ];
 
 const BLOCKED_USER_ENV_KEYS: &[&str] = &[
@@ -76,20 +120,20 @@ const BLOCKED_USER_ENV_KEYS: &[&str] = &[
     "IFS",
 ];
 
-struct ActiveRun {
-    cancelled: Arc<AtomicBool>,
-    child_pid: Arc<Mutex<Option<u32>>>,
+pub(crate) struct ActiveRun {
+    pub(crate) cancelled: Arc<AtomicBool>,
+    pub(crate) child_pid: Arc<Mutex<Option<u32>>>,
 }
 
 impl ActiveRun {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             cancelled: Arc::new(AtomicBool::new(false)),
             child_pid: Arc::new(Mutex::new(None)),
         }
     }
 
-    fn stop(&self) {
+    pub(crate) fn stop(&self) {
         self.cancelled.store(true, Ordering::SeqCst);
         if let Some(pid) = self.child_pid.lock().expect("child_pid mutex").take() {
             kill_process_tree(pid);
@@ -752,14 +796,35 @@ impl RunnerService {
                 }
                 args
             });
+            let project = file.as_deref().map(node_project_dir);
+            let cache = self.user_data_dir.join(SCRATCHPAD_DIR_NAME);
+            let modules = cache.join("node_modules");
+            let has_manifest = project
+                .as_ref()
+                .is_some_and(|dir| dir.join("package.json").is_file());
+            let uses_cache = !has_manifest && modules.is_dir();
+            // `NODE_PATH` below is enough for `require`.
+            let is_module =
+                module_type.map_or_else(|| has_module_syntax(source), |t| t == "module");
             Script {
+                options: scratchpad_import_option(&cache)
+                    .filter(|_| uses_cache && is_module)
+                    .into_iter()
+                    .collect(),
+                extra_env: uses_cache.then(|| {
+                    let own = env_map.get("NODE_PATH").map(String::as_str).unwrap_or("");
+                    let own = env::split_paths(own).filter(|p| !p.as_os_str().is_empty());
+                    let all = own.chain([modules.clone()]);
+                    let joined = env::join_paths(all).unwrap_or_else(|_| modules.into());
+                    ("NODE_PATH".to_string(), joined.to_string_lossy().into())
+                }),
                 prefix_args: &[],
                 extension: match module_type {
                     Some("module") => "mjs",
                     Some(_) => "cjs",
                     None => "js",
                 },
-                cwd: file.as_deref().map(node_project_dir),
+                cwd: project,
                 inline_args,
             }
         };
@@ -819,8 +884,7 @@ impl RunnerService {
         let script = Script {
             prefix_args,
             extension: ext,
-            cwd: None,
-            inline_args: None,
+            ..Script::default()
         };
         self.run_script(name, &bin, |_| script, source, opts, timeout_ms)
     }
@@ -878,7 +942,7 @@ impl RunnerService {
             prefix_args: &[],
             extension: "rb",
             cwd: saved_file_path(opts).and_then(|file| file.parent().map(Path::to_path_buf)),
-            inline_args: None,
+            ..Script::default()
         };
         self.run_script("ruby", &bin, |_| script, source, opts, timeout_ms)
     }
@@ -931,12 +995,10 @@ impl RunnerService {
             });
         }
 
-        let env_map = build_runner_env(user_env.as_ref(), false);
-        let mut cmd_args: Vec<String> = script
-            .prefix_args
-            .iter()
-            .map(|s| (*s).to_string())
-            .collect();
+        let mut env_map = build_runner_env(user_env.as_ref(), false);
+        env_map.extend(script.extra_env);
+        let mut cmd_args = script.options;
+        cmd_args.extend(script.prefix_args.iter().map(|s| (*s).to_string()));
         match script.inline_args {
             Some(args) => cmd_args.extend(args),
             None => cmd_args.push(script_path.to_string_lossy().into_owned()),
@@ -1278,17 +1340,14 @@ fn is_executable_file(path: &Path) -> bool {
     let Ok(meta) = fs::metadata(path) else {
         return false;
     };
-    if !meta.is_file() {
-        return false;
-    }
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        (meta.permissions().mode() & 0o111) != 0
+        meta.is_file() && (meta.permissions().mode() & 0o111) != 0
     }
     #[cfg(not(unix))]
     {
-        true
+        meta.is_file()
     }
 }
 
@@ -1296,30 +1355,39 @@ fn is_safe_executable_file(path: &Path) -> bool {
     let Ok(meta) = fs::metadata(path) else {
         return false;
     };
-    if !meta.is_file() {
-        return false;
-    }
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         let mode = meta.permissions().mode();
         // Executable and not world-writable.
-        (mode & 0o111) != 0 && (mode & 0o002) == 0
+        meta.is_file() && (mode & 0o111) != 0 && (mode & 0o002) == 0
     }
     #[cfg(not(unix))]
     {
-        true
+        meta.is_file()
     }
 }
 
 /// How to hand a source to its interpreter.
+#[derive(Default)]
 struct Script<'a> {
+    /// Interpreter options that come before every other argument.
+    options: Vec<String>,
+    extra_env: Option<(String, String)>,
     prefix_args: &'a [&'a str],
     extension: &'a str,
     /// The run's own temporary folder when absent.
     cwd: Option<PathBuf>,
     /// Replaces the staged file when the interpreter takes the source as an argument.
     inline_args: Option<Vec<String>>,
+}
+
+/// Lets a module import scratchpad packages without moving the run into their folder.
+fn scratchpad_import_option(cache: &Path) -> Option<String> {
+    let anchor = Url::from_file_path(cache.join("package.json")).ok()?;
+    let hook = SCRATCHPAD_IMPORT_HOOK.replace("ANCHOR", &json!(anchor.as_str()).to_string());
+    let encoded = base64_encode(hook.as_bytes());
+    Some(format!("--import=data:text/javascript;base64,{encoded}"))
 }
 
 fn saved_file_path(opts: Option<&Map<String, Value>>) -> Option<PathBuf> {
@@ -1484,10 +1552,10 @@ fn node_module_type(source: &str, file: Option<&Path>) -> Option<&'static str> {
     (manifest["type"] == "module" && !looks_common_js(source)).then_some("module")
 }
 
-struct BoundedOutput {
-    stdout: String,
-    stderr: String,
-    exit_code: i32,
+pub(crate) struct BoundedOutput {
+    pub(crate) stdout: String,
+    pub(crate) stderr: String,
+    pub(crate) exit_code: i32,
     timed_out: bool,
     stopped: bool,
     stdout_truncated: bool,
@@ -1507,7 +1575,7 @@ impl BoundedOutput {
     }
 }
 
-fn run_command_bounded(
+pub(crate) fn run_command_bounded(
     bin: &Path,
     args: &[&str],
     cwd: Option<&Path>,
@@ -1751,7 +1819,7 @@ pub fn kill_process_tree(pid: u32) {
     }
 }
 
-fn create_private_temp_dir(path: &Path) -> Result<(), std::io::Error> {
+pub(crate) fn create_private_temp_dir(path: &Path) -> Result<(), std::io::Error> {
     fs::create_dir_all(path)?;
     #[cfg(unix)]
     {
@@ -1846,7 +1914,7 @@ mod tests {
             .handle_invoke("rust:run", &[json!("fn main() { println!(\"rust-ok\"); }")])
             .unwrap()
             .unwrap();
-        assert_eq!(rust_run["kind"], "success");
+        assert_eq!(rust_run["kind"], "success", "{rust_run}");
         assert_eq!(rust_run["stdout"].as_str().unwrap().trim(), "rust-ok");
 
         // rustfmt formats Rust code.
@@ -1912,10 +1980,7 @@ mod tests {
             &svc.sandbox,
             Path::new("/usr/local/go/bin/go")
         ));
-        let home = env::var_os("HOME")
-            .or_else(|| env::var_os("USERPROFILE"))
-            .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from("/"));
+        let home = crate::fs_permissions::user_home_dir();
         assert!(is_blocked_toolchain_path(
             &svc.sandbox,
             &home.join(".ssh").join("go")
@@ -2010,7 +2075,9 @@ mod tests {
     #[test]
     fn a_saved_file_runs_from_its_project() {
         let (svc, dir) = make_service();
-        let project = dir.join("project");
+        let canonical_dir =
+            crate::fs_permissions::normalize_lexical_path(&fs::canonicalize(&dir).unwrap());
+        let project = canonical_dir.join("project");
         let nested = project.join("src/deep");
         fs::create_dir_all(&nested).unwrap();
         fs::create_dir_all(project.join("node_modules/dep")).unwrap();
@@ -2028,7 +2095,8 @@ mod tests {
             .unwrap()
             .unwrap()
         };
-        let root = fs::canonicalize(&project).unwrap();
+        let root =
+            crate::fs_permissions::normalize_lexical_path(&fs::canonicalize(&project).unwrap());
         if find_executable("node").is_some() {
             let cwd = format!("{}\n", root.display());
             let common = "console.log(process.cwd()); console.log(require('dep'));";
@@ -2071,8 +2139,13 @@ mod tests {
         }
         if find_executable("ruby").is_some() {
             let res = run("ruby:run", "puts Dir.pwd", nested.join("a.rb"));
-            let expected = format!("{}\n", fs::canonicalize(&nested).unwrap().display());
-            assert_eq!(res["stdout"], json!(expected), "{res}");
+            let actual = res["stdout"].as_str().unwrap_or("").trim();
+            let actual_norm = crate::fs_permissions::normalize_lexical_path(
+                &fs::canonicalize(actual).unwrap_or_else(|_| PathBuf::from(actual)),
+            );
+            let expected_norm =
+                crate::fs_permissions::normalize_lexical_path(&fs::canonicalize(&nested).unwrap());
+            assert_eq!(actual_norm, expected_norm, "{res}");
         }
         let _ = fs::remove_dir_all(&dir);
     }
@@ -2199,6 +2272,73 @@ mod tests {
         });
         assert!(!dir.join("ran").exists());
         assert!(svc.active_runs.lock().unwrap().is_empty());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn scratchpad_packages_load_unless_a_project_owns_the_file() {
+        if find_executable("node").is_none() {
+            return;
+        }
+        let (svc, dir) = make_service();
+        let package = dir.join("scratchpad-packages/node_modules/lingua-dep");
+        fs::create_dir_all(&package).unwrap();
+        fs::write(package.join("package.json"), r#"{"main":"index.js"}"#).unwrap();
+        fs::write(package.join("index.js"), "module.exports = 'cached';").unwrap();
+        let run = |source: &str, opts: Value| {
+            svc.handle_invoke("node:run", &[json!(source), opts])
+                .unwrap()
+                .unwrap()
+        };
+        let required = "console.log(require('lingua-dep'))";
+        let imported = "import dep from 'lingua-dep'; console.log(dep)";
+        // Past the inline limit, the source runs from a staged file.
+        let staged = format!("{imported} //{}", "x".repeat(NODE_INLINE_CODE_MAX_BYTES));
+        for source in [required, imported, &staged] {
+            let out = run(source, json!({}));
+            assert_eq!(out["stdout"], "cached\n", "{}", out["stderr"]);
+        }
+        // The user's own folders stay ahead of the cache.
+        let own = [dir.join("own-a"), dir.join("own-b")];
+        for folder in &own {
+            fs::create_dir_all(folder).unwrap();
+        }
+        fs::write(own[1].join("mine.js"), "module.exports = 'own';").unwrap();
+        let node_path = env::join_paths(&own).unwrap();
+        let opts = json!({ "userEnv": { "NODE_PATH": node_path.to_str().unwrap() } });
+        let both = run("console.log(require('mine'), require('lingua-dep'))", opts);
+        assert_eq!(both["stdout"], "own cached\n", "{}", both["stderr"]);
+
+        let project = dir.join("project");
+        fs::create_dir_all(&project).unwrap();
+        fs::write(project.join("package.json"), r#"{"name":"owner"}"#).unwrap();
+        let file = json!({ "filePath": project.join("a.js") });
+        assert_eq!(run(required, file)["kind"], "error");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_module_runs_load_the_scratchpad_import_hook() {
+        use std::os::unix::fs::PermissionsExt;
+        let (svc, dir) = make_service();
+        fs::create_dir_all(dir.join("scratchpad-packages/node_modules")).unwrap();
+        let first_argument = |version: &str, source: &str| {
+            let node = dir.join("node");
+            let script = format!(
+                "#!/bin/sh\nif [ \"$1\" = --version ]; then echo {version}; else echo \"$1\"; fi\n"
+            );
+            fs::write(&node, script).unwrap();
+            fs::set_permissions(&node, fs::Permissions::from_mode(0o755)).unwrap();
+            let opts = json!({ "userEnv": { "PATH": format!("{}:/bin:/usr/bin", dir.display()) } });
+            let out = svc.node_run(&[json!(source), opts]);
+            out["stdout"].as_str().unwrap().trim().to_string()
+        };
+        for version in ["v18.0.0", "v22.7.0"] {
+            assert_eq!(first_argument(version, "f()"), "--eval=f()");
+            let hooked = first_argument(version, "import a from 'a';");
+            assert!(hooked.starts_with("--import="), "{version}: {hooked}");
+        }
         let _ = fs::remove_dir_all(&dir);
     }
 }

@@ -1,0 +1,1566 @@
+use std::collections::HashMap;
+use std::env;
+use std::fs;
+use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, mpsc};
+use std::thread;
+use std::time::{Duration, Instant, SystemTime};
+
+use serde_json::{Map, Value, json};
+
+use crate::fs_ops::{DialogBackend, system_time_to_iso};
+use crate::fs_permissions::{FsSandbox, normalize_lexical_path, user_home_dir};
+use crate::http_ops::{is_blocked_hostname, is_private_ip};
+use crate::ipc::{generate_uuid_v4, write_private_file_atomic};
+use crate::license_ops::LicenseService;
+
+const CONNECTIONS_FILE: &str = "sql-connections.json";
+/// Paid plans have no limit.
+const FREE_SAVED_CONNECTIONS: usize = 3;
+const MAX_ADHOC_CONNECTIONS: usize = 20;
+const MAX_SESSION_SECRETS: usize = 128;
+const MAX_TRUSTED_HOST_KEYS: usize = 256;
+const DNS_LOOKUP_TIMEOUT: Duration = Duration::from_secs(5);
+const TCP_TEST_TIMEOUT: Duration = Duration::from_secs(5);
+
+const SQL_REMOTE_ENGINES: &[&str] = &[
+    "postgres",
+    "mysql",
+    "sqlite",
+    "duckdb",
+    "sqlserver",
+    "clickhouse",
+    "libsql",
+    "neon",
+    "d1",
+];
+
+#[derive(Debug, Clone)]
+struct MountedFolder {
+    root_id: Option<String>,
+    name: String,
+    #[allow(dead_code)]
+    path: PathBuf,
+}
+
+#[derive(Debug, Clone, Default)]
+struct StoredSecrets {
+    database: Option<String>,
+    ssh: Option<String>,
+}
+
+pub struct SqlService {
+    user_data_dir: PathBuf,
+    sandbox: Arc<FsSandbox>,
+    dialogs: Arc<dyn DialogBackend>,
+    license: Arc<LicenseService>,
+    mounted_folder: Mutex<Option<MountedFolder>>,
+    saved_connections: Mutex<Vec<Value>>,
+    adhoc_connections: Mutex<Vec<Value>>,
+    session_secrets: Mutex<HashMap<String, StoredSecrets>>,
+    trusted_host_keys: Mutex<HashMap<String, String>>,
+}
+
+impl SqlService {
+    pub fn new(
+        user_data_dir: PathBuf,
+        sandbox: Arc<FsSandbox>,
+        dialogs: Arc<dyn DialogBackend>,
+        license: Arc<LicenseService>,
+    ) -> Self {
+        let saved = load_connections(&user_data_dir);
+        Self {
+            user_data_dir,
+            sandbox,
+            dialogs,
+            license,
+            mounted_folder: Mutex::new(None),
+            saved_connections: Mutex::new(saved),
+            adhoc_connections: Mutex::new(Vec::new()),
+            session_secrets: Mutex::new(HashMap::new()),
+            trusted_host_keys: Mutex::new(HashMap::new()),
+        }
+    }
+
+    pub fn stop_for_root(&self, root_id: &str) {
+        let mut guard = self.mounted_folder.lock().expect("mounted_folder mutex");
+        if guard
+            .as_ref()
+            .is_some_and(|m| m.root_id.as_deref() == Some(root_id))
+        {
+            *guard = None;
+        }
+    }
+
+    pub fn handle_invoke(&self, channel: &str, args: &[Value]) -> Option<Result<Value, String>> {
+        match channel {
+            // ------------------------------------------------- sql-local:*
+            // Reporting available: false directs the renderer to its built-in DuckDB-WASM engine.
+            "sql-local:status" => Some(Ok(json!({ "available": false }))),
+            "sql-local:mounted-folder" => Some(Ok(self.sql_local_mounted_folder())),
+            "sql-local:mount-project" => Some(Ok(self.sql_local_mount_project(args))),
+            "sql-local:pick-folder" => Some(Ok(self.sql_local_pick_folder())),
+            "sql-local:unmount-folder" => {
+                *self.mounted_folder.lock().expect("mounted_folder mutex") = None;
+                Some(Ok(json!({ "ok": true })))
+            }
+            "sql-local:open"
+            | "sql-local:connect"
+            | "sql-local:query"
+            | "sql-local:stream"
+            | "sql-local:next"
+            | "sql-local:cancel"
+            | "sql-local:close-connection"
+            | "sql-local:register-file"
+            | "sql-local:register-empty-file"
+            | "sql-local:drop-file"
+            | "sql-local:read-file"
+            | "sql-local:terminate"
+            | "sql-local:clear-database"
+            | "sql-local:database-bytes" => Some(Ok(json!({
+                "ok": false,
+                "error": {
+                    "message": "Native DuckDB host is unavailable in the Rust desktop shell; DuckDB-WASM handles Local SQL.",
+                    "code": "unavailable",
+                }
+            }))),
+
+            // --------------------------------------------------- sql-db:*
+            "sql-db:catalog" => Some(Ok(self.catalog())),
+            "sql-db:save" => Some(self.save(args)),
+            "sql-db:delete" => Some(self.delete(args)),
+            "sql-db:open-adhoc" => Some(Ok(self.open_adhoc(args))),
+            "sql-db:session-password" => Some(Ok(self.session_password(args))),
+            "sql-db:trust-host-key" => Some(Ok(self.trust_host_key(args))),
+            "sql-db:ssh-info" => Some(Ok(self.ssh_info(args))),
+            "sql-db:test" => Some(Ok(self.test_connection(args))),
+            "sql-db:execute" => Some(Ok(self.execute(args))),
+            "sql-db:fetch" => Some(Ok(json!({
+                "rows": [],
+                "done": true,
+                "bytes": 0,
+                "errorMessage": "This result is closed or no longer available.",
+                "closed": true,
+            }))),
+            "sql-db:cancel" => Some(Ok(json!({ "cancelled": false }))),
+            "sql-db:close-run" => Some(Ok(json!({ "ok": true }))),
+            "sql-db:estimate" => Some(Ok(Value::Null)),
+            "sql-db:pick-file" => Some(Ok(self.pick_file(args))),
+            "sql-db:introspect" => Some(Ok(json!({
+                "errorMessage": "Database introspection is not yet wired in the Rust desktop shell.",
+            }))),
+            "sql-db:import-file" | "sql-db:import-env" => Some(Ok(json!({
+                "canceled": false,
+                "found": [],
+                "skipped": 0,
+                "error": "unreadable",
+            }))),
+            "sql-db:export" => Some(Ok(self.export_catalog())),
+            "sql-db:apply-edits" => Some(Ok(json!({
+                "ok": false,
+                "reason": "failed",
+                "message": "Row edits are not yet wired in the Rust desktop shell.",
+            }))),
+            "sql-db:stage-remote" => Some(Ok(json!({
+                "ok": false,
+                "status": "sql-error",
+                "errorMessage": "Remote table staging is not yet wired in the Rust desktop shell.",
+            }))),
+            "sql-db:cancel-stage-remote" => Some(Ok(json!({ "cancelled": false }))),
+            _ => None,
+        }
+    }
+
+    // ---------------------------------------------------------- sql-local
+
+    fn sql_local_mounted_folder(&self) -> Value {
+        let guard = self.mounted_folder.lock().expect("mounted_folder mutex");
+        match guard.as_ref() {
+            Some(m) => json!({ "name": m.name, "readOnly": true }),
+            None => Value::Null,
+        }
+    }
+
+    fn sql_local_mount_project(&self, args: &[Value]) -> Value {
+        let Some(root_id) = args
+            .first()
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+        else {
+            return json!({ "ok": false, "reason": "invalid" });
+        };
+        let Ok(resolved) = self.sandbox.resolve_capability_path(root_id, "") else {
+            return json!({ "ok": false, "reason": "blocked" });
+        };
+        if !resolved.absolute_path.is_dir() {
+            return json!({ "ok": false, "reason": "invalid" });
+        }
+        if is_broad_mount_root(&resolved.absolute_path) {
+            return json!({ "ok": false, "reason": "blocked" });
+        }
+        let name = resolved
+            .absolute_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("project")
+            .to_string();
+        *self.mounted_folder.lock().expect("mounted_folder mutex") = Some(MountedFolder {
+            root_id: Some(root_id.to_string()),
+            name: name.clone(),
+            path: resolved.absolute_path,
+        });
+        json!({ "ok": true, "folder": { "name": name, "readOnly": true } })
+    }
+
+    fn sql_local_pick_folder(&self) -> Value {
+        let Some(chosen) = self.dialogs.pick_directory() else {
+            return json!({ "ok": false, "reason": "canceled" });
+        };
+        if self.sandbox.is_blocked_lexical_or_real(&chosen) || is_broad_mount_root(&chosen) {
+            return json!({ "ok": false, "reason": "blocked" });
+        }
+        let name = chosen
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("folder")
+            .to_string();
+        *self.mounted_folder.lock().expect("mounted_folder mutex") = Some(MountedFolder {
+            root_id: None,
+            name: name.clone(),
+            path: chosen,
+        });
+        json!({ "ok": true, "folder": { "name": name, "readOnly": true } })
+    }
+
+    // ------------------------------------------------------------- sql-db
+
+    fn decorate_view(&self, conn: &Value) -> Value {
+        let id = conn.get("id").and_then(Value::as_str).unwrap_or("");
+        let secrets = self.session_secrets.lock().expect("sql secrets mutex");
+        let (has_pw, has_ssh) = secrets
+            .get(id)
+            .map(|s| (s.database.is_some(), s.ssh.is_some()))
+            .unwrap_or((false, false));
+        let mut out = conn.clone();
+        if let Some(obj) = out.as_object_mut() {
+            obj.insert("hasPassword".to_string(), Value::Bool(has_pw));
+            if has_ssh {
+                obj.insert("hasSshSecret".to_string(), Value::Bool(true));
+            }
+        }
+        out
+    }
+
+    fn saved_limit(&self) -> Option<usize> {
+        (!self.license.is_paid()).then_some(FREE_SAVED_CONNECTIONS)
+    }
+
+    fn catalog(&self) -> Value {
+        let saved: Vec<Value> = self
+            .saved_connections
+            .lock()
+            .expect("saved_connections mutex")
+            .iter()
+            .map(|c| self.decorate_view(c))
+            .collect();
+        let adhoc: Vec<Value> = self
+            .adhoc_connections
+            .lock()
+            .expect("adhoc_connections mutex")
+            .iter()
+            .map(|c| self.decorate_view(c))
+            .collect();
+        let used = saved.len();
+        json!({
+            "connections": saved,
+            "adhoc": adhoc,
+            "used": used,
+            "limit": self.saved_limit(),
+            "vault": "session",
+        })
+    }
+
+    fn save(&self, args: &[Value]) -> Result<Value, String> {
+        let Some(draft) = args.first().and_then(Value::as_object) else {
+            return Ok(json!({ "ok": false, "reason": "invalid" }));
+        };
+        let Some(mut record) = sanitize_connection_draft(draft) else {
+            return Ok(json!({ "ok": false, "reason": "invalid" }));
+        };
+        let existing_id = args
+            .get(1)
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty());
+        let password = args
+            .get(2)
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty());
+        let ssh_password = args
+            .get(3)
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty());
+
+        let now = system_time_to_iso(Some(SystemTime::now()));
+        let mut guard = self
+            .saved_connections
+            .lock()
+            .expect("saved_connections mutex");
+
+        let (id, existing_created_at, target_changed) = if let Some(id) = existing_id {
+            let Some(prev) = guard
+                .iter()
+                .find(|c| c.get("id").and_then(Value::as_str) == Some(id))
+            else {
+                return Ok(json!({ "ok": false, "reason": "not-found" }));
+            };
+            let created = prev
+                .get("createdAt")
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            let changed = !same_connection_target(prev, &record);
+            (id.to_string(), created, changed)
+        } else {
+            if self.saved_limit().is_some_and(|limit| guard.len() >= limit) {
+                return Ok(json!({ "ok": false, "reason": "quota" }));
+            }
+            (generate_uuid_v4(), None, false)
+        };
+
+        record.insert("version".to_string(), json!(1));
+        record.insert("id".to_string(), Value::String(id.clone()));
+        record.insert(
+            "createdAt".to_string(),
+            Value::String(existing_created_at.unwrap_or_else(|| now.clone())),
+        );
+        record.insert("updatedAt".to_string(), Value::String(now));
+        let val = Value::Object(record);
+        let keeps_password = val["passwordMode"] != "none";
+        let keeps_ssh_secret = matches!(
+            val["ssh"]["secretMode"].as_str(),
+            Some("keychain" | "session")
+        );
+
+        let mut next = guard.clone();
+        if let Some(slot) = next
+            .iter_mut()
+            .find(|c| c.get("id").and_then(Value::as_str) == Some(id.as_str()))
+        {
+            *slot = val.clone();
+        } else {
+            next.push(val.clone());
+        }
+        persist_connections(&self.user_data_dir, &next)?;
+        *guard = next;
+        drop(guard);
+
+        {
+            let mut secrets = self.session_secrets.lock().expect("sql secrets mutex");
+            if target_changed {
+                secrets.remove(&id);
+            }
+            if let Some(entry) = secrets.get_mut(&id) {
+                entry.database.take_if(|_| !keeps_password);
+                entry.ssh.take_if(|_| !keeps_ssh_secret);
+            }
+            let password = password.filter(|_| keeps_password);
+            let ssh_password = ssh_password.filter(|_| keeps_ssh_secret);
+            if password.is_some() || ssh_password.is_some() {
+                if secrets.len() >= MAX_SESSION_SECRETS
+                    && !secrets.contains_key(&id)
+                    && let Some(oldest) = secrets.keys().next().cloned()
+                {
+                    secrets.remove(&oldest);
+                }
+                let entry = secrets.entry(id).or_default();
+                if let Some(pw) = password {
+                    entry.database = Some(pw.to_string());
+                }
+                if let Some(spw) = ssh_password {
+                    entry.ssh = Some(spw.to_string());
+                }
+            }
+        }
+
+        Ok(json!({ "ok": true, "connection": self.decorate_view(&val) }))
+    }
+
+    fn delete(&self, args: &[Value]) -> Result<Value, String> {
+        let Some(id) = args
+            .first()
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+        else {
+            return Ok(json!({ "ok": false }));
+        };
+        let mut saved = self
+            .saved_connections
+            .lock()
+            .expect("saved_connections mutex");
+        let mut next = saved.clone();
+        next.retain(|c| c.get("id").and_then(Value::as_str) != Some(id));
+        let removed_saved = next.len() != saved.len();
+        if removed_saved {
+            persist_connections(&self.user_data_dir, &next)?;
+            *saved = next;
+        }
+        drop(saved);
+
+        let mut adhoc = self
+            .adhoc_connections
+            .lock()
+            .expect("adhoc_connections mutex");
+        let before_adhoc = adhoc.len();
+        adhoc.retain(|c| c.get("id").and_then(Value::as_str) != Some(id));
+        let removed_adhoc = adhoc.len() != before_adhoc;
+        drop(adhoc);
+
+        self.session_secrets
+            .lock()
+            .expect("sql secrets mutex")
+            .remove(id);
+        Ok(json!({ "ok": removed_saved || removed_adhoc }))
+    }
+
+    fn open_adhoc(&self, args: &[Value]) -> Value {
+        let Some(draft) = args.first().and_then(Value::as_object) else {
+            return json!({ "ok": false, "reason": "invalid" });
+        };
+        let Some(mut record) = sanitize_connection_draft(draft) else {
+            return json!({ "ok": false, "reason": "invalid" });
+        };
+        let mut adhoc = self
+            .adhoc_connections
+            .lock()
+            .expect("adhoc_connections mutex");
+        if adhoc.len() >= MAX_ADHOC_CONNECTIONS {
+            return json!({ "ok": false, "reason": "quota" });
+        }
+
+        let id = generate_uuid_v4();
+        let now = system_time_to_iso(Some(SystemTime::now()));
+        record.insert("version".to_string(), json!(1));
+        record.insert("id".to_string(), Value::String(id.clone()));
+        record.insert("createdAt".to_string(), Value::String(now.clone()));
+        record.insert("updatedAt".to_string(), Value::String(now));
+        let val = Value::Object(record);
+        adhoc.push(val.clone());
+        drop(adhoc);
+
+        let db_pw = args
+            .get(1)
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty());
+        let ssh_pw = args
+            .get(2)
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty());
+        if db_pw.is_some() || ssh_pw.is_some() {
+            let mut secrets = self.session_secrets.lock().expect("sql secrets mutex");
+            if secrets.len() >= MAX_SESSION_SECRETS
+                && !secrets.contains_key(&id)
+                && let Some(oldest) = secrets.keys().next().cloned()
+            {
+                secrets.remove(&oldest);
+            }
+            let entry = secrets.entry(id).or_default();
+            if let Some(pw) = db_pw {
+                entry.database = Some(pw.to_string());
+            }
+            if let Some(spw) = ssh_pw {
+                entry.ssh = Some(spw.to_string());
+            }
+        }
+        json!({ "ok": true, "connection": self.decorate_view(&val) })
+    }
+
+    fn session_password(&self, args: &[Value]) -> Value {
+        let (Some(id), Some(pw)) = (
+            args.first()
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty() && s.len() <= 128),
+            args.get(1).and_then(Value::as_str),
+        ) else {
+            return json!({ "ok": false });
+        };
+        let kind = args.get(2).and_then(Value::as_str).unwrap_or("database");
+        let mut secrets = self.session_secrets.lock().expect("sql secrets mutex");
+        if secrets.len() >= MAX_SESSION_SECRETS && !secrets.contains_key(id) {
+            return json!({ "ok": false });
+        }
+        let entry = secrets.entry(id.to_string()).or_default();
+        if kind == "ssh" {
+            entry.ssh = Some(pw.to_string());
+        } else {
+            entry.database = Some(pw.to_string());
+        }
+        json!({ "ok": true })
+    }
+
+    fn trust_host_key(&self, args: &[Value]) -> Value {
+        let (Some(host), Some(port_u64), Some(fp)) = (
+            args.first()
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty() && s.len() <= 253),
+            args.get(1).and_then(Value::as_u64),
+            args.get(2)
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty() && s.len() <= 256),
+        ) else {
+            return json!({ "ok": false });
+        };
+        let Some(port) = valid_port(port_u64) else {
+            return json!({ "ok": false });
+        };
+        let key = format!("{host}:{port}");
+        let mut guard = self
+            .trusted_host_keys
+            .lock()
+            .expect("trusted_host_keys mutex");
+        if guard.len() >= MAX_TRUSTED_HOST_KEYS && !guard.contains_key(&key) {
+            return json!({ "ok": false });
+        }
+        guard.insert(key, fp.to_string());
+        json!({ "ok": true })
+    }
+
+    fn ssh_info(&self, args: &[Value]) -> Value {
+        let alias = args.first().and_then(Value::as_str).unwrap_or("").trim();
+        let agent_available = env::var_os("SSH_AUTH_SOCK").is_some();
+        let config = if !alias.is_empty() {
+            read_ssh_alias(alias)
+        } else {
+            None
+        };
+        json!({
+            "config": config,
+            "agent": { "available": agent_available },
+        })
+    }
+
+    fn pick_file(&self, _args: &[Value]) -> Value {
+        let Some(chosen) = self.dialogs.pick_file() else {
+            return json!({ "canceled": true });
+        };
+        if self.sandbox.is_blocked_lexical_or_real(&chosen) {
+            return json!({ "canceled": true, "blocked": true });
+        }
+        json!({
+            "canceled": false,
+            "path": chosen.to_string_lossy(),
+        })
+    }
+
+    fn lookup_target(&self, target: &Value) -> Option<Value> {
+        if let Some(draft) = target.get("draft") {
+            return Some(draft.clone());
+        }
+        let id = target.get("connectionId").and_then(Value::as_str)?;
+        if let Some(found) = self
+            .saved_connections
+            .lock()
+            .expect("saved_connections mutex")
+            .iter()
+            .find(|c| c.get("id").and_then(Value::as_str) == Some(id))
+            .cloned()
+        {
+            return Some(found);
+        }
+        self.adhoc_connections
+            .lock()
+            .expect("adhoc_connections mutex")
+            .iter()
+            .find(|c| c.get("id").and_then(Value::as_str) == Some(id))
+            .cloned()
+    }
+
+    fn test_connection(&self, args: &[Value]) -> Value {
+        let started = Instant::now();
+        let Some(target) = args.first() else {
+            return json!({ "ok": false, "totalMs": 0, "steps": [] });
+        };
+        let Some(conn) = self.lookup_target(target) else {
+            return json!({
+                "ok": false,
+                "totalMs": started.elapsed().as_millis() as u64,
+                "steps": [{ "id": "resolve", "status": "failed", "detail": "Connection not found." }]
+            });
+        };
+        let engine = conn.get("engine").and_then(Value::as_str).unwrap_or("");
+        if engine == "sqlite" || engine == "duckdb" {
+            let file_path = extract_file_db_path(&conn);
+            if file_path.is_empty() {
+                return json!({
+                    "ok": false,
+                    "totalMs": started.elapsed().as_millis() as u64,
+                    "steps": [{ "id": "file", "status": "failed", "detail": "Missing database file path.", "fix": "file-missing" }]
+                });
+            }
+            let p = Path::new(file_path);
+            if self.sandbox.is_blocked_lexical_or_real(p) {
+                return json!({
+                    "ok": false,
+                    "totalMs": started.elapsed().as_millis() as u64,
+                    "steps": [{ "id": "policy", "status": "failed", "detail": "Path is blocked by filesystem policy.", "fix": "blocked-path" }]
+                });
+            }
+            if !p.is_file() {
+                return json!({
+                    "ok": false,
+                    "totalMs": started.elapsed().as_millis() as u64,
+                    "steps": [{ "id": "file", "status": "failed", "detail": "Database file does not exist.", "fix": "file-missing" }]
+                });
+            }
+            return json!({
+                "ok": true,
+                "totalMs": started.elapsed().as_millis() as u64,
+                "steps": [
+                    { "id": "policy", "status": "ok" },
+                    { "id": "file", "status": "ok" }
+                ]
+            });
+        }
+
+        let unsupported = if engine == "d1" {
+            Some((
+                "resolve",
+                "Testing Cloudflare D1 is not supported in this shell.",
+            ))
+        } else if conn["ssh"].is_object() {
+            Some(("ssh", "SSH tunnels are not supported in this shell."))
+        } else {
+            None
+        };
+        if let Some((step, detail)) = unsupported {
+            return json!({
+                "ok": false,
+                "totalMs": started.elapsed().as_millis() as u64,
+                "steps": [{ "id": step, "status": "failed", "detail": detail }]
+            });
+        }
+
+        let host = conn
+            .get("host")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim();
+        let port = match conn.get("port").and_then(Value::as_u64) {
+            Some(raw) => match valid_port(raw) {
+                Some(p) => p,
+                None => {
+                    return json!({
+                        "ok": false,
+                        "totalMs": started.elapsed().as_millis() as u64,
+                        "steps": [{ "id": "resolve", "status": "failed", "detail": "Port must be between 1 and 65535." }]
+                    });
+                }
+            },
+            None => default_port_for_engine(engine),
+        };
+        if host.is_empty() {
+            return json!({
+                "ok": false,
+                "totalMs": started.elapsed().as_millis() as u64,
+                "steps": [{ "id": "resolve", "status": "failed", "detail": "Host is empty." }]
+            });
+        }
+
+        // Absent allowPrivateHost means allowed; explicit false blocks loopback/LAN/metadata.
+        let allow_private = conn
+            .get("allowPrivateHost")
+            .and_then(Value::as_bool)
+            .unwrap_or(true);
+        if !allow_private && is_blocked_hostname(host) {
+            return json!({
+                "ok": false,
+                "totalMs": started.elapsed().as_millis() as u64,
+                "steps": [{
+                    "id": "policy",
+                    "status": "failed",
+                    "detail": "Private or loopback host blocked by policy.",
+                    "fix": "blocked-host",
+                }]
+            });
+        }
+
+        let resolve_start = Instant::now();
+        let addrs = match resolve_host_with_timeout(host, port, DNS_LOOKUP_TIMEOUT) {
+            Ok(list) if !list.is_empty() => list,
+            Ok(_) => {
+                return json!({
+                    "ok": false,
+                    "totalMs": started.elapsed().as_millis() as u64,
+                    "steps": [{ "id": "resolve", "status": "failed", "ms": resolve_start.elapsed().as_millis() as u64, "detail": "No addresses returned.", "fix": "dns" }]
+                });
+            }
+            Err(detail) => {
+                return json!({
+                    "ok": false,
+                    "totalMs": started.elapsed().as_millis() as u64,
+                    "steps": [{ "id": "resolve", "status": "failed", "ms": resolve_start.elapsed().as_millis() as u64, "detail": detail, "fix": "dns" }]
+                });
+            }
+        };
+        let resolve_ms = resolve_start.elapsed().as_millis() as u64;
+
+        if !allow_private && addrs.iter().any(|a| is_private_ip(a.ip())) {
+            return json!({
+                "ok": false,
+                "totalMs": started.elapsed().as_millis() as u64,
+                "steps": [
+                    { "id": "resolve", "status": "ok", "ms": resolve_ms },
+                    { "id": "policy", "status": "failed", "detail": "Host resolves to a private or loopback IP blocked by policy.", "fix": "blocked-host" }
+                ]
+            });
+        }
+
+        let tcp_start = Instant::now();
+        match connect_any(&addrs, TCP_TEST_TIMEOUT) {
+            Ok(_) => json!({
+                "ok": true,
+                "totalMs": started.elapsed().as_millis() as u64,
+                "steps": [
+                    { "id": "resolve", "status": "ok", "ms": resolve_ms },
+                    { "id": "policy", "status": "ok" },
+                    { "id": "tcp", "status": "ok", "ms": tcp_start.elapsed().as_millis() as u64 }
+                ]
+            }),
+            Err(err) => json!({
+                "ok": false,
+                "totalMs": started.elapsed().as_millis() as u64,
+                "steps": [
+                    { "id": "resolve", "status": "ok", "ms": resolve_ms },
+                    { "id": "policy", "status": "ok" },
+                    { "id": "tcp", "status": "failed", "ms": tcp_start.elapsed().as_millis() as u64, "detail": err.to_string(), "fix": "unreachable" }
+                ]
+            }),
+        }
+    }
+
+    /// No engine runs in this shell. A query answers with that instead of empty rows.
+    fn execute(&self, args: &[Value]) -> Value {
+        let conn_id = args.get(1).and_then(Value::as_str).unwrap_or("");
+        let Some(conn) = self.lookup_target(&json!({ "connectionId": conn_id })) else {
+            return failed_sql_run("postgres", "connection-failed", "Connection not found.");
+        };
+        let engine = conn["engine"].as_str().unwrap_or("postgres");
+        failed_sql_run(
+            engine,
+            "engine-load-failed",
+            &format!("Native {engine} queries are not yet wired in the Rust desktop shell."),
+        )
+    }
+
+    fn export_catalog(&self) -> Value {
+        let Some(dest) = self.dialogs.save_file("lingua-connections.json", None) else {
+            return json!({ "canceled": true });
+        };
+        if self.sandbox.is_blocked_lexical_or_real(&dest) {
+            return json!({ "canceled": false, "ok": false, "count": 0 });
+        }
+        let saved: Vec<Value> = self
+            .saved_connections
+            .lock()
+            .expect("saved_connections mutex")
+            .iter()
+            .filter_map(|c| {
+                let obj = c.as_object()?;
+                let mut clean = sanitize_connection_draft(obj)?;
+                if let Some(id) = obj.get("id").and_then(Value::as_str) {
+                    clean.insert("id".to_string(), Value::String(id.to_string()));
+                }
+                clean.insert("version".to_string(), json!(1));
+                Some(Value::Object(clean))
+            })
+            .collect();
+        let count = saved.len();
+        let payload = json!({
+            "version": 1,
+            "exportedAt": system_time_to_iso(Some(SystemTime::now())),
+            "connections": saved,
+        });
+        let ok = serde_json::to_string_pretty(&payload)
+            .ok()
+            .and_then(|text| write_private_file_atomic(&dest, format!("{text}\n").as_bytes()).ok())
+            .is_some();
+        json!({
+            "canceled": false,
+            "ok": ok,
+            "count": if ok { count } else { 0 },
+        })
+    }
+}
+
+fn extract_file_db_path(conn: &Value) -> &str {
+    conn.get("path")
+        .or_else(|| conn.get("filePath"))
+        .or_else(|| conn.get("database"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+}
+
+fn valid_port(port: u64) -> Option<u16> {
+    (1..=65_535).contains(&port).then_some(port as u16)
+}
+
+fn default_port_for_engine(engine: &str) -> u16 {
+    match engine {
+        "postgres" => 5432,
+        "mysql" => 3306,
+        "sqlserver" => 1433,
+        "clickhouse" => 8443,
+        "libsql" | "neon" | "d1" => 443,
+        _ => 5432,
+    }
+}
+
+fn is_broad_mount_root(path: &Path) -> bool {
+    let normalized = normalize_lexical_path(path);
+    let real = fs::canonicalize(&normalized)
+        .map(|p| normalize_lexical_path(&p))
+        .unwrap_or_else(|_| normalized.clone());
+    let home = normalize_lexical_path(&user_home_dir());
+    let real_home = fs::canonicalize(&home)
+        .map(|p| normalize_lexical_path(&p))
+        .unwrap_or_else(|_| home.clone());
+    for candidate in [&normalized, &real] {
+        if candidate.parent().is_none() {
+            return true;
+        }
+        if candidate == &home || candidate == &real_home {
+            return true;
+        }
+        if home.parent().is_some_and(|p| candidate == p)
+            || real_home.parent().is_some_and(|p| candidate == p)
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// Try each address in turn. One that never answers uses only its share of the time left.
+fn connect_any(addrs: &[SocketAddr], budget: Duration) -> std::io::Result<TcpStream> {
+    let deadline = Instant::now() + budget;
+    let mut last = Err(std::io::ErrorKind::AddrNotAvailable.into());
+    for (index, addr) in addrs.iter().enumerate() {
+        let left = deadline.saturating_duration_since(Instant::now());
+        let share = left / (addrs.len() - index) as u32;
+        last = TcpStream::connect_timeout(addr, share.max(Duration::from_millis(1)));
+        if last.is_ok() {
+            break;
+        }
+    }
+    last
+}
+
+fn resolve_host_with_timeout(
+    host: &str,
+    port: u16,
+    timeout: Duration,
+) -> Result<Vec<SocketAddr>, String> {
+    let host_owned = host.to_string();
+    let (tx, rx) = mpsc::sync_channel(1);
+    thread::spawn(move || {
+        let res = (host_owned.as_str(), port)
+            .to_socket_addrs()
+            .map(|iter| iter.collect::<Vec<_>>())
+            .map_err(|_| "Could not resolve hostname.".to_string());
+        let _ = tx.send(res);
+    });
+    rx.recv_timeout(timeout)
+        .map_err(|_| "Hostname lookup timed out.".to_string())?
+}
+
+fn sanitize_connection_draft(draft: &Map<String, Value>) -> Option<Map<String, Value>> {
+    let engine = draft
+        .get("engine")
+        .and_then(Value::as_str)
+        .filter(|e| SQL_REMOTE_ENGINES.contains(e))?;
+    let name = draft
+        .get("name")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("Connection");
+    let name = &name[..name.floor_char_boundary(name.len().min(80))];
+
+    let mut out = Map::new();
+    out.insert("engine".to_string(), Value::String(engine.to_string()));
+    out.insert("name".to_string(), Value::String(name.to_string()));
+
+    for key in ["host", "database", "user", "path", "group"] {
+        if let Some(s) = draft
+            .get(key)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            out.insert(key.to_string(), Value::String(s.to_string()));
+        }
+    }
+    if let Some(raw_port) = draft.get("port").and_then(Value::as_u64) {
+        let port = valid_port(raw_port)?;
+        out.insert("port".to_string(), json!(port));
+    }
+    if let Some(env_val) = draft
+        .get("env")
+        .and_then(Value::as_str)
+        .filter(|e| matches!(*e, "dev" | "staging" | "prod"))
+    {
+        out.insert("env".to_string(), Value::String(env_val.to_string()));
+    }
+    let read_only = draft
+        .get("readOnly")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    out.insert("readOnly".to_string(), Value::Bool(read_only));
+    if let Some(confirm) = draft.get("confirmWrites").and_then(Value::as_bool) {
+        out.insert("confirmWrites".to_string(), Value::Bool(confirm));
+    }
+    if let Some(allow_private) = draft.get("allowPrivateHost").and_then(Value::as_bool) {
+        out.insert("allowPrivateHost".to_string(), Value::Bool(allow_private));
+    }
+    let password_mode = draft
+        .get("passwordMode")
+        .and_then(Value::as_str)
+        .filter(|m| matches!(*m, "keychain" | "session" | "none"))
+        .unwrap_or("session");
+    out.insert(
+        "passwordMode".to_string(),
+        Value::String(password_mode.to_string()),
+    );
+
+    if let Some(ssl) = draft.get("ssl").and_then(Value::as_object)
+        && let Some(mode) = ssl.get("mode").and_then(Value::as_str).filter(|m| {
+            matches!(
+                *m,
+                "disable" | "prefer" | "require" | "verify-ca" | "verify-full"
+            )
+        })
+    {
+        let mut clean_ssl = Map::new();
+        clean_ssl.insert("mode".to_string(), Value::String(mode.to_string()));
+        for k in ["caPath", "certPath", "keyPath"] {
+            if let Some(v) = ssl.get(k).and_then(Value::as_str).filter(|s| !s.is_empty()) {
+                clean_ssl.insert(k.to_string(), Value::String(v.to_string()));
+            }
+        }
+        out.insert("ssl".to_string(), Value::Object(clean_ssl));
+    }
+
+    if let Some(d1) = draft.get("d1").and_then(Value::as_object)
+        && let (Some(acc), Some(db)) = (
+            d1.get("accountId")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty()),
+            d1.get("databaseId")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty()),
+        )
+    {
+        out.insert(
+            "d1".to_string(),
+            json!({ "accountId": acc, "databaseId": db }),
+        );
+    }
+
+    if let Some(ssh) = draft.get("ssh").and_then(Value::as_object)
+        && let (Some(host), Some(port_u64), Some(user), Some(auth)) = (
+            ssh.get("host")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty()),
+            ssh.get("port").and_then(Value::as_u64),
+            ssh.get("user")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty()),
+            ssh.get("auth")
+                .and_then(Value::as_str)
+                .filter(|a| matches!(*a, "password" | "key" | "agent")),
+        )
+        && let Some(port) = valid_port(port_u64)
+    {
+        let mut clean_ssh = Map::new();
+        clean_ssh.insert("host".to_string(), Value::String(host.to_string()));
+        clean_ssh.insert("port".to_string(), json!(port));
+        clean_ssh.insert("user".to_string(), Value::String(user.to_string()));
+        clean_ssh.insert("auth".to_string(), Value::String(auth.to_string()));
+        if let Some(kp) = ssh
+            .get("keyPath")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+        {
+            clean_ssh.insert("keyPath".to_string(), Value::String(kp.to_string()));
+        }
+        let secret_mode = ssh
+            .get("secretMode")
+            .and_then(Value::as_str)
+            .filter(|m| matches!(*m, "keychain" | "session" | "none"))
+            .unwrap_or("none");
+        clean_ssh.insert(
+            "secretMode".to_string(),
+            Value::String(secret_mode.to_string()),
+        );
+        if let Some(jumps) = ssh.get("jumps").and_then(Value::as_array) {
+            let clean_jumps: Vec<Value> = jumps
+                .iter()
+                .take(3)
+                .filter_map(|j| {
+                    let obj = j.as_object()?;
+                    let jh = obj
+                        .get("host")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty())?;
+                    let jp = valid_port(obj.get("port").and_then(Value::as_u64)?)?;
+                    let ju = obj
+                        .get("user")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty())?;
+                    Some(json!({ "host": jh, "port": jp, "user": ju }))
+                })
+                .collect();
+            if !clean_jumps.is_empty() {
+                clean_ssh.insert("jumps".to_string(), Value::Array(clean_jumps));
+            }
+        }
+        out.insert("ssh".to_string(), Value::Object(clean_ssh));
+    }
+
+    Some(out)
+}
+
+fn same_connection_target(prev: &Value, next: &Map<String, Value>) -> bool {
+    const TARGET_KEYS: &[&str] = &[
+        "engine", "host", "port", "database", "user", "path", "ssl", "ssh", "d1",
+    ];
+    TARGET_KEYS.iter().all(|k| prev.get(*k) == next.get(*k))
+}
+
+fn failed_sql_run(engine: &str, status: &str, message: &str) -> Value {
+    json!({
+        "status": status,
+        "engine": engine,
+        "columns": [],
+        "rows": [],
+        "rowCount": 0,
+        "tooLarge": false,
+        "rowCountIsLowerBound": false,
+        "hasMore": false,
+        "durationMs": 0,
+        "errorMessage": message,
+    })
+}
+
+fn load_connections(user_data_dir: &Path) -> Vec<Value> {
+    let path = user_data_dir.join(CONNECTIONS_FILE);
+    let Ok(raw) = fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    serde_json::from_str::<Value>(&raw)
+        .ok()
+        .and_then(|v| v.get("connections").and_then(Value::as_array).cloned())
+        .map(|arr| {
+            arr.into_iter()
+                .filter_map(|item| {
+                    let obj = item.as_object()?;
+                    let id = obj.get("id").and_then(Value::as_str)?.to_string();
+                    let mut clean = sanitize_connection_draft(obj)?;
+                    clean.insert("version".to_string(), json!(1));
+                    clean.insert("id".to_string(), Value::String(id));
+                    if let Some(c) = obj.get("createdAt").and_then(Value::as_str) {
+                        clean.insert("createdAt".to_string(), Value::String(c.to_string()));
+                    }
+                    if let Some(u) = obj.get("updatedAt").and_then(Value::as_str) {
+                        clean.insert("updatedAt".to_string(), Value::String(u.to_string()));
+                    }
+                    Some(Value::Object(clean))
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn persist_connections(user_data_dir: &Path, connections: &[Value]) -> Result<(), String> {
+    let target = user_data_dir.join(CONNECTIONS_FILE);
+    let payload = json!({ "version": 1, "connections": connections });
+    let text = serde_json::to_string_pretty(&payload).map_err(|err| err.to_string())?;
+    write_private_file_atomic(&target, format!("{text}\n").as_bytes())
+}
+
+fn read_ssh_alias(alias: &str) -> Option<Value> {
+    let cfg_path = user_home_dir().join(".ssh").join("config");
+    let raw = fs::read_to_string(cfg_path).ok()?;
+    read_ssh_alias_from_str(alias, &raw)
+}
+
+fn read_ssh_alias_from_str(alias: &str, raw: &str) -> Option<Value> {
+    if alias.is_empty()
+        || alias.len() > 128
+        || alias.contains('*')
+        || alias.contains('?')
+        || alias.chars().any(char::is_whitespace)
+    {
+        return None;
+    }
+    let mut in_block = false;
+    let mut out = Map::new();
+    out.insert("alias".to_string(), Value::String(alias.to_string()));
+    let mut matched = false;
+
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let mut parts = trimmed.split_whitespace();
+        let Some(key) = parts.next() else {
+            continue;
+        };
+        let rest: Vec<&str> = parts.collect();
+        if key.eq_ignore_ascii_case("match") {
+            in_block = false;
+            continue;
+        }
+        if key.eq_ignore_ascii_case("host") {
+            in_block = rest
+                .iter()
+                .any(|tok| !tok.contains('*') && !tok.contains('?') && *tok == alias);
+            if in_block {
+                matched = true;
+            }
+            continue;
+        }
+        if !in_block || rest.is_empty() {
+            continue;
+        }
+        let val = rest.join(" ");
+        if val.contains('%') {
+            continue;
+        }
+        match key.to_ascii_lowercase().as_str() {
+            "hostname" => {
+                out.entry("hostName".to_string())
+                    .or_insert_with(|| Value::String(val));
+            }
+            "user" => {
+                out.entry("user".to_string())
+                    .or_insert_with(|| Value::String(val));
+            }
+            "port" => {
+                if let Ok(p) = val.parse::<u16>()
+                    && p > 0
+                {
+                    out.entry("port".to_string()).or_insert_with(|| json!(p));
+                }
+            }
+            "identityfile" => {
+                out.entry("identityFile".to_string())
+                    .or_insert_with(|| Value::String(val));
+            }
+            _ => {}
+        }
+    }
+    matched.then_some(Value::Object(out))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::TcpListener;
+    use std::time::UNIX_EPOCH;
+
+    use crate::fs_ops::NativeDialogBackend;
+
+    #[test]
+    fn manages_sql_catalog_redacts_passwords_and_mounts_project_folders() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let user_data = env::temp_dir().join(format!("lingua-sql-data-{nanos}"));
+        let proj = env::temp_dir().join(format!("lingua-sql-proj-{nanos}"));
+        fs::create_dir_all(&proj).expect("proj");
+
+        let sandbox = Arc::new(FsSandbox::new(&user_data));
+        let (root_id, _) = sandbox.mint_root(&proj);
+        let dialogs: Arc<dyn DialogBackend> = Arc::new(NativeDialogBackend::new(None));
+        let svc = SqlService::new(
+            user_data.clone(),
+            sandbox,
+            dialogs,
+            free_license(&user_data),
+        );
+
+        // sql-local reports available: false so renderer uses DuckDB-WASM.
+        assert_eq!(
+            svc.handle_invoke("sql-local:status", &[]).unwrap().unwrap(),
+            json!({ "available": false })
+        );
+
+        // Mount and unmount approved project folder.
+        let mounted = svc
+            .handle_invoke("sql-local:mount-project", &[json!(root_id)])
+            .unwrap()
+            .unwrap();
+        assert_eq!(mounted["ok"], true);
+        assert_eq!(mounted["folder"]["readOnly"], true);
+        svc.stop_for_root(&root_id);
+        assert_eq!(
+            svc.handle_invoke("sql-local:mounted-folder", &[])
+                .unwrap()
+                .unwrap(),
+            Value::Null
+        );
+
+        // Save strips unknown secret fields from draft and rejects invalid engine names.
+        let bad_engine = svc
+            .handle_invoke(
+                "sql-db:save",
+                &[json!({ "engine": "mssql", "name": "Bad" })],
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(bad_engine["ok"], false);
+
+        let saved = svc
+            .handle_invoke(
+                "sql-db:save",
+                &[
+                    json!({
+                        "engine": "sqlserver",
+                        "name": "Local SQL Server",
+                        "host": "127.0.0.1",
+                        "port": 1433,
+                        "password": "leaked-draft-password",
+                        "token": "leaked-token"
+                    }),
+                    Value::Null,
+                    json!("top-secret-pw"),
+                ],
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(saved["ok"], true);
+        let conn_id = saved["connection"]["id"].as_str().unwrap().to_string();
+        assert_eq!(saved["connection"]["hasPassword"], true);
+        assert!(!saved.to_string().contains("top-secret-pw"));
+        assert!(!saved.to_string().contains("leaked-draft-password"));
+        assert!(!saved.to_string().contains("leaked-token"));
+
+        let persisted = fs::read_to_string(user_data.join(CONNECTIONS_FILE)).expect("catalog file");
+        assert!(!persisted.contains("leaked-draft-password"));
+        assert!(!persisted.contains("top-secret-pw"));
+
+        // Changing connection target clears previous session secret.
+        let updated = svc
+            .handle_invoke(
+                "sql-db:save",
+                &[
+                    json!({
+                        "engine": "sqlserver",
+                        "name": "Local SQL Server",
+                        "host": "other.example.com",
+                        "port": 1433
+                    }),
+                    json!(conn_id),
+                ],
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(updated["connection"]["hasPassword"], false);
+
+        // Contract shapes for stubbed and metadata handlers.
+        assert_eq!(
+            svc.handle_invoke("sql-db:close-run", &[json!("r1")])
+                .unwrap()
+                .unwrap(),
+            json!({ "ok": true })
+        );
+        assert_eq!(
+            svc.handle_invoke("sql-db:estimate", &[json!(conn_id), json!("DELETE FROM t")])
+                .unwrap()
+                .unwrap(),
+            Value::Null
+        );
+        let introspect = svc
+            .handle_invoke("sql-db:introspect", &[])
+            .unwrap()
+            .unwrap();
+        assert!(introspect["errorMessage"].is_string());
+        let apply = svc
+            .handle_invoke("sql-db:apply-edits", &[])
+            .unwrap()
+            .unwrap();
+        assert_eq!(apply["reason"], "failed");
+        let stage = svc
+            .handle_invoke("sql-db:stage-remote", &[])
+            .unwrap()
+            .unwrap();
+        assert_eq!(stage["status"], "sql-error");
+        let imp_file = svc
+            .handle_invoke("sql-db:import-file", &[])
+            .unwrap()
+            .unwrap();
+        assert_eq!(imp_file["found"], json!([]));
+
+        // Nothing is imported or run here, and neither may look like an empty success.
+        let imp_env = svc
+            .handle_invoke("sql-db:import-env", &[json!(root_id)])
+            .unwrap()
+            .unwrap();
+        assert_eq!(imp_env["error"], "unreadable");
+
+        let catalog = svc.handle_invoke("sql-db:catalog", &[]).unwrap().unwrap();
+        assert_eq!(catalog["used"], 1);
+        assert_eq!(catalog["vault"], "session");
+
+        let deleted = svc
+            .handle_invoke("sql-db:delete", &[json!(conn_id)])
+            .unwrap()
+            .unwrap();
+        assert_eq!(deleted["ok"], true);
+
+        let _ = fs::remove_dir_all(&user_data);
+        let _ = fs::remove_dir_all(&proj);
+    }
+
+    #[test]
+    fn enforces_private_host_policy_port_bounds_and_ssh_config_rules() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let user_data = env::temp_dir().join(format!("lingua-sql-sec-{nanos}"));
+        let sandbox = Arc::new(FsSandbox::new(&user_data));
+        let dialogs: Arc<dyn DialogBackend> = Arc::new(NativeDialogBackend::new(None));
+        let svc = SqlService::new(
+            user_data.clone(),
+            sandbox,
+            dialogs,
+            free_license(&user_data),
+        );
+
+        // allowPrivateHost: false blocks localhost and loopback IP.
+        let blocked_name = svc
+            .handle_invoke(
+                "sql-db:test",
+                &[json!({
+                    "draft": {
+                        "engine": "postgres",
+                        "name": "Local",
+                        "host": "localhost",
+                        "port": 5432,
+                        "allowPrivateHost": false
+                    }
+                })],
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(blocked_name["ok"], false);
+        assert!(blocked_name["totalMs"].is_u64());
+        assert_eq!(blocked_name["steps"][0]["fix"], "blocked-host");
+
+        let blocked_ip = svc
+            .handle_invoke(
+                "sql-db:test",
+                &[json!({
+                    "draft": {
+                        "engine": "postgres",
+                        "name": "Loopback",
+                        "host": "127.0.0.1",
+                        "port": 5432,
+                        "allowPrivateHost": false
+                    }
+                })],
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(blocked_ip["ok"], false);
+        assert!(blocked_ip["totalMs"].is_u64());
+        assert_eq!(blocked_ip["steps"][1]["fix"], "blocked-host");
+
+        // Out-of-range port is rejected instead of truncated via `as u16`.
+        let bad_port = svc
+            .handle_invoke(
+                "sql-db:test",
+                &[json!({
+                    "draft": {
+                        "engine": "postgres",
+                        "name": "BadPort",
+                        "host": "127.0.0.1",
+                        "port": 70000
+                    }
+                })],
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(bad_port["ok"], false);
+        assert!(bad_port["totalMs"].is_u64());
+
+        // SSH config parser ignores wildcards, stops at Match, and uses first-value-wins.
+        let cfg = "\
+Host *
+  User default-user
+  HostName wildcard.internal
+Host prod
+  HostName prod.example.com
+  User deploy
+  Port 2222
+  IdentityFile %d/.ssh/id_ed25519
+Match host other
+  User overridden
+";
+        assert!(read_ssh_alias_from_str("*", cfg).is_none());
+        let prod = read_ssh_alias_from_str("prod", cfg).expect("prod");
+        assert_eq!(prod["hostName"], "prod.example.com");
+        assert_eq!(prod["user"], "deploy");
+        assert_eq!(prod["port"], 2222);
+        assert!(prod.get("identityFile").is_none());
+
+        let _ = fs::remove_dir_all(&user_data);
+    }
+
+    fn free_license(user_data: &Path) -> Arc<LicenseService> {
+        Arc::new(LicenseService::new(user_data.to_path_buf(), "test".into()))
+    }
+
+    fn free_service(user_data: &Path) -> SqlService {
+        fs::create_dir_all(user_data).unwrap();
+        let sandbox = Arc::new(FsSandbox::new(user_data));
+        let dialogs: Arc<dyn DialogBackend> = Arc::new(NativeDialogBackend::new(None));
+        SqlService::new(
+            user_data.to_path_buf(),
+            sandbox,
+            dialogs,
+            free_license(user_data),
+        )
+    }
+
+    fn postgres(name: &str) -> Value {
+        json!({ "engine": "postgres", "name": name, "host": "db.example.com", "port": 5432 })
+    }
+
+    #[test]
+    fn a_connection_test_falls_back_to_the_next_address() {
+        let open = TcpListener::bind("127.0.0.1:0").unwrap();
+        let refused = TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap();
+        let addrs = [refused, open.local_addr().unwrap()];
+        assert!(connect_any(&addrs, TCP_TEST_TIMEOUT).is_ok());
+        assert!(connect_any(&addrs[..1], TCP_TEST_TIMEOUT).is_err());
+    }
+
+    #[test]
+    fn a_catalog_that_cannot_be_written_keeps_the_saved_list() {
+        let user_data = env::temp_dir().join(format!("lingua-sql-disk-{}", generate_uuid_v4()));
+        let svc = free_service(&user_data);
+        let kept = svc
+            .handle_invoke("sql-db:save", &[postgres("Kept")])
+            .unwrap()
+            .unwrap();
+        // A folder in the way makes the atomic rename fail on every platform.
+        let file = user_data.join(CONNECTIONS_FILE);
+        fs::remove_file(&file).unwrap();
+        fs::create_dir_all(file.join("blocker")).unwrap();
+
+        let added = svc.handle_invoke("sql-db:save", &[postgres("Lost")]);
+        assert!(added.unwrap().is_err());
+        let id = kept["connection"]["id"].clone();
+        let deleted = svc.handle_invoke("sql-db:delete", &[id]);
+        assert!(deleted.unwrap().is_err());
+        let catalog = svc.handle_invoke("sql-db:catalog", &[]).unwrap().unwrap();
+        assert_eq!(catalog["used"], 1);
+        assert_eq!(catalog["connections"][0]["name"], "Kept");
+        let _ = fs::remove_dir_all(&user_data);
+    }
+
+    #[test]
+    fn a_free_license_saves_three_connections() {
+        let user_data = env::temp_dir().join(format!("lingua-sql-free-{}", generate_uuid_v4()));
+        let svc = free_service(&user_data);
+        let save = |name: &str| {
+            svc.handle_invoke("sql-db:save", &[postgres(name)])
+                .unwrap()
+                .unwrap()
+        };
+        for name in ["one", "two", "three"] {
+            assert_eq!(save(name)["ok"], true);
+        }
+        assert_eq!(save("four"), json!({ "ok": false, "reason": "quota" }));
+        let catalog = svc.handle_invoke("sql-db:catalog", &[]).unwrap().unwrap();
+        assert_eq!(catalog["limit"], 3);
+        let _ = fs::remove_dir_all(&user_data);
+    }
+
+    #[test]
+    fn choosing_no_password_forgets_the_session_password() {
+        let user_data = env::temp_dir().join(format!("lingua-sql-none-{}", generate_uuid_v4()));
+        let svc = free_service(&user_data);
+        let saved = svc
+            .handle_invoke("sql-db:save", &[postgres("Db"), Value::Null, json!("pw")])
+            .unwrap()
+            .unwrap();
+        assert_eq!(saved["connection"]["hasPassword"], true);
+        let mut draft = postgres("Db");
+        draft["passwordMode"] = json!("none");
+        let id = saved["connection"]["id"].clone();
+        let edited = svc
+            .handle_invoke("sql-db:save", &[draft, id])
+            .unwrap()
+            .unwrap();
+        assert_eq!(edited["connection"]["hasPassword"], false);
+        let _ = fs::remove_dir_all(&user_data);
+    }
+
+    #[test]
+    fn a_test_through_ssh_or_d1_says_it_is_unsupported() {
+        let user_data = env::temp_dir().join(format!("lingua-sql-hop-{}", generate_uuid_v4()));
+        let svc = free_service(&user_data);
+        let mut tunnelled = postgres("Tunnel");
+        tunnelled["host"] = json!("db.invalid");
+        tunnelled["ssh"] =
+            json!({ "host": "bastion.invalid", "port": 22, "user": "me", "auth": "agent" });
+        let d1 =
+            json!({ "engine": "d1", "name": "D1", "d1": { "accountId": "a", "databaseId": "b" } });
+        for draft in [tunnelled, d1] {
+            let result = svc
+                .handle_invoke("sql-db:test", &[json!({ "draft": draft })])
+                .unwrap()
+                .unwrap();
+            assert_eq!(result["ok"], false);
+            let detail = result["steps"][0]["detail"].as_str().unwrap();
+            assert!(detail.contains("not supported"), "{result}");
+        }
+        let _ = fs::remove_dir_all(&user_data);
+    }
+
+    #[test]
+    fn queries_report_that_no_engine_is_wired() {
+        let user_data = env::temp_dir().join(format!("lingua-sql-run-{}", generate_uuid_v4()));
+        let sandbox = Arc::new(FsSandbox::new(&user_data));
+        let dialogs: Arc<dyn DialogBackend> = Arc::new(NativeDialogBackend::new(None));
+        let svc = SqlService::new(
+            user_data.clone(),
+            sandbox,
+            dialogs,
+            free_license(&user_data),
+        );
+        fs::create_dir_all(&user_data).unwrap();
+        let db_path = user_data.join("sample.db");
+        fs::write(&db_path, "").unwrap();
+        let draft = json!({ "engine": "sqlite", "name": "Sample", "path": db_path });
+        let saved = svc.handle_invoke("sql-db:save", &[draft]).unwrap().unwrap();
+        let args = [
+            json!("r1"),
+            saved["connection"]["id"].clone(),
+            json!("SELECT 1"),
+        ];
+        let run = svc.handle_invoke("sql-db:execute", &args).unwrap().unwrap();
+        assert_eq!(run["status"], "engine-load-failed");
+        assert_eq!(run["engine"], "sqlite");
+        let _ = fs::remove_dir_all(&user_data);
+    }
+}

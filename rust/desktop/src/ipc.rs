@@ -7,6 +7,8 @@ use serde_json::{Map, Value, json};
 use url::Url;
 
 use crate::bundle_ops::BundleService;
+use crate::debugger_ops::DebuggerService;
+use crate::dependencies_ops::DependenciesService;
 use crate::fs_ops::{DialogBackend, FsService, PushSender, reveal_path_in_os};
 use crate::fs_permissions::FsSandbox;
 use crate::git_ops::GitService;
@@ -17,7 +19,9 @@ use crate::lsp_ops::LspService;
 use crate::project_tests::ProjectTestsService;
 use crate::runners::RunnerService;
 use crate::secrets_ops::SecretVault;
+use crate::sql_ops::SqlService;
 use crate::terminal_ops::ProjectTerminalService;
+use crate::utility_popout::{PopoutWindowHost, UtilityPopoutService};
 
 const ALLOWED_QUICK_LAUNCHER_PRESETS: &[&str] = &[
     "CommandOrControl+Shift+Space",
@@ -55,14 +59,35 @@ pub struct DesktopState {
     pub license: Arc<LicenseService>,
     pub bundles: Arc<BundleService>,
     pub terminal: Arc<ProjectTerminalService>,
+    pub dependencies: Arc<DependenciesService>,
+    pub utility_popout: Arc<UtilityPopoutService>,
+    pub debugger: Arc<DebuggerService>,
+    pub sql: Arc<SqlService>,
 }
 
 impl DesktopState {
+    #[cfg(test)]
     pub fn new(
         user_data_dir: PathBuf,
         smoke_probe: Option<SmokeProbeConfig>,
         push: PushSender,
         dialogs: Arc<dyn DialogBackend>,
+    ) -> Self {
+        Self::with_popout_host(
+            user_data_dir,
+            smoke_probe,
+            push,
+            dialogs,
+            Arc::new(crate::utility_popout::NoopPopoutHost),
+        )
+    }
+
+    pub fn with_popout_host(
+        user_data_dir: PathBuf,
+        smoke_probe: Option<SmokeProbeConfig>,
+        push: PushSender,
+        dialogs: Arc<dyn DialogBackend>,
+        popout_host: Arc<dyn PopoutWindowHost>,
     ) -> Self {
         let device_id = load_or_create_device_id(&user_data_dir);
         let sandbox = Arc::new(FsSandbox::new(&user_data_dir));
@@ -93,8 +118,27 @@ impl DesktopState {
             user_data_dir.clone(),
             device_id.clone(),
         ));
-        let bundles = Arc::new(BundleService::new(Arc::clone(&sandbox), dialogs));
-        let terminal = Arc::new(ProjectTerminalService::new(sandbox, push));
+        let bundles = Arc::new(BundleService::new(
+            Arc::clone(&sandbox),
+            Arc::clone(&dialogs),
+        ));
+        let terminal = Arc::new(ProjectTerminalService::new(
+            Arc::clone(&sandbox),
+            Arc::clone(&push),
+        ));
+        let dependencies = Arc::new(DependenciesService::new(
+            user_data_dir.clone(),
+            Arc::clone(&sandbox),
+            Arc::clone(&push),
+        ));
+        let utility_popout = Arc::new(UtilityPopoutService::new(popout_host, push));
+        let debugger = Arc::new(DebuggerService::new(Arc::clone(&sandbox)));
+        let sql = Arc::new(SqlService::new(
+            user_data_dir.clone(),
+            sandbox,
+            dialogs,
+            Arc::clone(&license),
+        ));
         Self {
             user_data_dir,
             #[cfg(test)]
@@ -114,6 +158,10 @@ impl DesktopState {
             license,
             bundles,
             terminal,
+            dependencies,
+            utility_popout,
+            debugger,
+            sql,
         }
     }
 
@@ -142,6 +190,9 @@ impl DesktopState {
         self.runners.stop_all();
         self.project_tests.stop_all();
         self.http.stop_all();
+        self.dependencies.stop_all();
+        self.debugger.stop_all();
+        self.utility_popout.close_all();
     }
 }
 
@@ -338,9 +389,28 @@ fn write_consent_mirror(mirror_path: &Path, value: &str) -> Result<(), String> {
     write_private_file_atomic(mirror_path, payload.as_bytes())
 }
 
+const POPOUT_ALLOWED_INVOKE_CHANNELS: &[&str] = &[
+    "app:get-info",
+    "app:get-system-languages",
+    "utility-popout:get-state",
+    "utility-popout:set-always-on-top",
+    "utility-popout:focus-main",
+    "utility-popout:list-open",
+];
+
 /// Handle a raw JSON message posted from `window.ipc.postMessage(...)`.
 /// Returns `(optional_response_json_for_renderer, host_action)`.
+#[cfg(test)]
 pub fn handle_wire_message(state: &DesktopState, raw: &str) -> (Option<Value>, IpcAction) {
+    handle_wire_message_from(state, raw, None)
+}
+
+/// Handle a wire message with explicit sender identity (`Some(utility_id)` for a pop-out window).
+pub fn handle_wire_message_from(
+    state: &DesktopState,
+    raw: &str,
+    sender_popout: Option<&str>,
+) -> (Option<Value>, IpcAction) {
     let parsed: Value = match serde_json::from_str(raw) {
         Ok(v) => v,
         Err(_) => return (None, IpcAction::None),
@@ -361,14 +431,31 @@ pub fn handle_wire_message(state: &DesktopState, raw: &str) -> (Option<Value>, I
             let Some(id) = obj.get("id").and_then(Value::as_u64) else {
                 return (None, IpcAction::None);
             };
-            let (result, action) = dispatch_invoke(state, channel, &args);
+            if sender_popout.is_some() && !POPOUT_ALLOWED_INVOKE_CHANNELS.contains(&channel) {
+                return (
+                    Some(invoke_response(
+                        id,
+                        Err(format!(
+                            "IPC channel '{channel}' is not permitted from a utility pop-out window"
+                        )),
+                    )),
+                    IpcAction::None,
+                );
+            }
+            let (result, action) = dispatch_invoke(state, sender_popout, channel, &args);
             (Some(invoke_response(id, result)), action)
         }
         "send" => {
+            if sender_popout.is_some() {
+                return (None, IpcAction::None);
+            }
             let action = dispatch_send(state, channel, &args);
             (None, action)
         }
         "smoke-probe-report" => {
+            if sender_popout.is_some() {
+                return (None, IpcAction::None);
+            }
             let action = handle_smoke_probe_report(state, obj);
             (None, action)
         }
@@ -437,8 +524,8 @@ fn dispatch_send(state: &DesktopState, channel: &str, args: &[Value]) -> IpcActi
             IpcAction::Quit(if success { 0 } else { 1 })
         }
         _ => {
-            if !state.lsp.handle_send(channel, args) {
-                let _ = state.terminal.handle_send(channel, args);
+            if !state.lsp.handle_send(channel, args) && !state.terminal.handle_send(channel, args) {
+                let _ = state.utility_popout.handle_send(channel, args);
             }
             IpcAction::None
         }
@@ -447,6 +534,7 @@ fn dispatch_send(state: &DesktopState, channel: &str, args: &[Value]) -> IpcActi
 
 fn dispatch_invoke(
     state: &DesktopState,
+    sender_popout: Option<&str>,
     channel: &str,
     args: &[Value],
 ) -> (Result<Value, String>, IpcAction) {
@@ -526,7 +614,6 @@ fn dispatch_invoke(
             state.plugins_dir().to_string_lossy().into_owned(),
         )),
         "plugins:list" => Ok(Value::Array(Vec::new())),
-        "utility-popout:list-open" => Ok(Value::Array(Vec::new())),
         "fs:revoke-root" => {
             // Revoked first, so nothing can start for the project while its services stop.
             let revoked = state
@@ -538,6 +625,8 @@ fn dispatch_invoke(
                 state.lsp.stop_for_root(root_id);
                 state.local_mcp.stop_for_root(root_id);
                 state.project_tests.stop_for_root(root_id);
+                state.debugger.stop_for_root(root_id);
+                state.sql.stop_for_root(root_id);
             }
             revoked
         }
@@ -576,6 +665,18 @@ fn dispatch_invoke(
             } else if let Some(res) = state.license.handle_invoke(channel, args) {
                 res
             } else if let Some(res) = state.terminal.handle_invoke(channel, args) {
+                res
+            } else if let Some(res) = state.dependencies.handle_invoke(channel, args) {
+                res
+            } else if let Some(res) =
+                state
+                    .utility_popout
+                    .handle_invoke_from(sender_popout, channel, args)
+            {
+                res
+            } else if let Some(res) = state.debugger.handle_invoke(channel, args) {
+                res
+            } else if let Some(res) = state.sql.handle_invoke(channel, args) {
                 res
             } else {
                 Err(format!(
@@ -719,7 +820,7 @@ mod tests {
     fn returns_not_implemented_for_unported_channels_and_handles_force_close() {
         let (state, dir) = test_state();
 
-        let unknown = invoke(&state, 99, "sql-db:catalog", json!([]));
+        let unknown = invoke(&state, 99, "unknown:nonexistent-channel", json!([]));
         assert_eq!(unknown["ok"], false);
         assert!(
             unknown["error"]
@@ -762,6 +863,43 @@ mod tests {
         let revoked = invoke(&state, 2, "fs:revoke-root", json!([root_id]));
         assert_eq!(revoked["value"], true, "{revoked}");
         assert_eq!(*usable_at_stop.lock().unwrap(), Some(false));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn popout_windows_are_restricted_to_safe_ipc_allowlist() {
+        let (state, dir) = test_state();
+
+        let (blocked, _) = handle_wire_message_from(
+            &state,
+            &json!({ "kind": "invoke", "id": 1, "channel": "secrets:status", "args": [] })
+                .to_string(),
+            Some("json"),
+        );
+        let blocked = blocked.expect("response");
+        assert_eq!(blocked["ok"], false);
+        assert!(
+            blocked["error"]
+                .as_str()
+                .is_some_and(|m| m.contains("not permitted"))
+        );
+
+        let (allowed, _) = handle_wire_message_from(
+            &state,
+            &json!({ "kind": "invoke", "id": 2, "channel": "app:get-system-languages", "args": [] })
+                .to_string(),
+            Some("json"),
+        );
+        assert_eq!(allowed.expect("response")["ok"], true);
+
+        let (send_resp, action) = handle_wire_message_from(
+            &state,
+            &json!({ "kind": "send", "channel": "app:force-close", "args": [] }).to_string(),
+            Some("json"),
+        );
+        assert!(send_resp.is_none());
+        assert_eq!(action, IpcAction::None);
+
         let _ = fs::remove_dir_all(&dir);
     }
 }

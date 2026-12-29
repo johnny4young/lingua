@@ -1,5 +1,8 @@
 //! Decodes UTF-8 that arrives in arbitrary chunks.
 
+use std::io::Read;
+use std::sync::Mutex;
+
 /// Holds back a character split across two chunks instead of replacing both halves.
 #[derive(Default)]
 pub struct Utf8Stream {
@@ -19,6 +22,39 @@ impl Utf8Stream {
     pub fn finish(&mut self) -> String {
         String::from_utf8_lossy(&std::mem::take(&mut self.pending)).into_owned()
     }
+}
+
+/// Read a pipe until it closes, handing over each piece of text as it arrives.
+pub fn stream_text<R: Read>(pipe: Option<R>, mut on_text: impl FnMut(&str)) {
+    let Some(mut reader) = pipe else {
+        return;
+    };
+    let mut decoder = Utf8Stream::default();
+    let mut chunk = [0u8; 4096];
+    loop {
+        let read = reader.read(&mut chunk).unwrap_or(0);
+        let text = if read == 0 {
+            decoder.finish()
+        } else {
+            decoder.push(&chunk[..read])
+        };
+        if !text.is_empty() {
+            on_text(&text);
+        }
+        if read == 0 {
+            break;
+        }
+    }
+}
+
+/// Append text up to `max_bytes`, never splitting a character.
+pub fn append_bounded(sink: &Mutex<String>, text: &str, max_bytes: usize) {
+    let mut sink = sink.lock().expect("output mutex");
+    let mut end = text.len().min(max_bytes.saturating_sub(sink.len()));
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    sink.push_str(&text[..end]);
 }
 
 fn incomplete_tail_len(bytes: &[u8]) -> usize {
