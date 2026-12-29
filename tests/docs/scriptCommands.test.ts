@@ -87,6 +87,7 @@ describe('Script naming docs guard', () => {
       'dev:desktop:sync',
       'dev:desktop:pro',
       'dev:desktop:prod',
+      'dev:desktop:rust',
       'build:web',
       // CLI bundle (lingua utility, lingua capsule validate)
       'build:cli',
@@ -116,6 +117,7 @@ describe('Script naming docs guard', () => {
       'check:licenses',
       'check:rust-licenses',
       'check:rust-cli',
+      'check:rust-desktop',
       'license:report',
       'compliance:release',
       // Release hardening — probe the public R2 web-runtime assets
