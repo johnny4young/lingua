@@ -260,22 +260,15 @@ impl LspService {
     pub fn stop_for_root(&self, root_id: &str) {
         for lang in [LspLanguage::Rust, LspLanguage::Go] {
             let state = self.state(lang);
-            let requested = state
+            state
                 .requested_root
                 .lock()
                 .expect("lsp root mutex")
                 .take_if(|requested| requested == root_id);
-            if requested.is_some() {
-                let _ = self.stop(lang);
-                continue;
-            }
-            // A failed start for another project leaves the earlier server running.
-            let running = state
-                .slot
-                .lock()
-                .expect("lsp slot mutex")
-                .take_if(|proc| proc.root_id.as_deref() == Some(root_id));
-            if let Some(proc) = running {
+            // Only this project's server ends here, and `launch` checks the project itself.
+            // Counting a stop would also cancel a start that waits for the next project.
+            let mut slot = state.slot.lock().expect("lsp slot mutex");
+            if let Some(proc) = slot.take_if(|proc| proc.root_id.as_deref() == Some(root_id)) {
                 proc.stop();
                 self.set_status(lang, json!({ "kind": "stopped" }));
             }
@@ -396,7 +389,7 @@ impl LspService {
 
     fn start(&self, lang: LspLanguage, args: &[Value]) -> Value {
         let state = self.state(lang);
-        // Read before anything else, so a stop or a revoked project always cancels this start.
+        // Read before anything else, so a stop always cancels this start.
         let stops = state
             .take_stops_on_arrival()
             .unwrap_or_else(|| state.stops.load(Ordering::SeqCst));
@@ -443,7 +436,13 @@ impl LspService {
         stops: u64,
     ) -> Value {
         let state = self.state(lang);
-        let is_stopped = || state.stops.load(Ordering::SeqCst) != stops;
+        let project = root_id.clone();
+        let is_stopped = || {
+            state.stops.load(Ordering::SeqCst) != stops
+                || project
+                    .as_deref()
+                    .is_some_and(|id| self.sandbox.resolve_capability_path(id, "").is_err())
+        };
         // Stop any existing server first.
         if let Some(prev) = state.slot.lock().expect("lsp slot mutex").take() {
             prev.stop();
@@ -1136,7 +1135,7 @@ process.stdin.on('data', d => { buf = Buffer.concat([buf, d]);
         let project = Path::new(&base).join("proj");
         let sandbox = Arc::new(FsSandbox::new(&Path::new(&base).join("data")));
         let (root_id, _) = sandbox.mint_root(&project);
-        let svc = LspService::new(sandbox, Arc::new(|_, _| {}));
+        let svc = &LspService::new(sandbox, Arc::new(|_, _| {}));
         let quick = Duration::from_secs(3);
         thread::scope(|scope| {
             let rust = scope.spawn(|| svc.start(LspLanguage::Rust, &[json!(root_id)]));
@@ -1177,6 +1176,27 @@ process.stdin.on('data', d => { buf = Buffer.concat([buf, d]);
                     .clone()
             });
             assert_eq!(kinds, ["stopped", "stopped", "stopped", "running"]);
+
+            // Switching projects: the new start arrives before the old project is gone.
+            let other = project.with_file_name("other");
+            fs::create_dir_all(&other).unwrap();
+            let (other_id, _) = svc.sandbox.mint_root(&other);
+            let arrival = svc.message_arrived("lsp:go:start").unwrap();
+            svc.sandbox.revoke_root(&root_id);
+            svc.stop_for_root(&root_id);
+            assert_eq!(svc.status(LspLanguage::Go)["kind"], "stopped");
+            // The other language was still in its handshake for the old project.
+            assert_eq!(rust.join().unwrap()["kind"], "stopped");
+            svc.begin_message(arrival);
+            let switched = svc.start(LspLanguage::Go, &[json!(other_id)]);
+            assert_eq!(switched["kind"], "running", "{switched}");
+            svc.stop_for_root(&root_id);
+            assert_eq!(svc.status(LspLanguage::Go)["kind"], "running");
+
+            let project = other;
+            let (hanging_id, _) = svc.sandbox.mint_root(&project);
+            let rust = scope.spawn(move || svc.start(LspLanguage::Rust, &[json!(hanging_id)]));
+            thread::sleep(Duration::from_millis(600));
 
             let uri = Url::from_file_path(project.join("main.go"))
                 .unwrap()
