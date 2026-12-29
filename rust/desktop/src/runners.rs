@@ -28,7 +28,8 @@ const MAX_STREAM_BYTES: usize = 512 * 1024;
 const MAX_FORMAT_SOURCE_BYTES: usize = 2 * 1024 * 1024;
 const TOOLCHAIN_PREFS_FILE: &str = "toolchain-binaries.json";
 
-/// Older Node versions have no `registerHooks`, so they load the same rule as a module.
+/// Node without `registerHooks` loads the same rule through `register`. Versions with neither
+/// run unchanged, and their imports do not see scratchpad packages.
 const SCRATCHPAD_IMPORT_HOOK: &str = r#"
 import * as mod from 'node:module';
 const anchor = ANCHOR;
@@ -42,7 +43,7 @@ if (typeof mod.registerHooks === 'function') {
       }
     },
   });
-} else {
+} else if (typeof mod.register === 'function') {
   const code = `const isPackage = ${isPackage};
     export async function resolve(name, context, next) {
       try { return await next(name, context); } catch (err) {
@@ -802,14 +803,18 @@ impl RunnerService {
                 .as_ref()
                 .is_some_and(|dir| dir.join("package.json").is_file());
             let uses_cache = !has_manifest && modules.is_dir();
+            // `NODE_PATH` below is enough for `require`.
+            let is_module =
+                module_type.map_or_else(|| has_module_syntax(source), |t| t == "module");
             Script {
                 options: scratchpad_import_option(&cache)
-                    .filter(|_| uses_cache)
+                    .filter(|_| uses_cache && is_module)
                     .into_iter()
                     .collect(),
                 extra_env: uses_cache.then(|| {
-                    let own = env_map.get("NODE_PATH").map(PathBuf::from);
-                    let all = own.into_iter().chain([modules.clone()]);
+                    let own = env_map.get("NODE_PATH").map(String::as_str).unwrap_or("");
+                    let own = env::split_paths(own).filter(|p| !p.as_os_str().is_empty());
+                    let all = own.chain([modules.clone()]);
                     let joined = env::join_paths(all).unwrap_or_else(|_| modules.into());
                     ("NODE_PATH".to_string(), joined.to_string_lossy().into())
                 }),
@@ -2293,11 +2298,47 @@ mod tests {
             let out = run(source, json!({}));
             assert_eq!(out["stdout"], "cached\n", "{}", out["stderr"]);
         }
+        // The user's own folders stay ahead of the cache.
+        let own = [dir.join("own-a"), dir.join("own-b")];
+        for folder in &own {
+            fs::create_dir_all(folder).unwrap();
+        }
+        fs::write(own[1].join("mine.js"), "module.exports = 'own';").unwrap();
+        let node_path = env::join_paths(&own).unwrap();
+        let opts = json!({ "userEnv": { "NODE_PATH": node_path.to_str().unwrap() } });
+        let both = run("console.log(require('mine'), require('lingua-dep'))", opts);
+        assert_eq!(both["stdout"], "own cached\n", "{}", both["stderr"]);
+
         let project = dir.join("project");
         fs::create_dir_all(&project).unwrap();
         fs::write(project.join("package.json"), r#"{"name":"owner"}"#).unwrap();
         let file = json!({ "filePath": project.join("a.js") });
         assert_eq!(run(required, file)["kind"], "error");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_module_runs_load_the_scratchpad_import_hook() {
+        use std::os::unix::fs::PermissionsExt;
+        let (svc, dir) = make_service();
+        fs::create_dir_all(dir.join("scratchpad-packages/node_modules")).unwrap();
+        let first_argument = |version: &str, source: &str| {
+            let node = dir.join("node");
+            let script = format!(
+                "#!/bin/sh\nif [ \"$1\" = --version ]; then echo {version}; else echo \"$1\"; fi\n"
+            );
+            fs::write(&node, script).unwrap();
+            fs::set_permissions(&node, fs::Permissions::from_mode(0o755)).unwrap();
+            let opts = json!({ "userEnv": { "PATH": format!("{}:/bin:/usr/bin", dir.display()) } });
+            let out = svc.node_run(&[json!(source), opts]);
+            out["stdout"].as_str().unwrap().trim().to_string()
+        };
+        for version in ["v18.0.0", "v22.7.0"] {
+            assert_eq!(first_argument(version, "f()"), "--eval=f()");
+            let hooked = first_argument(version, "import a from 'a';");
+            assert!(hooked.starts_with("--import="), "{version}: {hooked}");
+        }
         let _ = fs::remove_dir_all(&dir);
     }
 }

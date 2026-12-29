@@ -13,9 +13,10 @@ use serde_json::{Map, Value, json};
 
 use crate::fs_permissions::{FsSandbox, is_safe_entry_name};
 use crate::ipc::generate_uuid_v4;
-use crate::project_tests::venv_python;
+use crate::project_tests::venv_pythons;
 use crate::runners::{
     build_runner_env, create_private_temp_dir, find_executable, kill_process_tree,
+    run_command_bounded,
 };
 
 const MAX_SOURCE_BYTES: usize = 1_000_000;
@@ -26,6 +27,7 @@ const MAX_ARGS: usize = 64;
 const MAX_ARG_LENGTH: usize = 4_096;
 const MAX_DEBUG_SESSIONS: usize = 8;
 const MAX_PROTOCOL_LINE_BYTES: usize = 2 * 1024 * 1024;
+const PYTHON_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 const DEBUG_COMMAND_TIMEOUT: Duration = Duration::from_secs(30);
 
 const PYTHON_BDB_DRIVER: &str = r#"
@@ -631,8 +633,7 @@ impl DebuggerService {
             }
         }
 
-        let project_python = cwd.as_deref().and_then(venv_python);
-        let Some(python_bin) = project_python.or_else(find_python_executable) else {
+        let Some(python_bin) = find_python_executable(cwd.as_deref()) else {
             return debug_error("binary-missing", "Python 3 binary not found on PATH.");
         };
 
@@ -889,25 +890,23 @@ fn debug_error(reason: &str, message: &str) -> Value {
     })
 }
 
-fn find_python_executable() -> Option<PathBuf> {
+/// The first interpreter that runs: a virtual environment can outlive the Python it links to.
+fn find_python_executable(project: Option<&Path>) -> Option<PathBuf> {
     let names = if cfg!(target_os = "windows") {
         ["python", "python3"]
     } else {
         ["python3", "python"]
     };
-    for name in names {
-        if let Some(bin) = find_executable(name)
-            && Command::new(&bin)
-                .arg("--version")
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status()
-                .is_ok_and(|s| s.success())
-        {
-            return Some(bin);
-        }
-    }
-    None
+    let env_map = build_runner_env(None, false);
+    project
+        .into_iter()
+        .flat_map(venv_pythons)
+        .chain(names.into_iter().filter_map(find_executable))
+        .find(|bin| {
+            let limit = PYTHON_PROBE_TIMEOUT;
+            run_command_bounded(bin, &["--version"], None, &env_map, None, limit, None)
+                .is_ok_and(|out| out.exit_code == 0)
+        })
 }
 
 fn session_not_found() -> Value {
@@ -967,7 +966,7 @@ mod tests {
             Some("lldb-dap-missing" | "command-failed")
         ));
 
-        if find_python_executable().is_some() {
+        if find_python_executable(None).is_some() {
             // Entry-step pause when breakpoints is empty, delta-only output, and sync-watches.
             let source = "print('step1')\nx = 10\ny = x + 32\nprint('sum=', y)\n";
             let paused = svc
@@ -1105,7 +1104,7 @@ mod tests {
 
     #[test]
     fn child_output_and_watches_do_not_end_the_session() {
-        if find_python_executable().is_none() {
+        if find_python_executable(None).is_none() {
             return;
         }
         let (svc, _, _, root) = project("child");
@@ -1127,7 +1126,7 @@ mod tests {
 
     #[test]
     fn a_program_named_like_a_standard_module_still_starts() {
-        if find_python_executable().is_none() {
+        if find_python_executable(None).is_none() {
             return;
         }
         let (svc, _, root_id, root) = project("shadow");
@@ -1152,7 +1151,7 @@ mod tests {
     #[test]
     fn a_project_is_debugged_with_its_own_interpreter() {
         use std::os::unix::fs::PermissionsExt;
-        if find_python_executable().is_none() {
+        if find_python_executable(None).is_none() {
             return;
         }
         let (svc, _, root_id, root) = project("venv");
@@ -1172,7 +1171,7 @@ mod tests {
 
     #[test]
     fn a_project_revoked_during_the_start_is_not_debugged() {
-        if find_python_executable().is_none() {
+        if find_python_executable(None).is_none() {
             return;
         }
         let (svc, sandbox, root_id, root) = project("revoke");
@@ -1188,6 +1187,24 @@ mod tests {
             assert_eq!(result["reason"], "unapproved-path", "{result}");
         });
         assert!(svc.python_sessions.lock().unwrap().is_empty());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_broken_virtual_environment_falls_back_to_path() {
+        use std::os::unix::fs::PermissionsExt;
+        if find_python_executable(None).is_none() {
+            return;
+        }
+        let (svc, _, root_id, root) = project("broken-venv");
+        let python = root.join(".venv/bin/python");
+        fs::create_dir_all(python.parent().unwrap()).unwrap();
+        fs::write(&python, "#!/bin/sh\nexit 103\n").unwrap();
+        fs::set_permissions(&python, fs::Permissions::from_mode(0o755)).unwrap();
+        let paused = start(&svc, json!({ "source": "x = 1\n", "rootId": root_id }));
+        assert_eq!(paused["kind"], "paused", "{paused}");
+        svc.stop_all();
         let _ = fs::remove_dir_all(&root);
     }
 }
