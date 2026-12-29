@@ -969,6 +969,10 @@ impl FsService {
         let is_directory = args.get(2).and_then(Value::as_bool).unwrap_or(false);
         let abs = self.resolve_entry_or_err(root_id, rel)?;
 
+        if self.sandbox.contains_blocked_path(&abs) {
+            return Err(CapabilityErrorCode::BlockedPath.message());
+        }
+
         let name = abs
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
@@ -980,6 +984,9 @@ impl FsService {
         // Re-validate capability and entry kind after confirmation to prevent TOCTOU swaps.
         let confirmed_path = self.resolve_entry_or_err(root_id, rel)?;
         let confirmed_meta = fs::symlink_metadata(&confirmed_path).map_err(|e| e.to_string())?;
+        if self.sandbox.contains_blocked_path(&confirmed_path) {
+            return Err(CapabilityErrorCode::BlockedPath.message());
+        }
         if confirmed_meta.is_dir() != is_directory {
             return Err("Delete target type changed during confirmation.".to_string());
         }
@@ -1022,7 +1029,10 @@ impl FsService {
             .parent()
             .map(|p| p.join(new_name))
             .unwrap_or(validated_new);
-        if !self.sandbox.is_real_path_authorized(root_id, &target_abs) {
+        if !self.sandbox.is_real_path_authorized(root_id, &target_abs)
+            || self.sandbox.contains_blocked_path(&old_abs)
+            || self.sandbox.contains_blocked_path(&target_abs)
+        {
             return Err(CapabilityErrorCode::BlockedPath.message());
         }
 
@@ -2570,5 +2580,77 @@ mod tests {
         assert_eq!(applied["reason"], "too-large");
         let _ = fs::remove_dir_all(&project);
         let _ = fs::remove_dir_all(&user_data);
+    }
+
+    fn guarded_project(project: &Path, blocked: &Path) -> (FsService, String) {
+        let sandbox = Arc::new(FsSandbox::new(blocked));
+        let (root_id, _) = sandbox.mint_root(project);
+        let dialogs: Arc<dyn DialogBackend> = Arc::new(MockDialogs {
+            dir: None,
+            file: None,
+            save: None,
+            confirm_delete: true,
+        });
+        let svc = FsService::new(sandbox, dialogs, Arc::new(|_, _| {}));
+        (svc, root_id)
+    }
+
+    #[test]
+    fn a_folder_holding_a_blocked_path_cannot_be_moved_or_deleted() {
+        let project = make_temp("lingua-holder-proj");
+        let blocked = project.join("outer/inner/state");
+        fs::create_dir_all(&blocked).unwrap();
+        fs::create_dir_all(project.join("free")).unwrap();
+        let (svc, root_id) = guarded_project(&project, &blocked);
+        for name in ["outer", "outer/inner"] {
+            for (channel, last) in [("fs:delete", json!(true)), ("fs:rename", json!("taken"))] {
+                assert!(
+                    svc.handle_invoke(channel, &[json!(root_id), json!(name), last])
+                        .unwrap()
+                        .is_err(),
+                    "{channel} {name}"
+                );
+            }
+        }
+        assert!(blocked.is_dir());
+        fs::remove_dir_all(project.join("outer")).unwrap();
+        assert!(
+            svc.handle_invoke(
+                "fs:rename",
+                &[json!(root_id), json!("free"), json!("outer")]
+            )
+            .unwrap()
+            .is_err()
+        );
+        assert_eq!(
+            svc.handle_invoke("fs:delete", &[json!(root_id), json!("free"), json!(true)])
+                .unwrap(),
+            Ok(json!(true))
+        );
+        let _ = fs::remove_dir_all(&project);
+    }
+
+    #[cfg(any(target_os = "macos", windows))]
+    #[test]
+    fn aliases_of_a_missing_blocked_path_cannot_be_created() {
+        for (stored, alias) in [("state", "\u{17f}tate"), ("\u{e9}tat", "E\u{301}tat")] {
+            let project = make_temp("lingua-missing-alias");
+            let (svc, root_id) = guarded_project(&project, &project.join(stored));
+            fs::create_dir_all(project.join("free")).unwrap();
+            for (channel, args) in [
+                ("fs:rename", [json!("free"), json!(alias)]),
+                ("fs:mkdir", [json!(alias), Value::Null]),
+                ("fs:write", [json!(alias), json!("x")]),
+                ("fs:touch", [json!(alias), Value::Null]),
+            ] {
+                let [first, second] = args;
+                let res = svc
+                    .handle_invoke(channel, &[json!(root_id), first, second])
+                    .unwrap();
+                assert!(res.is_err(), "{channel} {alias}: {res:?}");
+            }
+            assert!(fs::symlink_metadata(project.join(stored)).is_err());
+            let _ = fs::remove_dir_all(&project);
+        }
     }
 }

@@ -278,6 +278,32 @@ pub fn is_path_within_project(file_path: &Path, project_root: &Path) -> bool {
     }
 }
 
+/// Compare key for the denylist only. macOS and Windows open one entry under several
+/// spellings, so this folds more than `is_path_within_project`, where folding too much
+/// would grant access instead of refusing it.
+fn blocked_compare_key(path: &Path) -> String {
+    let norm = normalize_lexical_path(path);
+    let text = norm.to_string_lossy();
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    {
+        // Upper then lower case is the full case fold: it maps U+017F and U+FB06 too.
+        let folded = text.to_uppercase().to_lowercase();
+        icu_normalizer::DecomposingNormalizerBorrowed::new_nfd()
+            .normalize(&folded)
+            .into_owned()
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    text.into_owned()
+}
+
+fn is_blocked_key_within(inner: &str, outer: &str) -> bool {
+    inner.strip_prefix(outer).is_some_and(|rest| {
+        rest.is_empty()
+            || outer.ends_with(std::path::MAIN_SEPARATOR)
+            || rest.starts_with(std::path::MAIN_SEPARATOR)
+    })
+}
+
 pub fn is_safe_entry_name(name: &str) -> bool {
     let trimmed = name.trim();
     if trimmed.is_empty() || trimmed == "." || trimmed == ".." {
@@ -420,6 +446,8 @@ struct ApprovalsData {
 /// Owns the capability sandbox registry, filesystem denylist, and persisted approvals.
 pub struct FsSandbox {
     blocked_entries: Vec<BlockedPathEntry>,
+    /// Compare key of each blocked entry, in the same order.
+    blocked_keys: Vec<String>,
     approvals_file: PathBuf,
     registry: Mutex<HashMap<String, CapabilityEntry>>,
     approvals: Mutex<ApprovalsData>,
@@ -433,8 +461,13 @@ impl FsSandbox {
             family: BlockedPathFamily::LinguaData,
             path: norm_user_data.clone(),
         });
+        let blocked_keys = blocked_entries
+            .iter()
+            .map(|entry| blocked_compare_key(&entry.path))
+            .collect();
         Self {
             blocked_entries,
+            blocked_keys,
             approvals_file: norm_user_data.join(FILESYSTEM_APPROVALS_FILENAME),
             registry: Mutex::new(HashMap::new()),
             approvals: Mutex::new(ApprovalsData::default()),
@@ -442,12 +475,25 @@ impl FsSandbox {
     }
 
     pub fn blocked_path_family(&self, candidate: &Path) -> Option<BlockedPathFamily> {
-        for entry in &self.blocked_entries {
-            if is_path_within_project(candidate, &entry.path) {
-                return Some(entry.family);
-            }
-        }
-        None
+        let key = blocked_compare_key(candidate);
+        self.blocked_entries
+            .iter()
+            .zip(&self.blocked_keys)
+            .find(|(_, blocked)| is_blocked_key_within(&key, blocked))
+            .map(|(entry, _)| entry.family)
+    }
+
+    /// Whether moving or deleting `real_path` would take a blocked path along with it.
+    pub fn contains_blocked_path(&self, real_path: &Path) -> bool {
+        let key = blocked_compare_key(&without_macos_temp_firmlink(real_path));
+        self.blocked_entries.iter().any(|entry| {
+            let real = real_path_or_ancestor(&entry.path)
+                .map(|path| without_macos_temp_firmlink(&path).to_path_buf());
+            [Some(entry.path.clone()), real]
+                .into_iter()
+                .flatten()
+                .any(|path| is_blocked_key_within(&blocked_compare_key(&path), &key))
+        })
     }
 
     pub fn is_path_blocked(&self, candidate: &Path) -> bool {

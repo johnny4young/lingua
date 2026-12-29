@@ -27,6 +27,9 @@ url = "2"
 wry = "0.58"
 zip = { version = "2", default-features = false, features = ["deflate"] }
 
+[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
+icu_normalizer = "2"
+
 [profile.release]
 lto = true
 codegen-units = 1

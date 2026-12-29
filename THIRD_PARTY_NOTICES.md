@@ -88,6 +88,7 @@ release ships yet.
 | --- | --- |
 | `ed25519-dalek` | BSD-3-Clause |
 | `getrandom` | MIT OR Apache-2.0 |
+| `icu_normalizer` | Unicode-3.0 |
 | `notify` | CC0-1.0 |
 | `open` | MIT |
 | `portable-pty` | MIT |
