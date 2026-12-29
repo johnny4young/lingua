@@ -1,10 +1,15 @@
+import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
+import { access, copyFile, mkdtemp, readFile, rm } from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { promisify } from 'node:util';
 import { describe, expect, it } from 'vitest';
 import { VENDORED_DUCKDB_EXTENSIONS } from '#src/renderer/runtime/duckdbClient';
 import { RUNTIME_ASSETS } from '#src/shared/runtimeAssets';
+
+const execFileAsync = promisify(execFile);
 
 /**
  * Integrity gate for vendored runtime assets.
@@ -75,6 +80,13 @@ describe('runtime-assets.lock.json integrity', () => {
         expect(expected, `lock missing integrity for ${id}/${file}`).toBeDefined();
         const actual = await sha256OfFile(path.join(baseDir, file));
         expect(actual, `${id}/${file} drifted from lock`).toBe(expected);
+      }
+
+      for (const file of entry.copyFiles ?? entry.criticalFiles) {
+        await expect(
+          access(path.join(baseDir, file)),
+          `${id} copyFiles entry ${file} is missing from ${entry.nodeModulesPath}`
+        ).resolves.toBeUndefined();
       }
 
       const lockedFiles = new Set(Object.keys(lockEntry.integrity));
@@ -167,4 +179,41 @@ describe('runtime-assets.lock.json integrity', () => {
       }
     }
   });
+
+  it('boots the vendored Pyodide 3.14 runtime from staged criticalFiles only', async () => {
+    const sourceDir = path.join(repoRoot, RUNTIME_ASSETS.pyodide.nodeModulesPath);
+    const stagedDir = await mkdtemp(path.join(os.tmpdir(), 'lingua-pyodide-critical-'));
+    try {
+      for (const file of RUNTIME_ASSETS.pyodide.criticalFiles) {
+        await copyFile(path.join(sourceDir, file), path.join(stagedDir, file));
+      }
+      // Boot in plain Node so Vite's SSR loader cannot fall back to node_modules
+      // or warn about omitted .map files.
+      const moduleUrl = pathToFileURL(path.join(stagedDir, 'pyodide.mjs')).href;
+      const indexUrl = `${stagedDir}${path.sep}`;
+      const script = [
+        'const [moduleUrl, indexURL] = process.argv.slice(1);',
+        'const { loadPyodide } = await import(moduleUrl);',
+        'const pyodide = await loadPyodide({ indexURL });',
+        'const pyVersion = String(pyodide.runPython("import sys; sys.version"));',
+        'const zstdRoundTrip = String(pyodide.runPython(\'from compression import zstd; zstd.decompress(zstd.compress(b"ok")).decode()\'));',
+        'process.stdout.write(JSON.stringify({ version: pyodide.version, pyVersion, zstdRoundTrip }));',
+      ].join('\n');
+      const { stdout } = await execFileAsync(
+        process.execPath,
+        ['--input-type=module', '-e', script, moduleUrl, indexUrl],
+        { cwd: stagedDir, encoding: 'utf8', timeout: 30_000 }
+      );
+      const result = JSON.parse(stdout) as {
+        version: string;
+        pyVersion: string;
+        zstdRoundTrip: string;
+      };
+      expect(result.version).toBe(RUNTIME_ASSETS.pyodide.version);
+      expect(result.pyVersion.startsWith('3.14.')).toBe(true);
+      expect(result.zstdRoundTrip).toBe('ok');
+    } finally {
+      await rm(stagedDir, { recursive: true, force: true });
+    }
+  }, 30_000);
 });

@@ -14,9 +14,9 @@
  * force clients to refresh stale caches.
  */
 
-// v9 drops cached same-origin Ruby WASM assets from before the switch to Ruby 4.0.
+// v10 drops cached same-origin Pyodide 0.29.5 runtime assets after the upgrade to 314.0.8.
 // Git history has the reason for each earlier bump.
-const CACHE_VERSION = 'v9';
+const CACHE_VERSION = 'v10';
 const CACHE_NAME = `lingua-${CACHE_VERSION}`;
 const BASE_PATH = new URL(self.registration.scope).pathname;
 

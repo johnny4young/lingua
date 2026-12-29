@@ -20,7 +20,7 @@ import type {
 import { DEPENDENCY_DETECTION_MAX_BUFFER_BYTES } from './types';
 
 /**
- * Closed Python 3.x stdlib list (CPython 3.12 / 3.13 baseline). New
+ * Closed Python 3.x stdlib list (CPython 3.12–3.14 baseline). New
  * top-level modules added in future versions need to be appended
  * here. The cost of a missing entry is a false-positive panel row,
  * not a crash.
@@ -38,6 +38,7 @@ const PYTHON_STDLIB = new Set<string>([
   '_thread',
   'abc',
   'aifc',
+  'annotationlib',
   'argparse',
   'array',
   'ast',
@@ -65,6 +66,7 @@ const PYTHON_STDLIB = new Set<string>([
   'collections',
   'colorsys',
   'compileall',
+  'compression',
   'concurrent',
   'configparser',
   'contextlib',

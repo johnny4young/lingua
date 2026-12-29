@@ -178,7 +178,7 @@ export const es = {
         {
           icon: 'wifi-off',
           title: 'Python sin internet',
-          body: 'Pyodide v0.29.5 viene dentro del binario desktop. Abre Lingua en un avión, escribe Python y ejecuta. La versión web hace lo mismo después de la primera carga.',
+          body: 'Pyodide v314.0.8 viene dentro del binario desktop. Abre Lingua en un avión, escribe Python y ejecuta. La versión web hace lo mismo después de la primera carga.',
         },
         {
           icon: 'terminal',
@@ -382,7 +382,7 @@ export const es = {
       notes: {
         js: 'Runtime en Worker',
         ts: 'esbuild-wasm → Worker',
-        py: 'Pyodide v0.29.5 incluido',
+        py: 'Pyodide v314.0.8 incluido',
         ruby: 'Ruby WASM o Ruby del sistema',
         go: 'Toolchain local de Go',
         rust: 'Toolchain local de Rust',

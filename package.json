@@ -165,7 +165,7 @@
     "playwright": "1.63.0",
     "postject": "1.0.0-alpha.6",
     "prettier": "^3.9.6",
-    "pyodide": "0.29.5",
+    "pyodide": "314.0.8",
     "qrcode": "^1.5.4",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",

@@ -67,7 +67,7 @@ describe('workerScriptCsp', () => {
     'assets/editor.worker.js',
     'assets/nested/ts.worker-DJNYEI7I.js',
     'pyodide/pyodide.mjs',
-    'pyodide/pyodide.asm.js',
+    'pyodide/pyodide.asm.mjs',
     'assets/x.cjs',
   ])('gives any other JavaScript file, %s, the runtime policy', file => {
     expect(workerScriptCsp(file)).toBe(RUNTIME_WORKER_CSP);

@@ -6,6 +6,9 @@ The format follows Keep a Changelog and groups changes by release.
 
 ## [Unreleased]
 
+### Changed
+- Upgraded Pyodide from `0.29.5` (Python `3.13.2`) to `314.0.8` (Python `3.14.2`), updated the vendored runtime asset list for `pyodide.asm.mjs`, refreshed `runtime-assets.lock.json` integrity hashes, added Python 3.14 stdlib modules (`annotationlib`, `compression`) to the dependency detector, and bumped the web service worker cache version to `v10` so clients drop cached `0.29.5` runtime files.
+
 ### Fixed
 - `lingua http run` and the HTTP workspace now redact a secret that has leading or trailing spaces, tabs or line breaks, such as one read from a file, when a server echoes it back without them, and no longer redact a value that is only whitespace. `lingua http run` also redacts a secret inside a captured value whose variable name does not look secret, and reports that capture as `masked: true`.
 - JavaScript and TypeScript notebook cells now show what `console.log` received: an error as its name and message instead of `{}`, `NaN` and `Infinity` instead of `null`, the entries of a `Map` or `Set`, and `undefined`, functions and regular expressions instead of nothing. A line that logs a `BigInt` or an object that contains itself no longer disappears. `console.info`, `console.warn` and `console.table` are kept beside `console.log`, and a logged table renders as a table.
