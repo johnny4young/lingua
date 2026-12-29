@@ -37,7 +37,8 @@ Known gaps against the Electron app:
 - The preview iframe is blocked on Linux, where the WebView does not report
   which frame sent an IPC message.
 - Project test runs return the command output without per-test results.
-- Project search and replace reject regular expressions with lookaround.
+- The regex replace preview shows no matches, and no error, for patterns with
+  lookaround or backreferences.
 - The native save and discard buttons and the delete dialog are always in English.
 - The macOS Edit menu, and the clipboard shortcuts that depend on it, are
   unconfirmed.
