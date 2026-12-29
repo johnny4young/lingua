@@ -153,7 +153,9 @@ fn run_git_raw(
     cmd.env("GIT_CONFIG_GLOBAL", git_null_file());
     cmd.env("GIT_OPTIONAL_LOCKS", "0");
     cmd.env("GIT_NO_LAZY_FETCH", "1");
+    // Git ignores `safe.directory` in repository settings, so it never competes with them.
     let mut config = user_config(false);
+    config.retain(|(key, _)| key == "safe.directory");
     config.extend_from_slice(extra_config);
     cmd.env("GIT_CONFIG_COUNT", config.len().to_string());
     for (idx, (key, value)) in config.iter().enumerate() {
@@ -251,24 +253,23 @@ fn read_working_tree_file_safe(path: &Path) -> Vec<u8> {
     buf
 }
 
-/// Enumerate any repo-defined `filter.*` drivers and neutralize them so `git status`
+/// The user settings that the repository does not set itself, which would otherwise lose
+/// to them, plus filter overrides: enumerate any repo-defined `filter.*` drivers and neutralize them so `git status`
 /// and `git diff` can never execute untrusted clean/smudge/process filters.
-fn read_filter_overrides(cwd: &Path) -> Option<Vec<(String, String)>> {
+fn read_config_overrides(cwd: &Path) -> Option<Vec<(String, String)>> {
     let out = run_git_raw(
         &[
             "config",
             "-z",
             "--name-only",
             "--get-regexp",
-            r"^(filter|include|includeif)\.",
+            r"^((filter|include|includeif)\.|core\.(autocrlf|eol|excludesfile)$)",
         ],
         Some(cwd),
         &[],
     )?;
-    if out.status_code == 1 {
-        return Some(Vec::new());
-    }
-    if out.status_code != 0 {
+    // Status 1 means that no key matched.
+    if !matches!(out.status_code, 0 | 1) {
         return None;
     }
     let text = String::from_utf8_lossy(&out.stdout);
@@ -281,7 +282,8 @@ fn read_filter_overrides(cwd: &Path) -> Option<Vec<(String, String)>> {
             drivers.insert(name.to_string());
         }
     }
-    let mut overrides = Vec::new();
+    let mut overrides = user_config(false);
+    overrides.retain(|(key, _)| key != "safe.directory" && !text.split('\0').any(|k| k == key));
     for name in drivers {
         overrides.push((format!("filter.{name}.clean"), String::new()));
         overrides.push((format!("filter.{name}.smudge"), String::new()));
@@ -461,7 +463,7 @@ impl GitService {
         let Some((canonical, rel_path)) = validate_repo_relative_path(repo_root, file_str) else {
             return json!({ "status": "unknown" });
         };
-        let Some(overrides) = read_filter_overrides(repo_root) else {
+        let Some(overrides) = read_config_overrides(repo_root) else {
             return json!({ "status": "unknown" });
         };
 
@@ -540,7 +542,7 @@ impl GitService {
         let Some((canonical, rel_path)) = validate_repo_relative_path(repo_root, file_str) else {
             return empty;
         };
-        let Some(overrides) = read_filter_overrides(repo_root) else {
+        let Some(overrides) = read_config_overrides(repo_root) else {
             return empty;
         };
 
@@ -596,7 +598,7 @@ impl GitService {
             return Value::Null;
         }
 
-        let Some(overrides) = read_filter_overrides(repo_root) else {
+        let Some(overrides) = read_config_overrides(repo_root) else {
             return Value::Null;
         };
         let Some(out) = run_git_raw(
@@ -1212,5 +1214,50 @@ mod tests {
     fn forwards_only_the_settings_the_electron_queries_forward() {
         let electron = include_str!("../../../src/main/git.ts");
         assert!(electron.contains(&FORWARDED_USER_CONFIG.replace("(?:", "(")));
+    }
+
+    /// Runs in a child process, since git finds the user configuration through HOME.
+    #[test]
+    fn repository_settings_win_over_user_settings() {
+        const CHILD: &str = "LINGUA_TEST_GIT_LOCAL";
+        if let Ok(base) = std::env::var(CHILD) {
+            let repo = Path::new(&base).join("repo");
+            let sandbox = Arc::new(FsSandbox::new(&Path::new(&base).join("data")));
+            sandbox.remember_approved_root(&repo);
+            let git = GitService::new(sandbox, Arc::new(|_, _| {}));
+            let status = git.status(&[json!(repo.to_string_lossy()), json!("a.txt")]);
+            assert_eq!(
+                (&status["insertions"], &status["deletions"]),
+                (&json!(1), &json!(1)),
+                "{status}"
+            );
+            return;
+        }
+        let base = make_temp("lingua-git-local");
+        let repo = base.join("repo");
+        fs::create_dir_all(&repo).unwrap();
+        git_ok(&repo, &["init", "-q", "-b", "main"]);
+        git_ok(&repo, &["config", "core.autocrlf", "true"]);
+        fs::write(repo.join("a.txt"), "one\r\ntwo\r\nthree\r\n").unwrap();
+        git_ok(&repo, &["add", "."]);
+        git_ok(&repo, &["commit", "-q", "-m", "init"]);
+        fs::write(repo.join("a.txt"), "one\r\nTWO\r\nthree\r\n").unwrap();
+        fs::write(base.join(".gitconfig"), "[core]\n\tautocrlf = false\n").unwrap();
+        let output = Command::new(env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "git_ops::tests::repository_settings_win_over_user_settings",
+            ])
+            .env("HOME", &base)
+            .env("USERPROFILE", &base)
+            .env(CHILD, &base)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+        let _ = fs::remove_dir_all(&base);
     }
 }
