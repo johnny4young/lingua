@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::fs_ops::{FsService, PushSender, system_time_to_iso};
-use crate::fs_permissions::FsSandbox;
+use crate::fs_permissions::{FsSandbox, ResolvedCapability};
 
 const MAX_MCP_BODY_BYTES: usize = 1_048_576;
 const MAX_MCP_HEADER_LINE_BYTES: usize = 8 * 1024;
@@ -537,6 +537,11 @@ fn is_local_mcp_sensitive_path(rel_path: &str) -> bool {
         if matches!(
             seg.as_str(),
             ".env"
+                | ".envrc"
+                | ".htpasswd"
+                | ".my.cnf"
+                | ".pgpass"
+                | "_netrc"
                 | ".npmrc"
                 | ".pypirc"
                 | ".netrc"
@@ -545,19 +550,29 @@ fn is_local_mcp_sensitive_path(rel_path: &str) -> bool {
                 | ".git-credentials"
                 | ".ssh"
                 | ".aws"
+                | ".docker"
+                | ".kube"
                 | ".gnupg"
                 | ".git"
+                | "credentials"
                 | "credentials.json"
-                | "secrets.json"
+                | "kubeconfig"
+                | "secrets"
                 | "service-account.json"
+                | "service_account.json"
+                | "token"
+                | "tokens.json"
                 | "id_rsa"
                 | "id_dsa"
                 | "id_ecdsa"
+                | "id_ecdsa_sk"
                 | "id_ed25519"
+                | "id_ed25519_sk"
         ) {
             return true;
         }
         if seg.starts_with(".env.")
+            || seg.starts_with("secrets.")
             || seg.starts_with("service-account-")
             || seg.starts_with("id_rsa.")
             || seg.starts_with("id_ed25519.")
@@ -566,12 +581,53 @@ fn is_local_mcp_sensitive_path(rel_path: &str) -> bool {
             || seg.ends_with(".p12")
             || seg.ends_with(".pfx")
             || seg.ends_with(".jks")
+            || seg.ends_with(".keystore")
             || seg.ends_with(".kdbx")
         {
             return true;
         }
     }
     false
+}
+
+const SENSITIVE_PATH_MESSAGE: &str = "Access to sensitive path is blocked by local MCP policy.";
+
+/// Resolve a path the client may read, checking both the requested name and the
+/// real location, so a harmless-looking link cannot reach a secret file.
+fn resolve_readable_path(
+    sandbox: &FsSandbox,
+    root_id: &str,
+    root_path: &Path,
+    rel: &str,
+) -> Result<ResolvedCapability, String> {
+    if is_local_mcp_sensitive_path(rel) {
+        return Err(SENSITIVE_PATH_MESSAGE.to_string());
+    }
+    let resolved = sandbox
+        .resolve_capability_path(root_id, rel)
+        .map_err(|code| code.message())?;
+    let real_root = fs::canonicalize(root_path).unwrap_or_else(|_| root_path.to_path_buf());
+    let real_rel = resolved
+        .absolute_path
+        .strip_prefix(&real_root)
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_else(|_| rel.to_string());
+    if is_local_mcp_sensitive_path(&real_rel) {
+        return Err(SENSITIVE_PATH_MESSAGE.to_string());
+    }
+    Ok(resolved)
+}
+
+/// Drop secret files from a list of `{ relativePath }` entries, and any entry of another shape.
+fn retain_visible_entries(list: Option<&mut Value>) {
+    if let Some(entries) = list.and_then(Value::as_array_mut) {
+        entries.retain(|entry| {
+            entry
+                .get("relativePath")
+                .and_then(Value::as_str)
+                .is_some_and(|p| !is_local_mcp_sensitive_path(p))
+        });
+    }
 }
 
 fn dispatch_mcp_tool(
@@ -596,24 +652,14 @@ fn dispatch_mcp_tool(
                 .or_else(|| args.get("relativePath"))
                 .and_then(Value::as_str)
                 .unwrap_or("");
-            if is_local_mcp_sensitive_path(rel) {
-                Err("Access to sensitive path is blocked by local MCP policy.".to_string())
+            if let Err(message) = resolve_readable_path(sandbox, &server.root_id, root_path, rel) {
+                Err(message)
             } else {
                 fs_service
                     .handle_invoke("fs:listAllFiles", &[json!(server.root_id), json!(rel)])
                     .unwrap_or_else(|| Err("unavailable".to_string()))
                     .map(|mut v| {
-                        if let Some(arr) = v.get_mut("files").and_then(Value::as_array_mut) {
-                            arr.retain(|item| {
-                                item.as_str()
-                                    .is_none_or(|p| !is_local_mcp_sensitive_path(p))
-                            });
-                        } else if let Some(arr) = v.as_array_mut() {
-                            arr.retain(|item| {
-                                item.as_str()
-                                    .is_none_or(|p| !is_local_mcp_sensitive_path(p))
-                            });
-                        }
+                        retain_visible_entries(Some(&mut v));
                         v.to_string()
                     })
             }
@@ -624,54 +670,37 @@ fn dispatch_mcp_tool(
                 .or_else(|| args.get("relativePath"))
                 .and_then(Value::as_str)
                 .unwrap_or("");
-            if rel.is_empty() || is_local_mcp_sensitive_path(rel) {
-                Err("Access to sensitive path is blocked by local MCP policy.".to_string())
+            if rel.is_empty() {
+                Err(SENSITIVE_PATH_MESSAGE.to_string())
             } else {
-                match sandbox.resolve_capability_path(&server.root_id, rel) {
-                    Err(code) => Err(code.message()),
+                match resolve_readable_path(sandbox, &server.root_id, root_path, rel) {
+                    Err(message) => Err(message),
                     Ok(resolved) => {
-                        let canonical_root =
-                            fs::canonicalize(root_path).unwrap_or_else(|_| root_path.to_path_buf());
-                        let canonical_rel = resolved
-                            .absolute_path
-                            .strip_prefix(&canonical_root)
-                            .ok()
-                            .map(|p| p.to_string_lossy().replace('\\', "/"))
-                            .unwrap_or_else(|| rel.to_string());
-                        if is_local_mcp_sensitive_path(&canonical_rel) {
-                            Err("Access to sensitive path is blocked by local MCP policy."
-                                .to_string())
-                        } else {
-                            let max_bytes = args
-                                .get("maxBytes")
-                                .and_then(Value::as_u64)
-                                .map(|n| (n as usize).clamp(1, MAX_MCP_READ_BYTES))
-                                .unwrap_or(MAX_MCP_READ_BYTES);
-                            let offset = args.get("offset").and_then(Value::as_u64).unwrap_or(0);
-                            match fs::File::open(&resolved.absolute_path) {
-                                Ok(mut file) => {
-                                    use std::io::{Seek, SeekFrom};
-                                    if offset > 0 && file.seek(SeekFrom::Start(offset)).is_err() {
-                                        Err("Failed to seek file.".to_string())
+                        let max_bytes = args
+                            .get("maxBytes")
+                            .and_then(Value::as_u64)
+                            .map(|n| (n as usize).clamp(1, MAX_MCP_READ_BYTES))
+                            .unwrap_or(MAX_MCP_READ_BYTES);
+                        let offset = args.get("offset").and_then(Value::as_u64).unwrap_or(0);
+                        match fs::File::open(&resolved.absolute_path) {
+                            Ok(mut file) => {
+                                use std::io::{Seek, SeekFrom};
+                                if offset > 0 && file.seek(SeekFrom::Start(offset)).is_err() {
+                                    Err("Failed to seek file.".to_string())
+                                } else {
+                                    let mut buf = Vec::new();
+                                    if file.take(max_bytes as u64).read_to_end(&mut buf).is_err() {
+                                        Err("Failed to read file.".to_string())
+                                    } else if buf[..buf.len().min(8192)].contains(&0) {
+                                        Err("Binary files cannot be read over local MCP."
+                                            .to_string())
                                     } else {
-                                        let mut buf = Vec::new();
-                                        if file
-                                            .take(max_bytes as u64)
-                                            .read_to_end(&mut buf)
-                                            .is_err()
-                                        {
-                                            Err("Failed to read file.".to_string())
-                                        } else if buf[..buf.len().min(8192)].contains(&0) {
-                                            Err("Binary files cannot be read over local MCP."
-                                                .to_string())
-                                        } else {
-                                            String::from_utf8(buf)
-                                                .map_err(|_| "File is not valid UTF-8.".to_string())
-                                        }
+                                        String::from_utf8(buf)
+                                            .map_err(|_| "File is not valid UTF-8.".to_string())
                                     }
                                 }
-                                Err(err) => Err(err.to_string()),
                             }
+                            Err(err) => Err(err.to_string()),
                         }
                     }
                 }
@@ -686,14 +715,7 @@ fn dispatch_mcp_tool(
                 )
                 .unwrap_or_else(|| Err("unavailable".to_string()))
                 .map(|mut v| {
-                    if let Some(arr) = v.as_array_mut() {
-                        arr.retain(|entry| {
-                            entry
-                                .get("relativePath")
-                                .and_then(Value::as_str)
-                                .is_none_or(|p| !is_local_mcp_sensitive_path(p))
-                        });
-                    }
+                    retain_visible_entries(v.get_mut("results"));
                     v.to_string()
                 })
         }
@@ -846,6 +868,51 @@ mod tests {
             serde_json::from_str(&env_resp.body_mut().read_to_string().unwrap()).unwrap();
         assert_eq!(env_body["result"]["isError"], true);
 
+        for file in ["server.key", "token", "visible.txt"] {
+            fs::write(proj.join(file), "API_KEY=super-secret\n").unwrap();
+        }
+        fs::create_dir_all(proj.join("config")).unwrap();
+        fs::write(proj.join("config/secrets.yaml"), "API_KEY=super-secret\n").unwrap();
+        #[cfg(unix)]
+        {
+            fs::create_dir_all(proj.join(".aws")).unwrap();
+            fs::write(proj.join(".aws/profile.txt"), "API_KEY=super-secret\n").unwrap();
+            std::os::unix::fs::symlink(proj.join(".aws"), proj.join("alias")).unwrap();
+        }
+        let call = |name: &str, arguments: Value| -> Value {
+            let mut resp = agent
+                .post(&endpoint)
+                .header("Authorization", format!("Bearer {token}"))
+                .send(
+                    json!({
+                        "jsonrpc": "2.0",
+                        "id": 9,
+                        "method": "tools/call",
+                        "params": { "name": name, "arguments": arguments }
+                    })
+                    .to_string(),
+                )
+                .unwrap();
+            serde_json::from_str(&resp.body_mut().read_to_string().unwrap()).unwrap()
+        };
+        for (tool, arguments) in [
+            ("lingua_search_project", json!({ "query": "API_KEY" })),
+            ("lingua_list_files", json!({})),
+        ] {
+            let body = call(tool, arguments);
+            assert_eq!(body["result"]["isError"], false);
+            let text = body["result"]["content"][0]["text"].as_str().unwrap();
+            assert!(text.contains("visible.txt"), "{tool}: {text}");
+            for secret in [".env", ".pem", ".key", "token", "secrets.yaml", ".aws"] {
+                assert!(!text.contains(secret), "{tool} exposed {secret}: {text}");
+            }
+        }
+        #[cfg(unix)]
+        assert_eq!(
+            call("lingua_list_files", json!({ "relativePath": "alias" }))["result"]["isError"],
+            true
+        );
+
         // Non-loopback Origin header and evil Host header return 403.
         let bad_origin = agent
             .post(&endpoint)
@@ -885,5 +952,34 @@ mod tests {
 
         let _ = fs::remove_dir_all(&user_data);
         let _ = fs::remove_dir_all(&proj);
+    }
+
+    #[test]
+    fn covers_every_secret_name_the_electron_server_hides() {
+        let source = include_str!("../../../src/main/localMcpTools.ts");
+        let mut checked = 0;
+        for set in [
+            "SECRET_DIRECTORIES",
+            "SECRET_FILE_NAMES",
+            "SECRET_EXTENSIONS",
+        ] {
+            let start = source
+                .find(&format!("const {set} = new Set(["))
+                .expect("Electron secret set");
+            let body = &source[start..start + source[start..].find("])").expect("set end")];
+            for name in body.split('\'').skip(1).step_by(2) {
+                let path = if set == "SECRET_EXTENSIONS" {
+                    format!("certs/prod{name}")
+                } else {
+                    format!("nested/{name}")
+                };
+                assert!(is_local_mcp_sensitive_path(&path), "{path}");
+                checked += 1;
+            }
+        }
+        assert!(checked >= 20, "only {checked} names were compared");
+        assert!(is_local_mcp_sensitive_path("config/secrets.yaml"));
+        assert!(!is_local_mcp_sensitive_path("src/secretParser.ts"));
+        assert!(!is_local_mcp_sensitive_path("src/tokenizer.ts"));
     }
 }
