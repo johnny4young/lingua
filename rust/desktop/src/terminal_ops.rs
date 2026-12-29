@@ -534,8 +534,16 @@ mod tests {
         );
 
         if cfg!(target_os = "windows") {
+            // Windows ConPTY sends a VT100 DSR cursor-position query (`ESC[6n`) on startup
+            // and blocks output until the terminal emulator replies (`ESC[1;1R`).
+            let mut replied_dsr = false;
             for _ in 0..40 {
-                if !output.lock().expect("output").is_empty() {
+                let snapshot = output.lock().expect("output").clone();
+                if !replied_dsr && snapshot.contains("\x1b[6n") {
+                    let _ = svc
+                        .handle_invoke("project-terminal:write", &[json!(sid), json!("\x1b[1;1R")]);
+                    replied_dsr = true;
+                } else if !snapshot.is_empty() && (!replied_dsr || snapshot.len() > 4) {
                     break;
                 }
                 thread::sleep(Duration::from_millis(50));
