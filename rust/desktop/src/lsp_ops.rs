@@ -75,7 +75,6 @@ struct ActiveLspProcess {
     child: Arc<Mutex<Child>>,
     pending: Arc<Mutex<HashMap<u64, mpsc::Sender<Value>>>>,
     next_id: AtomicU64,
-    status: Value,
 }
 
 impl ActiveLspProcess {
@@ -86,6 +85,67 @@ impl ActiveLspProcess {
         }
         if let Ok(mut pending) = self.pending.lock() {
             pending.clear();
+        }
+    }
+
+    fn send_request(self: &Arc<Self>, method: &str, params: &Value) -> Option<PendingReply> {
+        let id = self.next_id.fetch_add(1, Ordering::SeqCst);
+        let (tx, reply) = mpsc::channel();
+        self.pending.lock().expect("pending mutex").insert(id, tx);
+        let pending = PendingReply {
+            proc: Arc::clone(self),
+            id,
+            reply,
+        };
+        let payload = json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": method,
+            "params": params,
+        });
+        write_lsp_frame(&self.stdin, &payload).ok()?;
+        Some(pending)
+    }
+}
+
+/// A request already sent to the server. Waiting is separate, so later messages can
+/// follow it without waiting for the answer.
+pub struct PendingReply {
+    proc: Arc<ActiveLspProcess>,
+    id: u64,
+    reply: mpsc::Receiver<Value>,
+}
+
+impl PendingReply {
+    pub fn wait(self) -> Value {
+        match self.result() {
+            Ok(data) => json!({ "ok": true, "data": data }),
+            Err(_) => json!({ "ok": false, "reason": "request-failed" }),
+        }
+    }
+
+    fn result(&self) -> Result<Value, String> {
+        let reply = self
+            .reply
+            .recv_timeout(LSP_REQUEST_TIMEOUT)
+            .map_err(|err| match err {
+                mpsc::RecvTimeoutError::Timeout => "The language server did not answer in time.",
+                mpsc::RecvTimeoutError::Disconnected => "The language server stopped.",
+            })?;
+        match reply.get("error") {
+            Some(error) => Err(error["message"]
+                .as_str()
+                .unwrap_or("The language server refused the request.")
+                .to_string()),
+            None => Ok(reply.get("result").cloned().unwrap_or(Value::Null)),
+        }
+    }
+}
+
+impl Drop for PendingReply {
+    fn drop(&mut self) {
+        if let Ok(mut pending) = self.proc.pending.lock() {
+            pending.remove(&self.id);
         }
     }
 }
@@ -127,13 +187,14 @@ impl LspService {
             "lsp:rust:restart" => Some(Ok(self.restart(LspLanguage::Rust))),
             "lsp:rust:stop" => Some(Ok(self.stop(LspLanguage::Rust))),
             "lsp:rust:status" => Some(Ok(self.status(LspLanguage::Rust))),
-            "lsp:rust:request" => Some(Ok(self.request(LspLanguage::Rust, args))),
             "lsp:go:start" => Some(Ok(self.start(LspLanguage::Go, args))),
             "lsp:go:restart" => Some(Ok(self.restart(LspLanguage::Go))),
             "lsp:go:stop" => Some(Ok(self.stop(LspLanguage::Go))),
             "lsp:go:status" => Some(Ok(self.status(LspLanguage::Go))),
-            "lsp:go:request" => Some(Ok(self.request(LspLanguage::Go, args))),
-            _ => None,
+            _ => match self.begin_request(channel, args)? {
+                Ok(pending) => Some(Ok(pending.wait())),
+                Err(refusal) => Some(Ok(refusal)),
+            },
         }
     }
 
@@ -186,9 +247,6 @@ impl LspService {
     }
 
     fn status(&self, lang: LspLanguage) -> Value {
-        if let Some(proc) = self.slot(lang).lock().expect("lsp slot mutex").as_ref() {
-            return proc.status.clone();
-        }
         self.status_slot(lang)
             .lock()
             .expect("lsp status mutex")
@@ -317,16 +375,26 @@ impl LspService {
             );
         };
 
+        self.launch(lang, &bin, root_id, cwd)
+    }
+
+    fn launch(
+        &self,
+        lang: LspLanguage,
+        bin: &Path,
+        root_id: Option<String>,
+        cwd: Option<PathBuf>,
+    ) -> Value {
         // Stop any existing server first.
         if let Some(prev) = self.slot(lang).lock().expect("lsp slot mutex").take() {
             prev.stop();
         }
 
         let env_map = build_runner_env(None, false);
-        let version = probe_lsp_version(&bin, lang.version_arg(), &env_map)
+        let version = probe_lsp_version(bin, lang.version_arg(), &env_map)
             .unwrap_or_else(|| lang.binary_name().to_string());
 
-        let mut cmd = Command::new(&bin);
+        let mut cmd = Command::new(bin);
         cmd.env_clear()
             .envs(&env_map)
             .stdin(Stdio::piped())
@@ -363,10 +431,6 @@ impl LspService {
             );
         };
 
-        let status = json!({
-            "kind": "running",
-            "version": version,
-        });
         let pending: Arc<Mutex<HashMap<u64, mpsc::Sender<Value>>>> =
             Arc::new(Mutex::new(HashMap::new()));
         let stdin_arc = Arc::new(Mutex::new(stdin));
@@ -376,7 +440,6 @@ impl LspService {
             child: Arc::new(Mutex::new(child)),
             pending: Arc::clone(&pending),
             next_id: AtomicU64::new(1),
-            status: status.clone(),
         });
         *self.slot(lang).lock().expect("lsp slot mutex") = Some(Arc::clone(&proc));
 
@@ -404,15 +467,45 @@ impl LspService {
                 .as_ref()
                 .is_some_and(|cur| Arc::ptr_eq(cur, &proc_ref))
             {
+                // The slot stays locked, so this cannot overwrite the status of a newer start.
                 slot_guard.take();
-                drop(slot_guard);
                 let stopped = json!({ "kind": "stopped" });
                 *status_slot_ref.lock().expect("lsp status mutex") = stopped.clone();
                 push(status_channel, stopped);
             }
         });
 
-        self.set_status(lang, status)
+        let initialized = proc
+            .send_request("initialize", &initialize_params(cwd.as_deref()))
+            .ok_or_else(|| "The language server stopped.".to_string())
+            .and_then(|pending| pending.result());
+        let mut slot = self.slot(lang).lock().expect("lsp slot mutex");
+        match initialized {
+            Ok(result) => {
+                let ready = json!({ "jsonrpc": "2.0", "method": "initialized", "params": {} });
+                let _ = write_lsp_frame(&proc.stdin, &ready);
+                let provides = |key: &str| {
+                    let capability = &result["capabilities"][key];
+                    capability == &json!(true) || capability.is_object() || capability.is_array()
+                };
+                self.set_status(
+                    lang,
+                    json!({
+                        "kind": "running",
+                        "version": version,
+                        "navigation": {
+                            "definition": provides("definitionProvider"),
+                            "references": provides("referencesProvider"),
+                        },
+                    }),
+                )
+            }
+            Err(error) => {
+                slot.take_if(|current| Arc::ptr_eq(current, &proc));
+                proc.stop();
+                self.set_status(lang, json!({ "kind": "startup-failed", "error": error }))
+            }
+        }
     }
 
     fn restart(&self, lang: LspLanguage) -> Value {
@@ -429,6 +522,10 @@ impl LspService {
     }
 
     fn stop(&self, lang: LspLanguage) -> Value {
+        // Ends a start that is still waiting for the server, which holds the lock below.
+        if let Some(prev) = self.slot(lang).lock().expect("lsp slot mutex").take() {
+            prev.stop();
+        }
         let _lifecycle = self.lifecycle_lock.lock().expect("lsp lifecycle mutex");
         if let Some(prev) = self.slot(lang).lock().expect("lsp slot mutex").take() {
             prev.stop();
@@ -437,49 +534,35 @@ impl LspService {
         self.set_status(lang, stopped)
     }
 
-    fn request(&self, lang: LspLanguage, args: &[Value]) -> Value {
+    /// Send a document request. `None` when the channel is not one; `Err` holds a refusal.
+    pub fn begin_request(
+        &self,
+        channel: &str,
+        args: &[Value],
+    ) -> Option<Result<PendingReply, Value>> {
+        let lang = match channel {
+            "lsp:rust:request" => LspLanguage::Rust,
+            "lsp:go:request" => LspLanguage::Go,
+            _ => return None,
+        };
+        let refuse = |reason: &str| Some(Err(json!({ "ok": false, "reason": reason })));
         let Some(method) = args
             .first()
             .and_then(Value::as_str)
             .filter(|s| ALLOWED_LSP_REQUESTS.contains(s))
         else {
-            return json!({ "ok": false, "reason": "unsupported-method" });
+            return refuse("unsupported-method");
         };
         let params = args.get(1).cloned().unwrap_or(Value::Null);
         let Some(proc) = self.slot(lang).lock().expect("lsp slot mutex").clone() else {
-            return json!({ "ok": false, "reason": "not-started" });
+            return refuse("not-started");
         };
         if !self.is_lsp_document_uri_allowed(proc.root_id.as_deref(), &params) {
-            return json!({ "ok": false, "reason": "request-failed" });
+            return refuse("request-failed");
         }
-
-        let id = proc.next_id.fetch_add(1, Ordering::SeqCst);
-        let (tx, rx) = mpsc::channel();
-        proc.pending.lock().expect("pending mutex").insert(id, tx);
-
-        let payload = json!({
-            "jsonrpc": "2.0",
-            "id": id,
-            "method": method,
-            "params": params,
-        });
-        if write_lsp_frame(&proc.stdin, &payload).is_err() {
-            proc.pending.lock().expect("pending mutex").remove(&id);
-            return json!({ "ok": false, "reason": "request-failed" });
-        }
-
-        match rx.recv_timeout(LSP_REQUEST_TIMEOUT) {
-            Ok(reply) => {
-                if reply.get("error").is_some() {
-                    json!({ "ok": false, "reason": "request-failed" })
-                } else {
-                    json!({ "ok": true, "data": reply.get("result").cloned().unwrap_or(Value::Null) })
-                }
-            }
-            Err(_) => {
-                proc.pending.lock().expect("pending mutex").remove(&id);
-                json!({ "ok": false, "reason": "request-failed" })
-            }
+        match proc.send_request(method, &params) {
+            Some(pending) => Some(Ok(pending)),
+            None => refuse("request-failed"),
         }
     }
 
@@ -505,6 +588,32 @@ impl LspService {
         });
         let _ = write_lsp_frame(&proc.stdin, &payload);
     }
+}
+
+fn initialize_params(root: Option<&Path>) -> Value {
+    let root_uri = root
+        .and_then(|dir| Url::from_file_path(dir).ok())
+        .map(|uri| uri.to_string());
+    json!({
+        "processId": std::process::id(),
+        "clientInfo": { "name": "Lingua", "version": "1.0.0" },
+        "rootUri": root_uri,
+        "capabilities": {
+            "textDocument": {
+                "definition": { "linkSupport": true },
+                "references": {},
+                "synchronization": { "dynamicRegistration": false },
+                "publishDiagnostics": { "relatedInformation": false },
+                "completion": { "completionItem": { "snippetSupport": true } },
+                "hover": { "contentFormat": ["markdown", "plaintext"] },
+                "signatureHelp": {
+                    "signatureInformation": { "parameterInformation": { "labelOffsetSupport": false } },
+                },
+            },
+            "workspace": { "configuration": false },
+        },
+        "workspaceFolders": root_uri.map(|uri| json!([{ "uri": uri, "name": "lingua" }])),
+    })
 }
 
 fn route_incoming_lsp_message(
@@ -740,5 +849,97 @@ mod tests {
         let _ = fs::remove_dir_all(&user_data);
         let _ = fs::remove_dir_all(&proj);
         let _ = fs::remove_dir_all(&outside);
+    }
+
+    /// A server that, like the real ones, refuses everything before the handshake.
+    #[cfg(unix)]
+    const FAKE_SERVER: &str = r#"#!/usr/bin/env node
+if (process.argv[2]) { console.log('fake 1.0'); process.exit(0); }
+const send = m => { const b = JSON.stringify({ jsonrpc: '2.0', ...m });
+  process.stdout.write(`Content-Length: ${Buffer.byteLength(b)}\r\n\r\n${b}`); };
+let buf = Buffer.alloc(0), init = null, ready = false;
+process.stdin.on('data', d => { buf = Buffer.concat([buf, d]);
+  for (;;) { const at = buf.indexOf('\r\n\r\n'); if (at < 0) return;
+    const len = Number(/: (\d+)/.exec(buf.subarray(0, at).toString())[1]);
+    if (buf.length < at + 4 + len) return;
+    const m = JSON.parse(buf.subarray(at + 4, at + 4 + len)); buf = buf.subarray(at + 4 + len);
+    if (m.method === 'initialize') { init = m.params;
+      send({ id: m.id, result: { capabilities: { definitionProvider: true, referencesProvider: {} } } });
+    } else if (m.method === 'initialized') ready = true;
+    else if (!ready) { if (m.id) send({ id: m.id, error: { code: -32002, message: 'not ready' } }); }
+    else if (m.id) setTimeout(() => send({ id: m.id, result: init }), 400);
+    else send({ method: 'window/logMessage', params: { saw: m.method } });
+  } });
+"#;
+
+    #[cfg(unix)]
+    #[test]
+    fn completes_the_handshake_and_keeps_serving_while_a_request_is_pending() {
+        use std::os::unix::fs::PermissionsExt;
+        let base = env::temp_dir().join(format!("lingua-lsp-fake-{}", std::process::id()));
+        let project = base.join("proj");
+        fs::create_dir_all(&project).unwrap();
+        let server = base.join("fake-server");
+        fs::write(&server, FAKE_SERVER).unwrap();
+        fs::set_permissions(&server, fs::Permissions::from_mode(0o755)).unwrap();
+        let sandbox = Arc::new(FsSandbox::new(&base.join("data")));
+        let (root_id, _) = sandbox.mint_root(&project);
+        let (tx, rx) = mpsc::channel();
+        let push: PushSender = Arc::new(move |channel, payload| {
+            let _ = tx.send((channel.to_string(), payload));
+        });
+        let svc = LspService::new(sandbox, push);
+        let status = svc.launch(
+            LspLanguage::Rust,
+            &server,
+            Some(root_id),
+            Some(project.clone()),
+        );
+        assert_eq!(
+            status,
+            json!({ "kind": "running", "version": "fake 1.0",
+                    "navigation": { "definition": true, "references": true } })
+        );
+        assert_eq!(svc.status(LspLanguage::Rust), status);
+
+        let uri = "file:///__lingua_unsaved__/tab-1.rs";
+        let params = json!({ "textDocument": { "uri": uri } });
+        let began = std::time::Instant::now();
+        let pending = svc
+            .begin_request(
+                "lsp:rust:request",
+                &[json!("textDocument/hover"), params.clone()],
+            )
+            .unwrap()
+            .unwrap_or_else(|refusal| panic!("{refusal}"));
+        svc.notify(
+            LspLanguage::Rust,
+            &[json!("textDocument/didChange"), params],
+        );
+        assert!(began.elapsed() < Duration::from_millis(300));
+        let reply = pending.wait();
+        assert_eq!(reply["ok"], true, "{reply}");
+        let root_uri = Url::from_file_path(&project).unwrap().to_string();
+        assert_eq!(reply["data"]["rootUri"], json!(root_uri));
+        let saw = rx.try_iter().any(|(channel, payload)| {
+            channel == "lsp:rust:notification"
+                && payload["params"]["saw"] == "textDocument/didChange"
+        });
+        assert!(saw);
+        assert_eq!(svc.stop(LspLanguage::Rust)["kind"], "stopped");
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_server_that_dies_during_the_handshake_reports_a_failed_start() {
+        let sandbox = Arc::new(FsSandbox::new(&env::temp_dir().join("lingua-lsp-none")));
+        let svc = LspService::new(sandbox, Arc::new(|_, _| {}));
+        for _ in 0..10 {
+            let status = svc.launch(LspLanguage::Go, Path::new("/usr/bin/true"), None, None);
+            assert_eq!(status["kind"], "startup-failed", "{status}");
+            thread::sleep(Duration::from_millis(10));
+            assert_eq!(svc.status(LspLanguage::Go), status);
+        }
     }
 }

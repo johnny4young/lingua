@@ -33,7 +33,8 @@ use wry::{NewWindowResponse, WebViewBuilder};
 
 use crate::fs_ops::{DialogBackend, MainThreadDispatcher, NativeDialogBackend, PushSender};
 use crate::ipc::{
-    DesktopState, IpcAction, SmokeProbeConfig, desktop_platform_name, handle_wire_message,
+    DesktopState, IpcAction, SmokeProbeConfig, begin_lsp_request, desktop_platform_name,
+    handle_wire_message,
 };
 use crate::protocol::{DESKTOP_RENDERER_SCHEME, RENDERER_ENTRY_URL, handle_protocol_request};
 
@@ -460,16 +461,46 @@ pub fn build_deliver_js(msg: &Value) -> Option<String> {
     ))
 }
 
-fn is_ordered_ipc_channel(raw_body: &str) -> bool {
-    let Ok(val) = serde_json::from_str::<Value>(raw_body) else {
-        return false;
-    };
-    let Some(channel) = val.get("channel").and_then(Value::as_str) else {
-        return false;
-    };
-    channel.starts_with("lsp:")
-        || channel.starts_with("project-terminal:")
-        || channel == "consent:set"
+/// Channels whose messages must run in the order they were sent, one lane for each piece
+/// of state, so a slow language server cannot hold up the terminal.
+const ORDERED_LANES: [&str; 4] = ["lsp:rust:", "lsp:go:", "project-terminal:", "consent:set"];
+
+fn ordered_lane(raw_body: &str) -> Option<&'static str> {
+    let message = serde_json::from_str::<Value>(raw_body).ok()?;
+    let channel = message.get("channel").and_then(Value::as_str)?;
+    ORDERED_LANES
+        .into_iter()
+        .find(|lane| channel.starts_with(lane))
+}
+
+type LaneTask = Box<dyn FnOnce() + Send>;
+
+struct IpcLanes(Vec<(&'static str, mpsc::Sender<LaneTask>)>);
+
+impl IpcLanes {
+    fn start() -> Self {
+        Self(
+            ORDERED_LANES
+                .into_iter()
+                .map(|lane| {
+                    let (tx, rx) = mpsc::channel::<LaneTask>();
+                    thread::spawn(move || {
+                        for task in rx {
+                            // One failed message must not end the lane for all later ones.
+                            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(task));
+                        }
+                    });
+                    (lane, tx)
+                })
+                .collect(),
+        )
+    }
+
+    fn run(&self, lane: &str, task: impl FnOnce() + Send + 'static) {
+        if let Some((_, tx)) = self.0.iter().find(|(name, _)| *name == lane) {
+            let _ = tx.send(Box::new(task));
+        }
+    }
 }
 
 fn extract_invoke_id(raw_body: &str) -> Option<u64> {
@@ -627,17 +658,7 @@ fn main() {
     let ipc_state = Arc::clone(&state);
     let ipc_proxy = proxy.clone();
 
-    // Dedicated FIFO lane for order-sensitive stateful channels (LSP, PTY, consent).
-    let (ordered_tx, ordered_rx) = mpsc::channel::<String>();
-    {
-        let ordered_state = Arc::clone(&state);
-        let ordered_proxy = proxy.clone();
-        thread::spawn(move || {
-            while let Ok(body) = ordered_rx.recv() {
-                dispatch_wire_body(&ordered_state, &ordered_proxy, &body);
-            }
-        });
-    }
+    let lanes = IpcLanes::start();
     let worker_sem = Arc::new(WorkerSemaphore::new(MAX_CONCURRENT_IPC_WORKERS));
 
     let init_script = build_initialization_script(is_smoke_probe);
@@ -691,12 +712,22 @@ fn main() {
                 }
                 return;
             }
-            if is_ordered_ipc_channel(&body) {
-                let _ = ordered_tx.send(body);
-                return;
-            }
             let state = Arc::clone(&ipc_state);
             let proxy = ipc_proxy.clone();
+            if let Some(lane) = ordered_lane(&body) {
+                lanes.run(lane, move || {
+                    if let Some(wait_for_answer) = begin_lsp_request(&state, &body) {
+                        thread::spawn(move || {
+                            if let Some(js) = build_deliver_js(&wait_for_answer()) {
+                                let _ = proxy.send_event(UserEvent::DeliverJs(js));
+                            }
+                        });
+                    } else {
+                        dispatch_wire_body(&state, &proxy, &body);
+                    }
+                });
+                return;
+            }
             let sem = Arc::clone(&worker_sem);
             thread::spawn(move || {
                 sem.acquire();
@@ -829,5 +860,32 @@ mod tests {
         for electron in ["Lingua", "Lingua Dev", "Lingua Local"] {
             assert!(!name.eq_ignore_ascii_case(electron), "{name}");
         }
+    }
+
+    #[test]
+    fn a_busy_lane_delays_only_its_own_messages() {
+        let lane = |channel: &str| ordered_lane(&json!({ "channel": channel }).to_string());
+        assert_eq!(lane("lsp:rust:notify"), lane("lsp:rust:request"));
+        assert_ne!(lane("lsp:rust:notify"), lane("lsp:go:notify"));
+        assert_ne!(lane("lsp:rust:notify"), lane("project-terminal:write"));
+        assert!(lane("consent:set").is_some() && lane("project-terminal:ack").is_some());
+        assert_eq!(lane("lsp:resolve-target"), None);
+        assert_eq!(lane("fs:read"), None);
+
+        let lanes = IpcLanes::start();
+        let (tx, rx) = mpsc::channel();
+        let (release, blocked) = mpsc::channel::<()>();
+        lanes.run("project-terminal:", move || {
+            let _ = blocked.recv();
+        });
+        for step in 0..3 {
+            let tx = tx.clone();
+            lanes.run("lsp:rust:", move || tx.send(step).unwrap());
+        }
+        let seen: Vec<i32> = (0..3)
+            .map(|_| rx.recv_timeout(Duration::from_secs(2)).unwrap())
+            .collect();
+        assert_eq!(seen, [0, 1, 2]);
+        release.send(()).unwrap();
     }
 }

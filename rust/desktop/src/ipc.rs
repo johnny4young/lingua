@@ -362,21 +362,7 @@ pub fn handle_wire_message(state: &DesktopState, raw: &str) -> (Option<Value>, I
                 return (None, IpcAction::None);
             };
             let (result, action) = dispatch_invoke(state, channel, &args);
-            let response = match result {
-                Ok(value) => json!({
-                    "kind": "response",
-                    "id": id,
-                    "ok": true,
-                    "value": value,
-                }),
-                Err(error) => json!({
-                    "kind": "response",
-                    "id": id,
-                    "ok": false,
-                    "error": error,
-                }),
-            };
-            (Some(response), action)
+            (Some(invoke_response(id, result)), action)
         }
         "send" => {
             let action = dispatch_send(state, channel, &args);
@@ -388,6 +374,34 @@ pub fn handle_wire_message(state: &DesktopState, raw: &str) -> (Option<Value>, I
         }
         _ => (None, IpcAction::None),
     }
+}
+
+fn invoke_response(id: u64, result: Result<Value, String>) -> Value {
+    match result {
+        Ok(value) => json!({ "kind": "response", "id": id, "ok": true, "value": value }),
+        Err(error) => json!({ "kind": "response", "id": id, "ok": false, "error": error }),
+    }
+}
+
+/// Send a language-server request in order and return the step that waits for its answer.
+/// `None` for any other message.
+pub fn begin_lsp_request(
+    state: &DesktopState,
+    raw: &str,
+) -> Option<impl FnOnce() -> Value + Send + use<>> {
+    let parsed: Value = serde_json::from_str(raw).ok()?;
+    if parsed["kind"] != "invoke" {
+        return None;
+    }
+    let id = parsed["id"].as_u64()?;
+    let args = parsed["args"].as_array().cloned().unwrap_or_default();
+    let started = state
+        .lsp
+        .begin_request(parsed["channel"].as_str()?, &args)?;
+    Some(move || {
+        let value = started.map_or_else(|refusal| refusal, |pending| pending.wait());
+        invoke_response(id, Ok(value))
+    })
 }
 
 fn handle_smoke_probe_report(state: &DesktopState, obj: &Map<String, Value>) -> IpcAction {

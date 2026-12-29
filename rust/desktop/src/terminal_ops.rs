@@ -3,6 +3,7 @@ use std::env;
 use std::io::{Read, Write};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::mpsc::{SyncSender, sync_channel};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
@@ -14,17 +15,21 @@ use crate::fs_ops::PushSender;
 use crate::fs_permissions::FsSandbox;
 use crate::ipc::generate_uuid_v4;
 use crate::runners::{build_runner_env, kill_process_tree};
+use crate::utf8_stream::Utf8Stream;
 
 const MAX_TERMINAL_SESSIONS: usize = 8;
 const MAX_TERMINAL_WRITE_BYTES: usize = 64 * 1024;
 const MAX_TERMINAL_ACK_CHARS: u64 = 4 * 1024 * 1024;
+const MAX_QUEUED_WRITES: usize = 64;
 const FLOW_HIGH_WATERMARK_CHARS: usize = 256 * 1024;
 const FLOW_LOW_WATERMARK_CHARS: usize = 64 * 1024;
 
 struct TerminalSession {
     root_id: String,
     master: Mutex<Box<dyn MasterPty + Send>>,
-    writer: Mutex<Box<dyn Write + Send>>,
+    /// Read by the session's own writer thread: a program that ignores its input blocks
+    /// the write, and must not block stop or other sessions with it.
+    input: SyncSender<Vec<u8>>,
     child: Mutex<Box<dyn Child + Send + Sync>>,
     stop_reason: Arc<Mutex<Option<&'static str>>>,
     stopped: Arc<AtomicBool>,
@@ -181,11 +186,24 @@ impl ProjectTerminalService {
             let _ = child.wait();
             return json!({ "ok": false, "reason": "spawn-failed" });
         };
-        let Ok(writer) = pair.master.take_writer() else {
+        let Ok(mut writer) = pair.master.take_writer() else {
             let _ = child.kill();
             let _ = child.wait();
             return json!({ "ok": false, "reason": "spawn-failed" });
         };
+
+        let (input, queued_input) = sync_channel::<Vec<u8>>(MAX_QUEUED_WRITES);
+        thread::spawn(move || {
+            for data in queued_input {
+                if writer
+                    .write_all(&data)
+                    .and_then(|()| writer.flush())
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        });
 
         let session_id = generate_uuid_v4();
         let stop_reason = Arc::new(Mutex::new(None));
@@ -195,7 +213,7 @@ impl ProjectTerminalService {
         let session = Arc::new(TerminalSession {
             root_id: root_id.to_string(),
             master: Mutex::new(pair.master),
-            writer: Mutex::new(writer),
+            input,
             child: Mutex::new(child),
             stop_reason: Arc::clone(&stop_reason),
             stopped: Arc::clone(&stopped),
@@ -215,6 +233,7 @@ impl ProjectTerminalService {
         thread::spawn(move || {
             let mut buf = [0u8; 4096];
             let mut paused = false;
+            let mut decoder = Utf8Stream::default();
             loop {
                 // Cooperative flow-control hysteresis: pause at high watermark, resume at low.
                 if !paused && unacked_chars.load(Ordering::Relaxed) >= FLOW_HIGH_WATERMARK_CHARS {
@@ -228,17 +247,21 @@ impl ProjectTerminalService {
                     thread::sleep(Duration::from_millis(10));
                 }
 
-                match reader.read(&mut buf) {
-                    Ok(0) => break,
-                    Ok(n) => {
-                        let text = String::from_utf8_lossy(&buf[..n]).into_owned();
-                        unacked_chars.fetch_add(text.chars().count(), Ordering::Relaxed);
-                        push(
-                            "project-terminal:data",
-                            json!({ "sessionId": sid, "data": text }),
-                        );
-                    }
-                    Err(_) => break,
+                let read = reader.read(&mut buf).unwrap_or(0);
+                let text = if read == 0 {
+                    decoder.finish()
+                } else {
+                    decoder.push(&buf[..read])
+                };
+                if !text.is_empty() {
+                    unacked_chars.fetch_add(text.chars().count(), Ordering::Relaxed);
+                    push(
+                        "project-terminal:data",
+                        json!({ "sessionId": sid, "data": text }),
+                    );
+                }
+                if read == 0 {
+                    break;
                 }
             }
 
@@ -290,11 +313,7 @@ impl ProjectTerminalService {
         let Some(session) = session else {
             return json!({ "written": false });
         };
-        let written = session
-            .writer
-            .lock()
-            .ok()
-            .is_some_and(|mut w| w.write_all(data.as_bytes()).and_then(|_| w.flush()).is_ok());
+        let written = session.input.try_send(data.as_bytes().to_vec()).is_ok();
         json!({ "written": written })
     }
 
@@ -519,5 +538,50 @@ mod tests {
         let _ = svc.handle_invoke("project-terminal:stop", &[json!(sid)]);
         let _ = fs::remove_dir_all(&user_data);
         let _ = fs::remove_dir_all(&proj);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_program_that_ignores_input_does_not_block_writes_or_split_characters() {
+        let base = env::temp_dir().join(format!("lingua-pty-block-{}", generate_uuid_v4()));
+        let project = base.join("proj");
+        fs::create_dir_all(&project).unwrap();
+        let output = Arc::new(Mutex::new(String::new()));
+        let sink = Arc::clone(&output);
+        let push: PushSender = Arc::new(move |_, payload| {
+            if let Some(data) = payload.get("data").and_then(Value::as_str) {
+                sink.lock().unwrap().push_str(data);
+            }
+        });
+        let sandbox = Arc::new(FsSandbox::new(&base.join("data")));
+        let (root_id, _) = sandbox.mint_root(&project);
+        let svc = ProjectTerminalService::new(sandbox, push);
+        let started = svc.start(&[json!(root_id), json!(80), json!(24)]);
+        let sid = started["sessionId"].as_str().unwrap().to_string();
+        let wait_for = |needle: &str| {
+            for _ in 0..100 {
+                if output.lock().unwrap().contains(needle) {
+                    return true;
+                }
+                thread::sleep(Duration::from_millis(50));
+            }
+            false
+        };
+        let script = "printf 'an\\303'; sleep 0.3; printf '\\261o-%s\\n' done; stty raw -echo; echo quiet-$((40+2)); sleep 6\n";
+        assert_eq!(svc.write(&[json!(sid), json!(script)])["written"], true);
+        assert!(wait_for("quiet-42"), "{}", output.lock().unwrap());
+        let began = std::time::Instant::now();
+        for _ in 0..4 {
+            svc.write(&[json!(sid), json!("x".repeat(MAX_TERMINAL_WRITE_BYTES))]);
+        }
+        let blocked = began.elapsed();
+        svc.stop(&[json!(sid)]);
+        assert!(blocked < Duration::from_secs(1), "{blocked:?}");
+        assert!(
+            output.lock().unwrap().contains("an\u{f1}o-done"),
+            "{}",
+            output.lock().unwrap()
+        );
+        let _ = fs::remove_dir_all(&base);
     }
 }
