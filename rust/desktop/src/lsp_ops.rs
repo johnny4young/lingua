@@ -61,6 +61,13 @@ impl LspLanguage {
         }
     }
 
+    fn channel_prefix(self) -> &'static str {
+        match self {
+            Self::Rust => "lsp:rust:",
+            Self::Go => "lsp:go:",
+        }
+    }
+
     fn status_channel(self) -> &'static str {
         match self {
             Self::Rust => "lsp:rust:status",
@@ -150,6 +157,9 @@ impl Drop for PendingReply {
     }
 }
 
+#[derive(Clone, Copy)]
+pub struct LspArrival(LspLanguage, u64);
+
 /// Everything one language server owns, so the other language never waits for it.
 struct LanguageState {
     slot: Arc<Mutex<Option<Arc<ActiveLspProcess>>>>,
@@ -160,6 +170,8 @@ struct LanguageState {
     requested_root: Mutex<Option<String>>,
     /// Counts stops; a start that sees it change gives up.
     stops: AtomicU64,
+    /// `stops` when the message now being handled arrived, which may be long before.
+    stops_on_arrival: Mutex<Option<u64>>,
 }
 
 impl LanguageState {
@@ -170,7 +182,15 @@ impl LanguageState {
             lifecycle: Mutex::new(()),
             requested_root: Mutex::new(None),
             stops: AtomicU64::new(0),
+            stops_on_arrival: Mutex::new(None),
         }
+    }
+
+    fn take_stops_on_arrival(&self) -> Option<u64> {
+        self.stops_on_arrival
+            .lock()
+            .expect("lsp arrival mutex")
+            .take()
     }
 
     /// End the running server and any start in progress, without waiting for either.
@@ -210,11 +230,11 @@ impl LspService {
             "lsp:resolve-target" => Some(Ok(self.resolve_target(args))),
             "lsp:rust:start" => Some(Ok(self.start(LspLanguage::Rust, args))),
             "lsp:rust:restart" => Some(Ok(self.restart(LspLanguage::Rust))),
-            "lsp:rust:stop" => Some(Ok(self.stop(LspLanguage::Rust))),
+            "lsp:rust:stop" => Some(Ok(self.stop_requested(LspLanguage::Rust))),
             "lsp:rust:status" => Some(Ok(self.status(LspLanguage::Rust))),
             "lsp:go:start" => Some(Ok(self.start(LspLanguage::Go, args))),
             "lsp:go:restart" => Some(Ok(self.restart(LspLanguage::Go))),
-            "lsp:go:stop" => Some(Ok(self.stop(LspLanguage::Go))),
+            "lsp:go:stop" => Some(Ok(self.stop_requested(LspLanguage::Go))),
             "lsp:go:status" => Some(Ok(self.status(LspLanguage::Go))),
             _ => match self.begin_request(channel, args)? {
                 Ok(pending) => Some(Ok(pending.wait())),
@@ -377,7 +397,9 @@ impl LspService {
     fn start(&self, lang: LspLanguage, args: &[Value]) -> Value {
         let state = self.state(lang);
         // Read before anything else, so a stop or a revoked project always cancels this start.
-        let stops = state.stops.load(Ordering::SeqCst);
+        let stops = state
+            .take_stops_on_arrival()
+            .unwrap_or_else(|| state.stops.load(Ordering::SeqCst));
         let _lifecycle = state.lifecycle.lock().expect("lsp lifecycle mutex");
         let root_id = args
             .first()
@@ -576,13 +598,35 @@ impl LspService {
         self.set_status(lang, json!({ "kind": "stopped" }))
     }
 
-    /// Act on a stop as soon as it arrives. Its lane may be waiting for a start to finish.
-    pub fn interrupt_on_stop(&self, channel: &str) {
-        match channel {
-            "lsp:rust:stop" => self.rust.interrupt(),
-            "lsp:go:stop" => self.go.interrupt(),
-            _ => {}
+    /// A stop that came through a lane took effect on arrival. Counting it again here would
+    /// cancel a start that was requested after it.
+    fn stop_requested(&self, lang: LspLanguage) -> Value {
+        if self.state(lang).take_stops_on_arrival().is_none() {
+            return self.stop(lang);
         }
+        self.set_status(lang, json!({ "kind": "stopped" }))
+    }
+
+    /// Note when a message arrives, before it waits in its lane. A stop takes effect at once
+    /// and also cancels the starts that still wait there.
+    pub fn message_arrived(&self, channel: &str) -> Option<LspArrival> {
+        let lang = [LspLanguage::Rust, LspLanguage::Go]
+            .into_iter()
+            .find(|lang| channel.starts_with(lang.channel_prefix()))?;
+        let state = self.state(lang);
+        if channel.ends_with(":stop") {
+            state.interrupt();
+        }
+        Some(LspArrival(lang, state.stops.load(Ordering::SeqCst)))
+    }
+
+    /// Call right before handling the message in its lane.
+    pub fn begin_message(&self, LspArrival(lang, stops): LspArrival) {
+        *self
+            .state(lang)
+            .stops_on_arrival
+            .lock()
+            .expect("lsp arrival mutex") = Some(stops);
     }
 
     /// Send a document request. `None` when the channel is not one; `Err` holds a refusal.
@@ -1116,6 +1160,23 @@ process.stdin.on('data', d => { buf = Buffer.concat([buf, d]);
             drop(held);
             assert_eq!(late.join().unwrap()["kind"], "stopped");
             assert_eq!(svc.restart(LspLanguage::Go)["kind"], "running");
+
+            // One stop cancels the start and the restart ahead of it, and nothing after it.
+            let queued = ["start", "restart", "stop", "start"].map(|name| {
+                (
+                    name,
+                    svc.message_arrived(&format!("lsp:go:{name}")).unwrap(),
+                )
+            });
+            let kinds = queued.map(|(name, arrival)| {
+                svc.begin_message(arrival);
+                let channel = format!("lsp:go:{name}");
+                svc.handle_invoke(&channel, &[json!(root_id)])
+                    .unwrap()
+                    .unwrap()["kind"]
+                    .clone()
+            });
+            assert_eq!(kinds, ["stopped", "stopped", "stopped", "running"]);
 
             let uri = Url::from_file_path(project.join("main.go"))
                 .unwrap()

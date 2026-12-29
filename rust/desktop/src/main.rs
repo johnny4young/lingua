@@ -35,6 +35,7 @@ use crate::ipc::{
     DesktopState, IpcAction, SmokeProbeConfig, begin_lsp_request, desktop_platform_name,
     handle_wire_message,
 };
+use crate::lsp_ops::LspArrival;
 use crate::protocol::{DESKTOP_RENDERER_SCHEME, RENDERER_ENTRY_URL, handle_protocol_request};
 
 const WRY_BRIDGE_SCRIPT: &str = include_str!("wry-bridge.js");
@@ -496,13 +497,11 @@ fn ordered_lane(raw_body: &str) -> Option<&'static str> {
         .find(|lane| channel.starts_with(lane))
 }
 
-/// A stop still runs in its lane, but a start ahead of it there must end now.
-fn interrupt_lsp_on_stop(state: &DesktopState, raw_body: &str) {
-    if let Ok(message) = serde_json::from_str::<Value>(raw_body)
-        && let Some(channel) = message.get("channel").and_then(Value::as_str)
-    {
-        state.lsp.interrupt_on_stop(channel);
-    }
+fn lsp_message_arrived(state: &DesktopState, raw_body: &str) -> Option<LspArrival> {
+    let message = serde_json::from_str::<Value>(raw_body).ok()?;
+    state
+        .lsp
+        .message_arrived(message.get("channel").and_then(Value::as_str)?)
 }
 
 type LaneTask = Box<dyn FnOnce() + Send>;
@@ -750,8 +749,11 @@ fn main() {
             let state = Arc::clone(&ipc_state);
             let proxy = ipc_proxy.clone();
             if let Some(lane) = ordered_lane(&body) {
-                interrupt_lsp_on_stop(&state, &body);
+                let arrival = lsp_message_arrived(&state, &body);
                 lanes.run(lane, move || {
+                    if let Some(arrival) = arrival {
+                        state.lsp.begin_message(arrival);
+                    }
                     if let Some(wait_for_answer) = begin_lsp_request(&state, &body) {
                         thread::spawn(move || {
                             if let Some(js) = build_deliver_js(&wait_for_answer()) {
