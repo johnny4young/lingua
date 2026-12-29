@@ -6,6 +6,8 @@ fn main() {
     println!("cargo:rerun-if-changed={}", pkg_path.display());
     println!("cargo:rerun-if-env-changed=LINGUA_BUILD_DATE");
     println!("cargo:rerun-if-env-changed=LINGUA_WEBSITE_URL");
+    println!("cargo:rerun-if-env-changed=LINGUA_LICENSE_PUBLIC_KEY_JWK");
+    println!("cargo:rerun-if-env-changed=LINGUA_LICENSE_SERVER_URL");
 
     let pkg_text = fs::read_to_string(pkg_path).ok();
 
@@ -37,6 +39,12 @@ fn main() {
 
     let website_url = std::env::var("LINGUA_WEBSITE_URL").unwrap_or_default();
     println!("cargo:rustc-env=LINGUA_DESKTOP_WEBSITE_URL={website_url}");
+
+    let license_jwk = std::env::var("LINGUA_LICENSE_PUBLIC_KEY_JWK").unwrap_or_default();
+    println!("cargo:rustc-env=LINGUA_DESKTOP_LICENSE_PUBLIC_KEY_JWK={license_jwk}");
+
+    let license_server = std::env::var("LINGUA_LICENSE_SERVER_URL").unwrap_or_default();
+    println!("cargo:rustc-env=LINGUA_DESKTOP_LICENSE_SERVER_URL={license_server}");
 }
 
 fn extract_json_string(json_text: &str, key: &str) -> Option<String> {

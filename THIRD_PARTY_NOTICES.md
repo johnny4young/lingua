@@ -86,9 +86,11 @@ release ships yet.
 
 | Crate | License |
 | --- | --- |
+| `ed25519-dalek` | BSD-3-Clause |
 | `getrandom` | MIT OR Apache-2.0 |
 | `notify` | CC0-1.0 |
 | `open` | MIT |
+| `portable-pty` | MIT |
 | `regex` | MIT OR Apache-2.0 |
 | `rfd` | MIT |
 | `serde_json` | MIT OR Apache-2.0 |
@@ -97,6 +99,7 @@ release ships yet.
 | `ureq` | MIT OR Apache-2.0 |
 | `url` | MIT OR Apache-2.0 |
 | `wry` | Apache-2.0 OR MIT |
+| `zip` | MIT |
 
 ## Vendored Runtime Files
 

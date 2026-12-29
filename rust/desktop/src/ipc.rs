@@ -6,12 +6,18 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde_json::{Map, Value, json};
 use url::Url;
 
+use crate::bundle_ops::BundleService;
 use crate::fs_ops::{DialogBackend, FsService, PushSender, reveal_path_in_os};
 use crate::fs_permissions::FsSandbox;
 use crate::git_ops::GitService;
 use crate::http_ops::HttpService;
+use crate::license_ops::LicenseService;
+use crate::local_mcp::LocalMcpService;
+use crate::lsp_ops::LspService;
+use crate::project_tests::ProjectTestsService;
 use crate::runners::RunnerService;
 use crate::secrets_ops::SecretVault;
+use crate::terminal_ops::ProjectTerminalService;
 
 const ALLOWED_QUICK_LAUNCHER_PRESETS: &[&str] = &[
     "CommandOrControl+Shift+Space",
@@ -32,6 +38,7 @@ pub struct SmokeProbeConfig {
 
 pub struct DesktopState {
     pub user_data_dir: PathBuf,
+    #[cfg(test)]
     pub device_id: String,
     pub smoke_probe: Option<SmokeProbeConfig>,
     pub allow_external_open: bool,
@@ -41,6 +48,12 @@ pub struct DesktopState {
     pub runners: Arc<RunnerService>,
     pub http: Arc<HttpService>,
     pub secrets: Arc<SecretVault>,
+    pub project_tests: Arc<ProjectTestsService>,
+    pub local_mcp: Arc<LocalMcpService>,
+    pub lsp: Arc<LspService>,
+    pub license: Arc<LicenseService>,
+    pub bundles: Arc<BundleService>,
+    pub terminal: Arc<ProjectTerminalService>,
 }
 
 impl DesktopState {
@@ -58,11 +71,32 @@ impl DesktopState {
             Arc::clone(&push),
         ));
         let git = Arc::new(GitService::new(Arc::clone(&sandbox), Arc::clone(&push)));
-        let runners = Arc::new(RunnerService::new(user_data_dir.clone(), sandbox, dialogs));
-        let http = Arc::new(HttpService::new(push));
+        let runners = Arc::new(RunnerService::new(
+            user_data_dir.clone(),
+            Arc::clone(&sandbox),
+            Arc::clone(&dialogs),
+        ));
+        let http = Arc::new(HttpService::new(Arc::clone(&push)));
         let secrets = Arc::new(SecretVault::new());
+        let project_tests = Arc::new(ProjectTestsService::new(
+            Arc::clone(&sandbox),
+            Arc::clone(&push),
+        ));
+        let local_mcp = Arc::new(LocalMcpService::new(
+            Arc::clone(&sandbox),
+            Arc::clone(&fs),
+            Arc::clone(&push),
+        ));
+        let lsp = Arc::new(LspService::new(Arc::clone(&sandbox), Arc::clone(&push)));
+        let license = Arc::new(LicenseService::new(
+            user_data_dir.clone(),
+            device_id.clone(),
+        ));
+        let bundles = Arc::new(BundleService::new(Arc::clone(&sandbox), dialogs));
+        let terminal = Arc::new(ProjectTerminalService::new(sandbox, push));
         Self {
             user_data_dir,
+            #[cfg(test)]
             device_id,
             smoke_probe,
             allow_external_open: true,
@@ -72,6 +106,12 @@ impl DesktopState {
             runners,
             http,
             secrets,
+            project_tests,
+            local_mcp,
+            lsp,
+            license,
+            bundles,
+            terminal,
         }
     }
 
@@ -339,7 +379,12 @@ fn dispatch_send(state: &DesktopState, channel: &str, args: &[Value]) -> IpcActi
             let success = args.first().and_then(Value::as_bool).unwrap_or(false);
             IpcAction::Quit(if success { 0 } else { 1 })
         }
-        _ => IpcAction::None,
+        _ => {
+            if !state.lsp.handle_send(channel, args) {
+                let _ = state.terminal.handle_send(channel, args);
+            }
+            IpcAction::None
+        }
     }
 }
 
@@ -418,22 +463,23 @@ fn dispatch_invoke(
             "enabled": false,
             "message": "",
         })),
-        "updates:restart-to-apply" => Ok(Value::Bool(false)),
+        "updates:restart" | "updates:restart-to-apply" => Ok(Value::Bool(false)),
         "plugins:get-install-directory" => Ok(Value::String(
             state.plugins_dir().to_string_lossy().into_owned(),
         )),
         "plugins:list" => Ok(Value::Array(Vec::new())),
-        "license:get-state" => Ok(json!({
-            "token": Value::Null,
-            "status": { "kind": "free" },
-            "deviceId": state.device_id,
-            "lastVerifiedAt": Value::Null,
-            "serverSync": "disabled",
-            "devices": Value::Null,
-            "deviceLimit": Value::Null,
-        })),
-        "local-mcp:get-state" => Ok(json!({ "status": "stopped" })),
         "utility-popout:list-open" => Ok(Value::Array(Vec::new())),
+        "fs:revoke-root" => {
+            if let Some(root_id) = args.first().and_then(Value::as_str) {
+                state.terminal.stop_for_root(root_id);
+                state.lsp.stop_for_root(root_id);
+                state.local_mcp.stop_for_root(root_id);
+            }
+            state
+                .fs
+                .handle_invoke(channel, args)
+                .unwrap_or(Ok(Value::Bool(false)))
+        }
         "desktop-smoke:get-config" => Ok(Value::Null),
         "desktop-smoke:get-offline-blocks" => Ok(Value::Array(Vec::new())),
         "desktop-smoke:get-memory-snapshot" => Ok(json!({
@@ -450,6 +496,8 @@ fn dispatch_invoke(
         _ => {
             if let Some(res) = state.fs.handle_invoke(channel, args) {
                 res
+            } else if let Some(res) = state.bundles.handle_invoke(channel, args) {
+                res
             } else if let Some(res) = state.git.handle_invoke(channel, args) {
                 res
             } else if let Some(res) = state.runners.handle_invoke(channel, args) {
@@ -457,6 +505,16 @@ fn dispatch_invoke(
             } else if let Some(res) = state.http.handle_invoke(channel, args) {
                 res
             } else if let Some(res) = state.secrets.handle_invoke(channel, args) {
+                res
+            } else if let Some(res) = state.project_tests.handle_invoke(channel, args) {
+                res
+            } else if let Some(res) = state.local_mcp.handle_invoke(channel, args) {
+                res
+            } else if let Some(res) = state.lsp.handle_invoke(channel, args) {
+                res
+            } else if let Some(res) = state.license.handle_invoke(channel, args) {
+                res
+            } else if let Some(res) = state.terminal.handle_invoke(channel, args) {
                 res
             } else {
                 Err(format!(

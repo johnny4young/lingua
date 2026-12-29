@@ -1,11 +1,17 @@
+mod bundle_ops;
 mod fs_ops;
 mod fs_permissions;
 mod git_ops;
 mod http_ops;
 mod ipc;
+mod license_ops;
+mod local_mcp;
+mod lsp_ops;
+mod project_tests;
 mod protocol;
 mod runners;
 mod secrets_ops;
+mod terminal_ops;
 
 use std::borrow::Cow;
 use std::env;
@@ -91,6 +97,9 @@ const SMOKE_PROBE_SCRIPT: &str = r#"
         },
         { allowPrivateHosts: false, userSensitiveHeaders: [] }
       );
+      const badLicense = await window.lingua.license.applyToken('bad.token');
+      const lspGoStatus = await window.lingua.lsp.go.status();
+      const lspRustStatus = await window.lingua.lsp.rust.status();
       let unportedRejected = false;
       try {
         await window.lingua.db.catalog();
@@ -145,6 +154,13 @@ const SMOKE_PROBE_SCRIPT: &str = r#"
         secretDbBlocked.reason === 'invalid-id' &&
         httpPrivateBlocked &&
         httpPrivateBlocked.kind === 'network-error' &&
+        badLicense &&
+        badLicense.ok === false &&
+        badLicense.error === 'malformed' &&
+        lspGoStatus &&
+        lspGoStatus.kind === 'unknown' &&
+        lspRustStatus &&
+        typeof lspRustStatus.kind === 'string' &&
         unportedRejected &&
         errors.length === 0;
 
@@ -175,6 +191,9 @@ const SMOKE_PROBE_SCRIPT: &str = r#"
             secretRoundtripOk: secretGot === 'probe-val' && Boolean(secretDel && secretDel.ok),
             secretDbBlocked,
             httpPrivateBlockedKind: httpPrivateBlocked ? httpPrivateBlocked.kind : null,
+            badLicense,
+            lspGoKind: lspGoStatus ? lspGoStatus.kind : null,
+            lspRustKind: lspRustStatus ? lspRustStatus.kind : null,
             unportedRejected,
             consoleErrors: errors,
           },
