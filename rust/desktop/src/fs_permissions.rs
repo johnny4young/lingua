@@ -834,9 +834,7 @@ impl FsSandbox {
             data.roots.iter().cloned().collect()
         };
         for root in roots {
-            if is_path_within_project(&normalized, &root)
-                && real_path_stays_inside(&normalized, &root)
-            {
+            if real_path_stays_inside(&normalized, &root) {
                 return true;
             }
         }

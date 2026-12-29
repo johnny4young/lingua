@@ -902,7 +902,7 @@ mod tests {
             )
             .unwrap()
             .unwrap();
-        assert_eq!(result["kind"], "success");
+        assert_eq!(result["kind"], "success", "{result}");
         assert_eq!(result["exitCode"], 0);
         assert!(
             result["stdout"]

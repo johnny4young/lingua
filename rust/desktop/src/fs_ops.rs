@@ -290,11 +290,13 @@ type OwnMove = (Option<SystemTime>, u64, Instant);
 impl FsWatchRegistry {
     /// Move a file for the app itself. The tabs already know, so no reload is offered.
     fn move_own_file(&self, from: &Path, to: &Path) -> std::io::Result<()> {
-        if let Ok(info) = fs::metadata(from) {
+        let stamp = fs::metadata(from)
+            .ok()
+            .map(|info| (info.modified().ok(), info.len(), Instant::now()));
+        if let Some(stamp) = stamp {
             let mut moves = self.own_moves.lock().expect("own moves mutex");
             moves.retain(|_, (.., at)| at.elapsed() < OWN_MOVE_LIFETIME);
-            let stamp = (info.modified().ok(), info.len(), Instant::now());
-            moves.insert(to.to_path_buf(), stamp);
+            moves.insert(own_move_key(to), stamp);
         }
         fs::rename(from, to)
     }
@@ -364,8 +366,11 @@ impl FsWatchRegistry {
                 let event_rel = join_relative(&event_rel_base, &file_name);
                 let canonical_path = event_watched_abs.join(&file_name);
                 // A file moved over another one has new content, which open tabs reload.
-                let is_replaced = matches!(event.kind, EventKind::Modify(ModifyKind::Name(_)))
-                    && changed.is_file()
+                // Cross-directory moves on Windows arrive as `Create` rather than `Modify(Name)`.
+                let is_replaced = matches!(
+                    event.kind,
+                    EventKind::Modify(ModifyKind::Name(_)) | EventKind::Create(_)
+                ) && changed.is_file()
                     && !is_own_move(&own_moves.lock().expect("own moves mutex"), changed);
                 for event_type in is_replaced
                     .then_some("change")
@@ -1687,9 +1692,22 @@ pub fn reveal_path_in_os(path: &Path) -> bool {
     }
 }
 
+fn own_move_key(path: &Path) -> PathBuf {
+    let resolved = fs::canonicalize(path)
+        .or_else(|_| {
+            path.parent()
+                .and_then(|p| fs::canonicalize(p).ok())
+                .and_then(|p| path.file_name().map(|n| p.join(n)))
+                .ok_or(())
+        })
+        .unwrap_or_else(|_| path.to_path_buf());
+    crate::fs_permissions::normalize_lexical_path(&resolved)
+}
+
 /// The entry stays until it expires, because one move can arrive as several events.
 fn is_own_move(moves: &HashMap<PathBuf, OwnMove>, file: &Path) -> bool {
-    moves.get(file).is_some_and(|(modified, size, at)| {
+    let key = own_move_key(file);
+    moves.get(&key).is_some_and(|(modified, size, at)| {
         at.elapsed() < OWN_MOVE_LIFETIME
             && fs::metadata(file)
                 .is_ok_and(|info| info.modified().ok() == *modified && info.len() == *size)

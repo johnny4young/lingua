@@ -44,15 +44,30 @@ const BASELINE_HOST_ENV: &[&str] = &[
     "GOMODCACHE",
     "CARGO_HOME",
     "RUSTUP_HOME",
+    "RUSTUP_TOOLCHAIN",
     "DENO_DIR",
     "BUN_INSTALL",
     "SYSTEMROOT",
+    "SystemDrive",
     "COMSPEC",
     "USERPROFILE",
     "APPDATA",
     "LOCALAPPDATA",
     "PATHEXT",
     "WINDIR",
+    "OS",
+    "PROCESSOR_ARCHITECTURE",
+    "ProgramFiles",
+    "ProgramFiles(x86)",
+    "CommonProgramFiles",
+    "CommonProgramFiles(x86)",
+    "ProgramData",
+    "VSINSTALLDIR",
+    "VCToolsInstallDir",
+    "WindowsSdkDir",
+    "WindowsSDKVersion",
+    "LIB",
+    "INCLUDE",
 ];
 
 const BLOCKED_USER_ENV_KEYS: &[&str] = &[
@@ -1840,7 +1855,7 @@ mod tests {
             .handle_invoke("rust:run", &[json!("fn main() { println!(\"rust-ok\"); }")])
             .unwrap()
             .unwrap();
-        assert_eq!(rust_run["kind"], "success");
+        assert_eq!(rust_run["kind"], "success", "{rust_run}");
         assert_eq!(rust_run["stdout"].as_str().unwrap().trim(), "rust-ok");
 
         // rustfmt formats Rust code.
@@ -2001,7 +2016,9 @@ mod tests {
     #[test]
     fn a_saved_file_runs_from_its_project() {
         let (svc, dir) = make_service();
-        let project = dir.join("project");
+        let canonical_dir =
+            crate::fs_permissions::normalize_lexical_path(&fs::canonicalize(&dir).unwrap());
+        let project = canonical_dir.join("project");
         let nested = project.join("src/deep");
         fs::create_dir_all(&nested).unwrap();
         fs::create_dir_all(project.join("node_modules/dep")).unwrap();
