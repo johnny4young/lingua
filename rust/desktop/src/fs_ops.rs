@@ -1,11 +1,10 @@
-use std::collections::{HashMap, VecDeque};
-use std::ffi::OsString;
+use std::collections::HashMap;
 use std::fs::{self, OpenOptions};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Arc, Mutex, mpsc};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use notify::event::ModifyKind;
 use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
@@ -16,8 +15,8 @@ use sha2::{Digest, Sha256};
 use crate::fs_permissions::{CapabilityErrorCode, FsSandbox, is_safe_entry_name};
 use crate::ipc::generate_uuid_v4;
 
-/// Enough for a project-wide replace, whose events arrive a moment later.
-const MAX_OWN_MOVES: usize = 1_000;
+/// How long the events of a move may take to arrive.
+const OWN_MOVE_LIFETIME: Duration = Duration::from_secs(5);
 const MAX_INDEXED_FILES: usize = 20_000;
 const MAX_DOCUMENT_BYTES: usize = 16 * 1024 * 1024;
 const MAX_READ_BYTES: usize = 64 * 1024 * 1024;
@@ -272,27 +271,20 @@ struct WatchState {
 #[derive(Default)]
 pub struct FsWatchRegistry {
     state: Mutex<WatchState>,
-    own_moves: Arc<Mutex<VecDeque<FileStamp>>>,
+    own_moves: Arc<Mutex<HashMap<PathBuf, OwnMove>>>,
 }
 
-/// A file after a move: its name, modification time and size.
-type FileStamp = (Option<OsString>, Option<SystemTime>, u64);
-
-fn file_stamp(name: &Path, file: &Path) -> Option<FileStamp> {
-    let info = fs::metadata(file).ok()?;
-    let name = name.file_name().map(OsString::from);
-    Some((name, info.modified().ok(), info.len()))
-}
+/// A file the app moved into place: its modification time, its size and when.
+type OwnMove = (Option<SystemTime>, u64, Instant);
 
 impl FsWatchRegistry {
     /// Move a file for the app itself. The tabs already know, so no reload is offered.
     fn move_own_file(&self, from: &Path, to: &Path) -> std::io::Result<()> {
-        if let Some(stamp) = file_stamp(to, from) {
+        if let Ok(info) = fs::metadata(from) {
             let mut moves = self.own_moves.lock().expect("own moves mutex");
-            moves.push_back(stamp);
-            if moves.len() > MAX_OWN_MOVES {
-                moves.pop_front();
-            }
+            moves.retain(|_, (.., at)| at.elapsed() < OWN_MOVE_LIFETIME);
+            let stamp = (info.modified().ok(), info.len(), Instant::now());
+            moves.insert(to.to_path_buf(), stamp);
         }
         fs::rename(from, to)
     }
@@ -364,9 +356,7 @@ impl FsWatchRegistry {
                 // A file moved over another one has new content, which open tabs reload.
                 let is_replaced = matches!(event.kind, EventKind::Modify(ModifyKind::Name(_)))
                     && changed.is_file()
-                    && file_stamp(changed, changed).is_none_or(|stamp| {
-                        !own_moves.lock().expect("own moves mutex").contains(&stamp)
-                    });
+                    && !is_own_move(&own_moves.lock().expect("own moves mutex"), changed);
                 for event_type in is_replaced
                     .then_some("change")
                     .into_iter()
@@ -942,9 +932,9 @@ impl FsService {
             if revalidated != abs {
                 return Err("Write destination changed.".to_string());
             }
-            self.watchers
-                .move_own_file(&tmp_path, &abs)
-                .map_err(|e| e.to_string())?;
+            // Unlike document saves, this may replace a file open in another tab, which then
+            // needs the change event.
+            fs::rename(&tmp_path, &abs).map_err(|e| e.to_string())?;
             Ok(())
         })();
         if tmp_path.exists() {
@@ -1685,6 +1675,15 @@ pub fn reveal_path_in_os(path: &Path) -> bool {
         };
         open::that_detached(target).is_ok()
     }
+}
+
+/// The entry stays until it expires, because one move can arrive as several events.
+fn is_own_move(moves: &HashMap<PathBuf, OwnMove>, file: &Path) -> bool {
+    moves.get(file).is_some_and(|(modified, size, at)| {
+        at.elapsed() < OWN_MOVE_LIFETIME
+            && fs::metadata(file)
+                .is_ok_and(|info| info.modified().ok() == *modified && info.len() == *size)
+    })
 }
 
 fn watch_event_type(kind: &EventKind) -> Option<&'static str> {
@@ -2814,7 +2813,8 @@ mod tests {
         // The watcher reports recent writes to a path again, so the files arrive by a move.
         let staging = make_temp("lingua-watch-own");
         let dir = staging.with_extension("moved");
-        for name in ["a.ts", "b.ts", "c.ts", "end.ts"] {
+        fs::create_dir_all(staging.join("z")).unwrap();
+        for name in ["b.ts", "c.ts", "end.ts", "open.ts", "z/b.ts"] {
             fs::write(staging.join(name), "old").unwrap();
         }
         fs::rename(&staging, &dir).unwrap();
@@ -2835,7 +2835,6 @@ mod tests {
             svc.handle_invoke(channel, &args).unwrap().unwrap()
         };
         assert!(call("fs:watch-start", vec![json!("")]).is_string());
-        call("fs:write", vec![json!("a.ts"), json!("typed")]);
         let hash = json!(sha256_hex(b"old"));
         let saved = call(
             "fs:write-document",
@@ -2843,13 +2842,26 @@ mod tests {
         );
         assert_eq!(saved["status"], "saved");
         call("fs:rename", vec![json!("c.ts"), json!("d.ts")]);
+        // Save As over a file open in another tab, which Electron reports as a change.
+        call("fs:write", vec![json!("open.ts"), json!("typed")]);
+        // Another program moves a file with the same name, size and time elsewhere.
+        fs::copy(dir.join("b.ts"), dir.join("end.tmp")).unwrap();
+        let time = fs::metadata(dir.join("b.ts")).unwrap().modified().unwrap();
+        fs::File::options()
+            .write(true)
+            .open(dir.join("end.tmp"))
+            .unwrap()
+            .set_modified(time)
+            .unwrap();
+        fs::rename(dir.join("end.tmp"), dir.join("z/b.ts")).unwrap();
         fs::write(dir.join("end.tmp"), "new").unwrap();
         fs::rename(dir.join("end.tmp"), dir.join("end.ts")).unwrap();
         let expected = [
-            ("a.ts", "rename"),
             ("b.ts", "rename"),
             ("d.ts", "rename"),
             ("end.ts", "change"),
+            ("open.ts", "change"),
+            ("z/b.ts", "change"),
         ]
         .map(|(path, kind)| (path.to_string(), kind.to_string()));
         for _ in 0..80 {
@@ -2860,7 +2872,7 @@ mod tests {
         }
         let seen = events.lock().unwrap().clone();
         assert!(expected.iter().all(|e| seen.contains(e)), "{seen:?}");
-        for name in ["a.ts", "b.ts", "d.ts"] {
+        for name in ["b.ts", "d.ts"] {
             let change = (name.to_string(), "change".to_string());
             assert!(!seen.contains(&change), "{seen:?}");
         }
