@@ -915,12 +915,15 @@ fn stored_link_name(link: &Path) -> Option<std::ffi::OsString> {
     if names.iter().any(|e| e.file_name() == typed) {
         return Some(typed.to_owned());
     }
-    let mut entries = names.into_iter();
+    let entries = names.into_iter();
     #[cfg(unix)]
     {
         use std::os::unix::fs::{DirEntryExt, MetadataExt};
         let inode = fs::symlink_metadata(link).ok()?.ino();
-        entries.find(|e| e.ino() == inode).map(|e| e.file_name())
+        entries
+            .filter(|e| e.ino() == inode)
+            .map(|e| e.file_name())
+            .next()
     }
     #[cfg(not(unix))]
     {
