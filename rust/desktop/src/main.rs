@@ -17,10 +17,9 @@ mod utf8_stream;
 use std::borrow::Cow;
 use std::env;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, mpsc};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use tao::dpi::LogicalSize;
@@ -442,10 +441,34 @@ fn is_sandbox_frame_url(raw: &str) -> bool {
         && query.next().is_none()
 }
 
-/// A page that never loaded or crashed cannot answer the unsaved-changes prompt. A live
-/// one is asked again on every request, however many arrive before it answers.
-fn closes_without_asking(is_smoke_probe: bool, renderer_alive: bool) -> bool {
-    is_smoke_probe || !renderer_alive
+/// Posted back by any page whose scripts still run, even while it saves or shows a prompt.
+const PAGE_ALIVE_MESSAGE: &str = r#"{"kind":"page-alive"}"#;
+const PAGE_ANSWER_LIMIT: Duration = Duration::from_secs(5);
+
+/// Whether the page can still show the unsaved-changes prompt.
+#[derive(Default)]
+struct PageLiveness {
+    is_loaded: bool,
+    unanswered_since: Option<Instant>,
+}
+
+impl PageLiveness {
+    fn heard(&mut self) {
+        self.is_loaded = true;
+        self.unanswered_since = None;
+    }
+
+    /// Whether to close without asking. A page that never loaded or crashed cannot answer.
+    /// wry reports a crash only on macOS; elsewhere a page is taken for dead when the user
+    /// asks again and the earlier check has had no answer for the whole limit.
+    fn closes_without_asking(&mut self, now: Instant, are_crashes_reported: bool) -> bool {
+        let is_silent = !are_crashes_reported
+            && self
+                .unanswered_since
+                .is_some_and(|since| now.duration_since(since) >= PAGE_ANSWER_LIMIT);
+        self.unanswered_since.get_or_insert(now);
+        !self.is_loaded || is_silent
+    }
 }
 
 /// Build a JS snippet that delivers `msg` via `JSON.parse(...)` so `"__proto__"` keys
@@ -471,6 +494,15 @@ fn ordered_lane(raw_body: &str) -> Option<&'static str> {
     ORDERED_LANES
         .into_iter()
         .find(|lane| channel.starts_with(lane))
+}
+
+/// A stop still runs in its lane, but a start ahead of it there must end now.
+fn interrupt_lsp_on_stop(state: &DesktopState, raw_body: &str) {
+    if let Ok(message) = serde_json::from_str::<Value>(raw_body)
+        && let Some(channel) = message.get("channel").and_then(Value::as_str)
+    {
+        state.lsp.interrupt_on_stop(channel);
+    }
 }
 
 type LaneTask = Box<dyn FnOnce() + Send>;
@@ -664,8 +696,8 @@ fn main() {
     let init_script = build_initialization_script(is_smoke_probe);
 
     // Set by the first message from the page, so it also covers a page that failed to load.
-    let renderer_alive = Arc::new(AtomicBool::new(false));
-    let ipc_alive = Arc::clone(&renderer_alive);
+    let page = Arc::new(Mutex::new(PageLiveness::default()));
+    let ipc_page = Arc::clone(&page);
 
     let builder = WebViewBuilder::new()
         .with_custom_protocol(
@@ -696,8 +728,11 @@ fn main() {
             if !is_allowed_renderer_url(&origin_uri) {
                 return;
             }
-            ipc_alive.store(true, Ordering::SeqCst);
+            ipc_page.lock().expect("page mutex").heard();
             let body = request.into_body();
+            if body == PAGE_ALIVE_MESSAGE {
+                return;
+            }
             if body.len() > MAX_IPC_BODY_BYTES {
                 if let Some(id) = extract_invoke_id(&body) {
                     let err_msg = json!({
@@ -715,6 +750,7 @@ fn main() {
             let state = Arc::clone(&ipc_state);
             let proxy = ipc_proxy.clone();
             if let Some(lane) = ordered_lane(&body) {
+                interrupt_lsp_on_stop(&state, &body);
                 lanes.run(lane, move || {
                     if let Some(wait_for_answer) = begin_lsp_request(&state, &body) {
                         thread::spawn(move || {
@@ -740,9 +776,9 @@ fn main() {
     #[cfg(target_os = "macos")]
     let builder = {
         use wry::WebViewBuilderExtDarwin;
-        let alive = Arc::clone(&renderer_alive);
+        let page = Arc::clone(&page);
         builder.with_on_web_content_process_terminate_handler(move || {
-            alive.store(false, Ordering::SeqCst);
+            page.lock().expect("page mutex").is_loaded = false;
         })
     };
     let webview = builder
@@ -759,10 +795,16 @@ fn main() {
                 event: WindowEvent::CloseRequested,
                 ..
             } => {
-                if closes_without_asking(is_smoke_probe, renderer_alive.load(Ordering::SeqCst)) {
+                let is_page_gone = page
+                    .lock()
+                    .expect("page mutex")
+                    .closes_without_asking(Instant::now(), cfg!(target_os = "macos"));
+                if is_smoke_probe || is_page_gone {
                     shutdown_state.shutdown();
                     *control_flow = ControlFlow::Exit;
                 } else {
+                    let ping = format!("window.ipc.postMessage({PAGE_ALIVE_MESSAGE:?});");
+                    let _ = webview.evaluate_script(&ping);
                     close_push("app:before-close", Value::Null);
                 }
             }
@@ -847,10 +889,28 @@ mod tests {
     }
 
     #[test]
-    fn repeated_close_requests_keep_asking_a_live_renderer() {
-        assert!(!closes_without_asking(false, true));
-        assert!(closes_without_asking(false, false));
-        assert!(closes_without_asking(true, true));
+    fn repeated_close_requests_keep_asking_a_live_page() {
+        let start = Instant::now();
+        let at = |secs: u64| start + Duration::from_secs(secs);
+        assert!(PageLiveness::default().closes_without_asking(start, false));
+
+        // A slow Save All: the page answers every check but does not close yet.
+        let mut page = PageLiveness::default();
+        page.heard();
+        for secs in [0, 1, 20, 21, 90] {
+            assert!(!page.closes_without_asking(at(secs), false));
+            page.heard();
+        }
+
+        // Impatient clicks inside the limit keep asking; the first check starts the clock.
+        assert!(!page.closes_without_asking(at(100), false));
+        assert!(!page.closes_without_asking(at(104), false));
+        assert!(page.closes_without_asking(at(105), false));
+
+        // macOS reports crashes, so silence alone never closes the window there.
+        assert!(!page.closes_without_asking(at(200), true));
+        page.is_loaded = false;
+        assert!(page.closes_without_asking(at(201), true));
     }
 
     #[test]
