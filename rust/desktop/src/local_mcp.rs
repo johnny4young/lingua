@@ -187,6 +187,11 @@ impl LocalMcpService {
                 prev.stop_flag.store(true, Ordering::SeqCst);
             }
         }
+        // A project revoked before the swap found no server to stop.
+        if self.sandbox.resolve_capability_path(root_id, "").is_err() {
+            self.stop_for_root(root_id);
+            return json!({ "ok": false, "reason": "invalid-project" });
+        }
         let state = server.to_state_json();
         (self.push)("local-mcp:state-changed", state.clone());
 
@@ -529,8 +534,8 @@ fn handle_http_connection(
 }
 
 /// Mirror `isLocalMcpSensitivePath` (`src/main/localMcpTools.ts`) so secret files
-/// are never listed, read, or searched over local MCP. File names count only for the
-/// file itself: `src/token/index.ts` is ordinary code.
+/// are never listed, read, or searched over local MCP. File names count only for the last
+/// segment; `is_hidden_from_walk` applies them to folders too.
 fn is_local_mcp_sensitive_path(rel_path: &str) -> bool {
     let normalized = rel_path.replace('\\', "/").to_ascii_lowercase();
     let mut segments = normalized.split('/').filter(|s| !s.is_empty());
@@ -585,6 +590,20 @@ fn is_local_mcp_sensitive_path(rel_path: &str) -> bool {
             .any(|extension| name.ends_with(extension))
 }
 
+/// Whether a list or search below `base` leaves the path out. Like Electron's, they judge
+/// each folder they meet, so they never enter one with a secret name.
+fn is_hidden_from_walk(path: &str, base: &str) -> bool {
+    let known = if path.starts_with(base) {
+        base.len()
+    } else {
+        0
+    };
+    let folder_ends = path.match_indices('/').map(|(end, _)| end);
+    folder_ends
+        .chain([path.len()])
+        .any(|end| end > known && is_local_mcp_sensitive_path(&path[..end]))
+}
+
 const SENSITIVE_PATH_MESSAGE: &str = "Access to sensitive path is blocked by local MCP policy.";
 
 /// Resolve a path the client may read, checking both the requested name and the
@@ -614,13 +633,13 @@ fn resolve_readable_path(
 }
 
 /// Drop secret files from a list of `{ relativePath }` entries, and any entry of another shape.
-fn retain_visible_entries(list: Option<&mut Value>) {
+fn retain_visible_entries(list: Option<&mut Value>, base: &str) {
     if let Some(entries) = list.and_then(Value::as_array_mut) {
         entries.retain(|entry| {
             entry
                 .get("relativePath")
                 .and_then(Value::as_str)
-                .is_some_and(|p| !is_local_mcp_sensitive_path(p))
+                .is_some_and(|p| !is_hidden_from_walk(p, base))
         });
     }
 }
@@ -654,7 +673,7 @@ fn dispatch_mcp_tool(
                     .handle_invoke("fs:listAllFiles", &[json!(server.root_id), json!(rel)])
                     .unwrap_or_else(|| Err("unavailable".to_string()))
                     .map(|mut v| {
-                        retain_visible_entries(Some(&mut v));
+                        retain_visible_entries(Some(&mut v), rel);
                         v.to_string()
                     })
             }
@@ -705,10 +724,10 @@ fn dispatch_mcp_tool(
             let query = args.get("query").and_then(Value::as_str).unwrap_or("");
             fs_service
                 .search_visible_files(&[json!(server.root_id), json!(""), json!(query)], |path| {
-                    !is_local_mcp_sensitive_path(path)
+                    !is_hidden_from_walk(path, "")
                 })
                 .map(|mut v| {
-                    retain_visible_entries(v.get_mut("results"));
+                    retain_visible_entries(v.get_mut("results"), "");
                     v.to_string()
                 })
         }
@@ -901,22 +920,39 @@ mod tests {
             }
         }
 
-        // Secret matches must not use up the search limit, and a folder may be named token.
-        fs::create_dir_all(proj.join("aaa")).unwrap();
-        fs::create_dir_all(proj.join("src/token")).unwrap();
+        // Secret matches must not use up the search limit, and no walk enters a secret folder.
+        for folder in ["aaa", "secrets/nested", "src/token"] {
+            fs::create_dir_all(proj.join(folder)).unwrap();
+        }
         for idx in 0..30 {
             fs::write(proj.join(format!("aaa/{idx}.pem")), "needle\n".repeat(25)).unwrap();
         }
-        for file in ["src/token/index.ts", "src/z.ts"] {
+        for file in [
+            "secrets/db_password.txt",
+            "secrets/nested/a.txt",
+            "src/token/index.ts",
+            "src/z.ts",
+        ] {
             fs::write(proj.join(file), "needle\n").unwrap();
         }
-        let found = call("lingua_search_project", json!({ "query": "needle" }));
-        let text = found["result"]["content"][0]["text"].as_str().unwrap();
+        for (tool, arguments) in [
+            ("lingua_search_project", json!({ "query": "needle" })),
+            ("lingua_list_files", json!({})),
+            ("lingua_list_files", json!({ "path": "src" })),
+        ] {
+            let found = call(tool, arguments);
+            let text = found["result"]["content"][0]["text"].as_str().unwrap();
+            assert!(text.contains("src/z.ts"), "{tool}: {text}");
+            for secret in [".pem", "db_password", "secrets", "src/token"] {
+                assert!(!text.contains(secret), "{tool} exposed {secret}: {text}");
+            }
+        }
+        // Like Electron, a folder named by the client is judged by its own name.
+        let nested = call("lingua_list_files", json!({ "path": "secrets/nested" }));
         assert!(
-            text.contains("src/z.ts") && text.contains("src/token/index.ts"),
-            "{text}"
+            nested.to_string().contains("secrets/nested/a.txt"),
+            "{nested}"
         );
-        assert!(!text.contains(".pem"));
         let read = call("lingua_read_file", json!({ "path": "src/token/index.ts" }));
         assert_eq!(read["result"]["isError"], false);
 
@@ -1001,5 +1037,33 @@ mod tests {
         assert!(is_local_mcp_sensitive_path(".ssh/keys/readme.txt"));
         assert!(!is_local_mcp_sensitive_path("src/secretParser.ts"));
         assert!(!is_local_mcp_sensitive_path("src/tokenizer.ts"));
+    }
+
+    #[test]
+    fn a_project_revoked_during_the_start_leaves_no_server() {
+        let base = env::temp_dir().join(format!("lingua-mcp-revoke-{}", std::process::id()));
+        fs::create_dir_all(&base).unwrap();
+        let push: PushSender = Arc::new(|_, _| {});
+        let sandbox = Arc::new(FsSandbox::new(&base.join("data")));
+        let (root_id, _) = sandbox.mint_root(&base);
+        let dialogs: Arc<dyn DialogBackend> = Arc::new(NativeDialogBackend::new(None));
+        let fs_svc = Arc::new(FsService::new(
+            Arc::clone(&sandbox),
+            dialogs,
+            Arc::clone(&push),
+        ));
+        let mcp = LocalMcpService::new(Arc::clone(&sandbox), fs_svc, push);
+        let args = [json!(root_id), json!({ "readOnlySourceAccess": true })];
+        thread::scope(|scope| {
+            // Stops the start between its project check and its registration.
+            let held = mcp.running.lock().unwrap();
+            let start = scope.spawn(|| mcp.start(&args));
+            thread::sleep(Duration::from_millis(300));
+            sandbox.revoke_root(&root_id);
+            drop(held);
+            assert_eq!(start.join().unwrap()["ok"], false);
+        });
+        assert!(mcp.running.lock().unwrap().is_none());
+        let _ = fs::remove_dir_all(&base);
     }
 }

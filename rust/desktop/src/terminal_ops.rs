@@ -293,6 +293,12 @@ impl ProjectTerminalService {
             );
         });
 
+        // A project revoked before the insert found no session to stop.
+        if self.sandbox.resolve_capability_path(root_id, "").is_err() {
+            self.stop_for_root(root_id);
+            return json!({ "ok": false, "reason": "spawn-failed" });
+        }
+
         json!({
             "ok": true,
             "sessionId": session_id,
@@ -635,6 +641,29 @@ mod tests {
         let arrived = wait_for(&format!("got-{total}-end"));
         svc.stop(&[sid]);
         assert!(arrived);
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_project_revoked_during_the_start_leaves_no_terminal() {
+        let base = env::temp_dir().join(format!("lingua-pty-revoke-{}", generate_uuid_v4()));
+        fs::create_dir_all(&base).unwrap();
+        let sandbox = Arc::new(FsSandbox::new(&base.join("data")));
+        let (root_id, _) = sandbox.mint_root(&base);
+        let svc = ProjectTerminalService::new(Arc::clone(&sandbox), Arc::new(|_, _| {}));
+        thread::scope(|scope| {
+            // Stops the start between its project check and its registration.
+            let held = svc.sessions.lock().unwrap();
+            let start = scope.spawn(|| svc.start(&[json!(root_id), json!(80), json!(24)]));
+            thread::sleep(Duration::from_millis(300));
+            sandbox.revoke_root(&root_id);
+            drop(held);
+            let started = start.join().unwrap();
+            svc.stop(&[started["sessionId"].clone()]);
+            assert_eq!(started["ok"], false, "{started}");
+        });
+        assert!(svc.sessions.lock().unwrap().is_empty());
         let _ = fs::remove_dir_all(&base);
     }
 }

@@ -253,6 +253,11 @@ impl ProjectTestsService {
             }
             guard.insert(key.clone(), Arc::clone(&handle));
         }
+        // A project revoked before the insert found no run to stop.
+        if let Err(code) = self.sandbox.resolve_capability_path(root_id, "") {
+            self.stop_for_root(root_id);
+            return Err(code.message());
+        }
 
         let started = Instant::now();
         let mut env_map = build_runner_env(None, true);
@@ -1015,5 +1020,33 @@ mod tests {
             .unwrap();
         assert_eq!(result["stdout"], "-m pytest -q --color=no\n", "{result}");
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_project_revoked_during_the_start_runs_no_tests() {
+        let base = env::temp_dir().join(format!("lingua-ptests-revoke-{}", std::process::id()));
+        fs::create_dir_all(base.join("src")).unwrap();
+        fs::write(
+            base.join("Cargo.toml"),
+            "[package]\nname = \"mini_revoked\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+        )
+        .unwrap();
+        fs::write(base.join("src/lib.rs"), "").unwrap();
+        let sandbox = Arc::new(FsSandbox::new(&base.join("data")));
+        let (root_id, _) = sandbox.mint_root(&base);
+        let svc = ProjectTestsService::new(Arc::clone(&sandbox), Arc::new(|_, _| {}));
+        let args = [json!(root_id), json!("cargo"), json!("run-1")];
+        thread::scope(|scope| {
+            // Stops the start between its project check and its registration.
+            let held = svc.active_runs.lock().unwrap();
+            let start = scope.spawn(|| svc.run(&args));
+            thread::sleep(Duration::from_millis(600));
+            sandbox.revoke_root(&root_id);
+            drop(held);
+            let result = start.join().unwrap();
+            assert!(result.is_err(), "{result:?}");
+        });
+        assert!(svc.active_runs.lock().unwrap().is_empty());
+        let _ = fs::remove_dir_all(&base);
     }
 }
