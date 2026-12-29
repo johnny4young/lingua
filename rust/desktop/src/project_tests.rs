@@ -1053,13 +1053,17 @@ fn scoped_vitest_runner() -> Option<&'static str> {
         .nth(1)
 }
 
-/// Write the runner next to the report and return its arguments, or `None` for a full run.
+/// Write the runner next to the report and return its arguments, or `None` to use the CLI.
 fn scoped_vitest_args(
     report_dir: &Path,
     entry: &str,
     root: &Path,
     scope: &ParsedScope,
 ) -> Option<Vec<String>> {
+    // The runner needs an API that Vitest 2 does not have.
+    if !vitest_supports_locations(root) {
+        return None;
+    }
     let (file, pattern) = match scope {
         ParsedScope::All => return None,
         ParsedScope::File(file) => (file, String::new()),
@@ -1417,8 +1421,17 @@ mod tests {
         assert!(!runner.contains("${") && !runner.contains('\\'));
 
         let dir = TempReportDir::create().unwrap();
-        let root = Path::new("project");
-        let args = |scope| scoped_vitest_args(dir.path(), "vitest.mjs", root, &scope);
+        let root = dir.path().join("project");
+        let package = root.join("node_modules").join("vitest");
+        fs::create_dir_all(&package).unwrap();
+        let args = |scope| scoped_vitest_args(dir.path(), "vitest.mjs", &root, &scope);
+        let install = |version: &str| {
+            let manifest = json!({ "version": version }).to_string();
+            fs::write(package.join("package.json"), manifest).unwrap();
+        };
+        install("2.1.9");
+        assert_eq!(args(ParsedScope::File("a.test.ts".to_string())), None);
+        install("3.0.0");
         assert_eq!(args(ParsedScope::All), None);
         let file = args(ParsedScope::File("a.test.ts".to_string())).unwrap();
         assert_eq!(fs::read_to_string(&file[0]).unwrap(), runner);

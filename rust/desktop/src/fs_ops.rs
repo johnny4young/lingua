@@ -1,3 +1,4 @@
+use std::cell::OnceCell;
 use std::collections::HashMap;
 use std::fs::{self, OpenOptions};
 use std::io::{Read, Write};
@@ -8,7 +9,7 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use fancy_regex::{
-    Captures as FancyCaptures, Regex as FancyRegex, RegexBuilder as FancyRegexBuilder,
+    Captures as FancyCaptures, Regex as FancyRegex, RegexBuilder as FancyRegexBuilder, RegexInput,
 };
 use notify::event::ModifyKind;
 use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
@@ -29,8 +30,9 @@ const MAX_REPLACEMENT_BYTES: usize = 1_000_000;
 const MAX_PREVIEW_REPLACEMENT_BYTES: usize = 4 * 1024;
 const MAX_PROJECT_REPLACE_MATCHES: usize = 5_000;
 const MAX_REGEX_TIMEOUTS: usize = 3;
-/// The engine spends one backtrack per start position, so this has to cover a 1 MB line.
-const REGEX_BACKTRACK_LIMIT: usize = 10_000_000;
+/// Backtracks allowed to one start position at first; each later step allows four times more.
+const REGEX_FIRST_BACKTRACK_LIMIT: usize = 1_000;
+const REGEX_BACKTRACK_STEPS: usize = 8;
 const REGEX_MAX_PROG_SIZE: usize = 10_000;
 const REGEX_DELEGATE_SIZE_LIMIT: usize = 10 * 1024 * 1024;
 const REGEX_DELEGATE_DFA_SIZE_LIMIT: usize = 2 * 1024 * 1024;
@@ -1300,7 +1302,7 @@ impl FsService {
                 let mut file_matches: Vec<Value> = Vec::new();
                 for (line_idx, line) in text.split('\n').enumerate() {
                     let line = line.strip_suffix('\r').unwrap_or(line);
-                    for mat_res in pattern.find_iter(line) {
+                    for mat_res in pattern.regex.find_iter(line) {
                         let Ok(mat) = mat_res else {
                             break;
                         };
@@ -1413,7 +1415,7 @@ impl FsService {
                         file_timed_out = true;
                         break 'lines;
                     }
-                    for caps_res in pattern.captures_iter(line) {
+                    for caps_res in pattern.captures_iter(line, file_deadline) {
                         if is_regex && Instant::now() >= file_deadline {
                             file_timed_out = true;
                             break 'lines;
@@ -1434,7 +1436,7 @@ impl FsService {
                         }
                         if file_matches.len() < max_per_file && total_preview_matches < max_total {
                             let (repl_text, _) = expand_replacement(
-                                &pattern,
+                                &pattern.regex,
                                 &caps,
                                 line,
                                 replacement,
@@ -1571,7 +1573,7 @@ impl FsService {
                     return Ok(json!({ "ok": false, "replaced": 0, "reason": "regex-timeout" }));
                 }
                 let mut last = 0usize;
-                for caps_res in pattern.captures_iter(line_body) {
+                for caps_res in pattern.captures_iter(line_body, file_deadline) {
                     if is_regex && Instant::now() >= file_deadline {
                         return Ok(
                             json!({ "ok": false, "replaced": 0, "reason": "regex-timeout" }),
@@ -1596,7 +1598,7 @@ impl FsService {
                     }
                     let budget = max_output_bytes.saturating_sub(out.len() + mat.start() - last);
                     let (repl, complete) = expand_replacement(
-                        &pattern,
+                        &pattern.regex,
                         &caps,
                         line_body,
                         replacement,
@@ -2156,25 +2158,143 @@ fn split_lines_with_endings(text: &str) -> impl Iterator<Item = (&str, &str)> {
     })
 }
 
+/// Lookaround and backreferences run on a backtracking engine that cannot be interrupted, so
+/// those patterns are tried one start position at a time, with the clock checked in between.
+struct SearchRegex {
+    body: String,
+    case_sensitive: bool,
+    /// Built with `REGEX_FIRST_BACKTRACK_LIMIT`; `later_steps` holds the larger limits.
+    regex: FancyRegex,
+    later_steps: [OnceCell<FancyRegex>; REGEX_BACKTRACK_STEPS - 1],
+    is_linear: bool,
+}
+
+struct RegexTimedOut;
+
+impl SearchRegex {
+    fn captures_iter<'a>(
+        &'a self,
+        line: &'a str,
+        deadline: Instant,
+    ) -> Box<dyn Iterator<Item = Result<FancyCaptures<'a, str>, RegexTimedOut>> + 'a> {
+        if self.is_linear {
+            let matches = self.regex.captures_iter(line);
+            return Box::new(matches.map(|caps| caps.map_err(|_| RegexTimedOut)));
+        }
+        let after = |at: usize| at + line[at..].chars().next().map_or(1, char::len_utf8);
+        let mut pos = 0usize;
+        let mut last_end = None;
+        Box::new(std::iter::from_fn(move || {
+            while pos <= line.len() {
+                let caps = match self.captures_at(line, pos, deadline) {
+                    Ok(Some(caps)) => caps,
+                    Ok(None) => {
+                        pos = after(pos);
+                        continue;
+                    }
+                    Err(timed_out) => {
+                        pos = line.len() + 1;
+                        return Some(Err(timed_out));
+                    }
+                };
+                let (start, end) = caps.get(0).map_or((pos, pos), |m| (m.start(), m.end()));
+                pos = if start == end { after(end) } else { end };
+                // An empty match right after another match is not a new one.
+                if start == end && last_end == Some(end) {
+                    continue;
+                }
+                last_end = Some(end);
+                return Some(Ok(caps));
+            }
+            None
+        }))
+    }
+
+    fn captures_at<'a>(
+        &self,
+        line: &'a str,
+        pos: usize,
+        deadline: Instant,
+    ) -> Result<Option<FancyCaptures<'a, str>>, RegexTimedOut> {
+        let mut started = Instant::now();
+        for step in 0..REGEX_BACKTRACK_STEPS {
+            if started >= deadline {
+                break;
+            }
+            let input = RegexInput::new(line).from_pos(pos).anchored(true);
+            if let Ok(caps) = self.at_step(step)?.captures_input(input) {
+                return Ok(caps);
+            }
+            let now = Instant::now();
+            // Each backtrack can rescan the line, so four times more of them can take 16 times as long.
+            if now + (now - started) * 16 > deadline {
+                break;
+            }
+            started = now;
+        }
+        Err(RegexTimedOut)
+    }
+
+    fn at_step(&self, step: usize) -> Result<&FancyRegex, RegexTimedOut> {
+        let Some(later) = step.checked_sub(1) else {
+            return Ok(&self.regex);
+        };
+        if let Some(regex) = self.later_steps[later].get() {
+            return Ok(regex);
+        }
+        let limit = REGEX_FIRST_BACKTRACK_LIMIT << (2 * step);
+        let regex =
+            build_regex(&self.body, self.case_sensitive, limit).map_err(|_| RegexTimedOut)?;
+        Ok(self.later_steps[later].get_or_init(|| regex))
+    }
+}
+
 fn compile_search_regex(
     query: &str,
     is_regex: bool,
     case_sensitive: bool,
-) -> Result<FancyRegex, fancy_regex::Error> {
+) -> Result<SearchRegex, fancy_regex::Error> {
     let body = if is_regex {
         query.to_string()
     } else {
         fancy_regex::escape(query).into_owned()
     };
-    FancyRegexBuilder::new(&body)
+    let regex = build_regex(&body, case_sensitive, REGEX_FIRST_BACKTRACK_LIMIT)?;
+    Ok(SearchRegex {
+        is_linear: is_linear_regex(&regex),
+        body,
+        case_sensitive,
+        regex,
+        later_steps: Default::default(),
+    })
+}
+
+fn build_regex(
+    body: &str,
+    case_sensitive: bool,
+    backtrack_limit: usize,
+) -> Result<FancyRegex, fancy_regex::Error> {
+    FancyRegexBuilder::new(body)
         .multi_line(true)
         .case_insensitive(!case_sensitive)
-        .backtrack_limit(REGEX_BACKTRACK_LIMIT)
+        .backtrack_limit(backtrack_limit)
         .max_prog_size(REGEX_MAX_PROG_SIZE)
         .delegate_size_limit(REGEX_DELEGATE_SIZE_LIMIT)
         .delegate_dfa_size_limit(REGEX_DELEGATE_DFA_SIZE_LIMIT)
         .delegate_dfa_skip_cache_capacity_check(false)
         .build()
+}
+
+/// Whether fancy-regex hands the whole pattern to the `regex` engine. Only its debug
+/// output tells.
+fn is_linear_regex(regex: &FancyRegex) -> bool {
+    struct Program<'a>(&'a FancyRegex);
+    impl std::fmt::Display for Program<'_> {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            self.0.debug_print(f)
+        }
+    }
+    Program(regex).to_string().starts_with("wrapped Regex")
 }
 
 /// Append as much of `part` as fits in `max_bytes`; false when it had to be cut.
@@ -3376,9 +3496,65 @@ mod tests {
     fn a_long_line_does_not_count_as_a_regex_timeout() {
         let line = "const alpha=bar(12em,$x);b.baz;return someLongIdentifier+value;".repeat(15_800);
         assert!((990_000..1_000_000).contains(&line.len()));
-        for query in [r"(?<!\.)foo", r"(?!a)\d+px", r"\b(\w+)\s+\1\b", r"(\w+) \1"] {
+        // Generous, because this only checks that no limit but the clock stops the search.
+        let deadline = Instant::now() + Duration::from_secs(120);
+        for query in [
+            r"(?<!\.)foo",
+            r"(?!a)\d+px",
+            r"\b(\w+)\s+\1\b",
+            r"(\w+) \1",
+            r"\d+px",
+        ] {
             let pattern = compile_search_regex(query, true, true).unwrap();
-            assert!(pattern.captures_iter(&line).all(|m| m.is_ok()), "{query}");
+            let mut matches = pattern.captures_iter(&line, deadline);
+            assert!(matches.all(|m| m.is_ok()), "{query}");
+        }
+    }
+
+    #[test]
+    fn one_slow_search_stops_near_the_file_budget() {
+        let line = "const alpha=bar(12em,$x);b.baz;return someLongIdentifier+value;".repeat(3_200);
+        for query in [r"(?=.*zzz)const", r"(?!.*const)\w+"] {
+            let pattern = compile_search_regex(query, true, true).unwrap();
+            let started = Instant::now();
+            let last = pattern
+                .captures_iter(&line, started + REGEX_FILE_BUDGET)
+                .last();
+            assert!(matches!(last, Some(Err(_))), "{query}");
+            assert!(started.elapsed() < REGEX_FILE_BUDGET * 2, "{query}");
+        }
+    }
+
+    #[test]
+    fn stepping_through_a_line_finds_what_the_engine_finds() {
+        let line = "a1 áé a1a1  x\u{301}foo bar bar, ab";
+        let deadline = Instant::now() + Duration::from_secs(60);
+        for (query, is_linear) in [
+            (r"\w+", true),
+            (r"(?=\w)", true),
+            (r"(?<=a)\d?", false),
+            (r"(?<!b)", false),
+            (r"(\w+) \1", false),
+            (r"(?!a)\w*", false),
+            (r"^(?=a)|(?<=b)$", false),
+        ] {
+            let pattern = compile_search_regex(query, true, true).unwrap();
+            assert_eq!(pattern.is_linear, is_linear, "{query}");
+            let range = |caps: FancyCaptures<'_, str>| {
+                let found = caps.get(0).unwrap();
+                (found.start(), found.end())
+            };
+            let engine: Vec<_> = pattern
+                .regex
+                .captures_iter(line)
+                .map(|caps| range(caps.unwrap()))
+                .collect();
+            let stepped: Vec<_> = pattern
+                .captures_iter(line, deadline)
+                .map(|caps| range(caps.ok().unwrap()))
+                .collect();
+            assert_eq!(stepped, engine, "{query}");
+            assert!(!engine.is_empty(), "{query}");
         }
     }
 

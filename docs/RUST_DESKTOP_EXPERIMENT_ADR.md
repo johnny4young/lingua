@@ -44,9 +44,9 @@ migration.
   for Cargo, Go (`go test -json`), pytest (`junit_family=xunit1`), Vitest, and
   Jest with project-root path containment and assertion `expected`/`received`
   extraction.
-- Regex replace preview and apply use `fancy-regex` with a bounded backtrack
-  limit, supporting lookaround and backreferences and reporting `regexTimedOut`
-  / `regex-timeout` safely.
+- Regex replace preview and apply use `fancy-regex` with a 2-second budget per
+  file, supporting lookaround and backreferences and reporting `regexTimedOut`
+  / `regex-timeout` when a search exceeds it.
 - Native confirmation dialogs (delete, unsaved app/tab close, profile replace,
   recovery reset, and silent-page close) localize titles, messages and details in
   English and Latin American Spanish (`es`), and button labels on macOS and Linux.
