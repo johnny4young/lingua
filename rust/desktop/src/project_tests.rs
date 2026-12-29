@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
-use crate::cargo_workspace::CargoWorkspace;
+use crate::cargo_workspace::{CargoLayout, CargoWorkspace};
 use crate::fs_ops::PushSender;
 use crate::fs_permissions::{FsSandbox, normalize_lexical_path};
 use crate::ipc::generate_uuid_v4;
@@ -18,7 +18,7 @@ use crate::project_test_reports::{
     GoTestCollector, ParsedProjectTestCases, contained_cases, parse_cargo_test_output,
     parse_jest_style_report, parse_pytest_junit,
 };
-use crate::runners::{build_runner_env, find_executable, kill_process_tree, supervise_child};
+use crate::runners::{ActiveRun, build_runner_env, find_executable, supervise_child};
 use crate::utf8_stream::{append_bounded, stream_text};
 
 const DEFAULT_TEST_TIMEOUT_MS: u64 = 5 * 60 * 1000;
@@ -38,10 +38,11 @@ struct DetectedCandidate {
     base_args: Vec<String>,
 }
 
+const UNREADABLE_WORKSPACE_MESSAGE: &str = "Lingua could not read the members of this Cargo workspace, so it did not run this scope: tests of other members could run too. Run all tests instead.";
+
 struct ActiveTestRun {
     run_id: String,
-    cancelled: Arc<AtomicBool>,
-    child_pid: Arc<Mutex<Option<u32>>>,
+    active: Arc<ActiveRun>,
     report_dir: Option<TempReportDir>,
 }
 
@@ -49,16 +50,35 @@ impl ActiveTestRun {
     fn new(run_id: &str, report_dir: Option<TempReportDir>) -> Self {
         Self {
             run_id: run_id.to_string(),
-            cancelled: Arc::new(AtomicBool::new(false)),
-            child_pid: Arc::new(Mutex::new(None)),
+            active: Arc::new(ActiveRun::new()),
             report_dir,
         }
     }
 
     fn stop(&self) {
-        self.cancelled.store(true, Ordering::SeqCst);
-        if let Some(pid) = self.child_pid.lock().expect("test child_pid mutex").take() {
-            kill_process_tree(pid);
+        self.active.stop();
+    }
+}
+
+/// Frees the project for the next run, unless Stop already did.
+struct RegisteredRun<'a> {
+    service: &'a ProjectTestsService,
+    key: String,
+    handle: Arc<ActiveTestRun>,
+}
+
+impl Drop for RegisteredRun<'_> {
+    fn drop(&mut self) {
+        let mut guard = self
+            .service
+            .active_runs
+            .lock()
+            .expect("project_tests active_runs mutex");
+        if guard
+            .get(&self.key)
+            .is_some_and(|run| Arc::ptr_eq(run, &self.handle))
+        {
+            guard.remove(&self.key);
         }
     }
 }
@@ -255,33 +275,6 @@ impl ProjectTestsService {
             };
             dir.path().join(file_name)
         });
-        let case_source = match framework {
-            "go" => {
-                let module_path = read_go_module_path(&resolved.absolute_path);
-                let collector = GoTestCollector::new(module_path);
-                Some(CaseSource::Go(Arc::new(Mutex::new(collector))))
-            }
-            "cargo" => Some(CaseSource::Cargo(Arc::new(CargoCases {
-                workspace: CargoWorkspace::load(&program, &cwd, &build_runner_env(None, true)),
-                ..CargoCases::default()
-            }))),
-            _ => None,
-        };
-        append_report_args(framework, report_file.as_deref(), &mut argv);
-        let workspace = match case_source {
-            Some(CaseSource::Cargo(ref cases)) => cases.workspace.as_ref(),
-            _ => None,
-        };
-        if !append_scope_args(framework, &scope, workspace, &mut argv) {
-            return Ok(invalid_run_result(Some(framework), None));
-        }
-        if framework == "vitest"
-            && let Some(ref dir) = report_dir
-            && let Some(scoped) = scoped_vitest_args(dir.path(), &argv[0], &cwd, &scope)
-        {
-            argv = scoped;
-        }
-
         let key = root_id.to_string();
         let handle = Arc::new(ActiveTestRun::new(run_id, report_dir));
         {
@@ -304,10 +297,71 @@ impl ProjectTestsService {
             }
             guard.insert(key.clone(), Arc::clone(&handle));
         }
+        let registered = RegisteredRun {
+            service: self,
+            key,
+            handle: Arc::clone(&handle),
+        };
         // A project revoked before the insert found no run to stop.
         if let Err(code) = self.sandbox.resolve_capability_path(root_id, "") {
             self.stop_for_root(root_id);
             return Err(code.message());
+        }
+
+        let case_source = match framework {
+            "go" => {
+                let module_path = read_go_module_path(&resolved.absolute_path);
+                let collector = GoTestCollector::new(module_path);
+                Some(CaseSource::Go(Arc::new(Mutex::new(collector))))
+            }
+            "cargo" => Some(CaseSource::Cargo(Arc::new(CargoCases {
+                layout: CargoLayout::load(
+                    &program,
+                    &cwd,
+                    &build_runner_env(None, true),
+                    &handle.active,
+                ),
+                ..CargoCases::default()
+            }))),
+            _ => None,
+        };
+        append_report_args(framework, report_file.as_deref(), &mut argv);
+        let workspace = match case_source {
+            Some(CaseSource::Cargo(ref cases)) => {
+                let not_run = |kind: &str, stderr: &str| {
+                    json!({
+                        "kind": kind,
+                        "framework": framework,
+                        "command": candidate.command,
+                        "stdout": "",
+                        "stderr": stderr,
+                        "exitCode": -1,
+                        "executionTime": 0,
+                        "timeoutMs": DEFAULT_TEST_TIMEOUT_MS,
+                        "scope": scope.to_json(),
+                    })
+                };
+                if handle.active.cancelled.load(Ordering::SeqCst) {
+                    return Ok(not_run("stopped", ""));
+                }
+                if let CargoLayout::Unreadable(ref reason) = cases.layout
+                    && !matches!(scope, ParsedScope::All)
+                {
+                    let message = format!("{UNREADABLE_WORKSPACE_MESSAGE}\n\n{reason}");
+                    return Ok(not_run("failed", &message));
+                }
+                cases.layout.workspace()
+            }
+            _ => None,
+        };
+        if !append_scope_args(framework, &scope, workspace, &mut argv) {
+            return Ok(invalid_run_result(Some(framework), None));
+        }
+        if framework == "vitest"
+            && let Some(ref dir) = handle.report_dir
+            && let Some(scoped) = scoped_vitest_args(dir.path(), &argv[0], &cwd, &scope)
+        {
+            argv = scoped;
         }
 
         let started = Instant::now();
@@ -343,10 +397,6 @@ impl ProjectTestsService {
         let (mut child, joined_pipe) = match spawned {
             Ok(spawned) => spawned,
             Err(err) => {
-                self.active_runs
-                    .lock()
-                    .expect("project_tests active_runs mutex")
-                    .remove(&key);
                 return Ok(json!({
                     "kind": "failed",
                     "framework": framework,
@@ -362,7 +412,11 @@ impl ProjectTestsService {
         };
 
         let child_pid = child.id();
-        *handle.child_pid.lock().expect("test child_pid mutex") = Some(child_pid);
+        *handle
+            .active
+            .child_pid
+            .lock()
+            .expect("test child_pid mutex") = Some(child_pid);
 
         let ordered = Arc::new(Mutex::new(String::new()));
         let stdout_pipe: Option<Box<dyn Read + Send>> = match joined_pipe {
@@ -401,21 +455,13 @@ impl ProjectTestsService {
 
         let end = supervise_child(
             &mut child,
-            Some((&handle.cancelled, &handle.child_pid)),
+            Some((&handle.active.cancelled, &handle.active.child_pid)),
             Instant::now() + Duration::from_millis(DEFAULT_TEST_TIMEOUT_MS),
             &[&out_thread, &err_thread],
         );
         is_open.store(false, Ordering::SeqCst);
 
-        {
-            let mut guard = self
-                .active_runs
-                .lock()
-                .expect("project_tests active_runs mutex");
-            if guard.get(&key).is_some_and(|cur| Arc::ptr_eq(cur, &handle)) {
-                guard.remove(&key);
-            }
-        }
+        drop(registered);
 
         let stdout = stdout.lock().expect("stdout mutex").clone();
         let stderr = stderr.lock().expect("stderr mutex").clone();
@@ -470,7 +516,7 @@ enum CaseSource {
 #[derive(Default)]
 struct CargoCases {
     transcript: Mutex<String>,
-    workspace: Option<CargoWorkspace>,
+    layout: CargoLayout,
 }
 
 /// The command is consumed because it holds write ends that would keep the pipe open.
@@ -652,7 +698,7 @@ fn read_project_test_cases(
         Some(CaseSource::Go(go)) => return Some(go.lock().expect("go mutex").finish()),
         Some(CaseSource::Cargo(cases)) => {
             let text = cases.transcript.lock().expect("cargo transcript mutex");
-            let mut parsed = parse_cargo_test_output(&text, cases.workspace.as_ref());
+            let mut parsed = parse_cargo_test_output(&text, cases.layout.workspace());
             // A character that did not fit leaves up to 3 bytes free.
             parsed.truncated |= text.len() + 3 >= REPORT_READ_LIMIT_BYTES as usize;
             return Some(parsed);
@@ -1450,17 +1496,89 @@ mod tests {
     }
 
     #[test]
+    fn a_scoped_run_is_refused_when_the_workspace_cannot_be_read() {
+        let project = env::temp_dir().join(format!("lingua-ptests-noread-{}", generate_uuid_v4()));
+        fs::create_dir_all(&project).unwrap();
+        fs::write(
+            project.join("Cargo.toml"),
+            "[workspace]\nmembers = [\"crates/missing\"]\n",
+        )
+        .unwrap();
+        let sandbox = Arc::new(FsSandbox::new(&project.join("data")));
+        let (root_id, _) = sandbox.mint_root(&project);
+        let svc = ProjectTestsService::new(sandbox, Arc::new(|_, _| {}));
+        let run = |scope: Value| {
+            let args = [json!(root_id), json!("cargo"), json!("run-1"), scope];
+            let result = svc.run(&args).unwrap();
+            assert_eq!(result["kind"], "failed", "{result}");
+            result["stderr"].as_str().unwrap().to_string()
+        };
+        let stderr = run(json!({ "kind": "file", "file": "src/lib.rs" }));
+        assert!(stderr.starts_with(UNREADABLE_WORKSPACE_MESSAGE), "{stderr}");
+        assert!(stderr.contains("missing"), "{stderr}");
+        assert_eq!(run(Value::Null), "");
+        assert!(svc.active_runs.lock().unwrap().is_empty());
+        let _ = fs::remove_dir_all(&project);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stop_works_while_cargo_reads_the_workspace() {
+        let project = env::temp_dir().join(format!("lingua-ptests-slow-{}", generate_uuid_v4()));
+        let member = project.join("crates").join("slow");
+        fs::create_dir_all(&member).unwrap();
+        fs::write(
+            project.join("Cargo.toml"),
+            "[workspace]\nmembers = [\"crates/slow\"]\n",
+        )
+        .unwrap();
+        // Cargo blocks on a pipe that nobody writes to.
+        let pipe = Command::new("mkfifo")
+            .arg(member.join("Cargo.toml"))
+            .status();
+        assert!(pipe.unwrap().success());
+
+        let sandbox = Arc::new(FsSandbox::new(&project.join("data")));
+        let (root_id, _) = sandbox.mint_root(&project);
+        let svc = Arc::new(ProjectTestsService::new(sandbox, Arc::new(|_, _| {})));
+        let started = Instant::now();
+        let run = {
+            let (svc, root_id) = (Arc::clone(&svc), root_id.clone());
+            thread::spawn(move || svc.run(&[json!(root_id), json!("cargo"), json!("run-1")]))
+        };
+        thread::sleep(Duration::from_millis(700));
+        let stopped = svc.stop(&[json!(root_id), json!("run-1")]).unwrap();
+        assert_eq!(stopped["stopped"], true);
+        let result = run.join().unwrap().unwrap();
+        assert_eq!(result["kind"], "stopped", "{result}");
+        assert!(result.get("orderedOutput").is_none(), "{result}");
+        assert!(started.elapsed() < Duration::from_secs(8));
+        let _ = fs::remove_dir_all(&project);
+    }
+
+    #[test]
     fn cargo_workspace_members_keep_their_own_files_and_runs() {
         let base = env::temp_dir().join(format!("lingua-ptests-members-{}", generate_uuid_v4()));
         let project = base.join("project");
-        for (member, value) in [("a", 1), ("b", 2)] {
+        let package = |name: &str, version: &str, extra: &str| {
+            format!(
+                "[package]\nname = \"mini-{name}\"\nversion = \"{version}\"\nedition = \"2021\"\n{extra}\n"
+            )
+        };
+        // More metadata than a program's captured output may hold.
+        let long = format!("description = \"{}\"", "x".repeat(600 * 1024));
+        // A dependency that shares its name with the member that uses it.
+        let vendored = base.join("vendored");
+        fs::create_dir_all(vendored.join("src")).unwrap();
+        fs::write(vendored.join("Cargo.toml"), package("b", "2.0.0", "")).unwrap();
+        fs::write(vendored.join("src/lib.rs"), "").unwrap();
+        let dependency =
+            "[dependencies]\nvendored = { package = \"mini-b\", path = \"../../../vendored\" }";
+        for (member, value, extra) in [("a", 1, long.as_str()), ("b", 2, dependency)] {
             let dir = project.join("crates").join(member);
             fs::create_dir_all(dir.join("src")).unwrap();
             fs::create_dir_all(dir.join("tests")).unwrap();
-            let manifest = format!(
-                "[package]\nname = \"mini-{member}\"\nversion = \"0.1.0\"\nedition = \"2021\"\n"
-            );
-            fs::write(dir.join("Cargo.toml"), manifest).unwrap();
+            fs::write(dir.join("Cargo.toml"), package(member, "0.1.0", extra)).unwrap();
             let test = format!("#[test]\nfn works() {{\n    assert_eq!({value}, 2);\n}}\n");
             fs::write(dir.join("src/lib.rs"), &test).unwrap();
             fs::write(dir.join("tests/api.rs"), &test).unwrap();
@@ -1517,6 +1635,9 @@ mod tests {
         assert_eq!(cases, [failed("src/lib.rs"), failed("tests/api.rs")]);
         let (_, cases) = run(&member, json!({ "kind": "file", "file": "tests/api.rs" }));
         assert_eq!(cases, [failed("tests/api.rs")]);
+        let member = project.join("crates").join("b");
+        let (_, cases) = run(&member, json!({ "kind": "file", "file": "src/lib.rs" }));
+        assert_eq!(cases, [passed("src/lib.rs")]);
         let _ = fs::remove_dir_all(&base);
     }
 

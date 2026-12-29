@@ -3,18 +3,101 @@
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
+use regex::Regex;
 use serde_json::Value;
 
 use crate::fs_permissions::normalize_lexical_path;
 use crate::project_test_reports::relative_to_root;
-use crate::runners::run_command_bounded;
+use crate::runners::{ActiveRun, run_command_bounded_limit};
 
 const METADATA_TIMEOUT: Duration = Duration::from_secs(10);
+/// A package takes about 5 KB, and more with many targets or features.
+const METADATA_LIMIT_BYTES: usize = 64 * 1024 * 1024;
+
+/// A `workspace` table, or a key that points at or inherits from one.
+static WORKSPACE_KEY_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"(?m)^\s*(?:\[\s*)?["']?workspace["']?\s*[\].=]"#).expect("workspace key regex")
+});
+
+#[derive(Default)]
+pub enum CargoLayout {
+    #[default]
+    Package,
+    Workspace(CargoWorkspace),
+    /// A workspace whose members are not known, with the reason.
+    Unreadable(String),
+}
+
+impl CargoLayout {
+    pub fn load(
+        cargo: &Path,
+        project_root: &Path,
+        env: &HashMap<String, String>,
+        active: &Arc<ActiveRun>,
+    ) -> Self {
+        let reason = match read_metadata(cargo, project_root, env, active) {
+            Ok(metadata) => match CargoWorkspace::parse(&metadata, project_root) {
+                Some(layout) => return layout,
+                None => "cargo metadata returned unexpected data.".to_string(),
+            },
+            Err(reason) => reason,
+        };
+        if may_be_in_workspace(project_root) {
+            Self::Unreadable(reason)
+        } else {
+            Self::Package
+        }
+    }
+
+    pub fn workspace(&self) -> Option<&CargoWorkspace> {
+        match self {
+            Self::Workspace(workspace) => Some(workspace),
+            _ => None,
+        }
+    }
+}
+
+fn read_metadata(
+    cargo: &Path,
+    project_root: &Path,
+    env: &HashMap<String, String>,
+    active: &Arc<ActiveRun>,
+) -> Result<String, String> {
+    let out = run_command_bounded_limit(
+        cargo,
+        &["metadata", "--no-deps", "--format-version", "1"],
+        Some(project_root),
+        env,
+        None,
+        METADATA_TIMEOUT,
+        Some(active),
+        METADATA_LIMIT_BYTES,
+    )?;
+    if out.timed_out {
+        return Err("cargo metadata did not finish in time.".to_string());
+    }
+    if out.stdout_truncated {
+        return Err("cargo metadata returned too much data.".to_string());
+    }
+    if out.exit_code != 0 {
+        return Err(out.stderr.trim().to_string());
+    }
+    Ok(out.stdout)
+}
+
+/// Used only when cargo cannot answer, so an excluded package below a workspace counts too.
+fn may_be_in_workspace(project_root: &Path) -> bool {
+    project_root.ancestors().any(|dir| {
+        fs::read_to_string(dir.join("Cargo.toml"))
+            .is_ok_and(|manifest| WORKSPACE_KEY_RE.is_match(&manifest))
+    })
+}
 
 struct CargoTarget {
-    package: String,
+    package_spec: String,
     package_dir: PathBuf,
     crate_name: String,
     args: Vec<String>,
@@ -28,25 +111,14 @@ pub struct CargoWorkspace {
 }
 
 impl CargoWorkspace {
-    /// `None` for a plain package, and when `cargo metadata` fails or takes too long.
-    pub fn load(cargo: &Path, project_root: &Path, env: &HashMap<String, String>) -> Option<Self> {
-        let args = ["metadata", "--no-deps", "--format-version", "1"];
-        let root = Some(project_root);
-        let out =
-            run_command_bounded(cargo, &args, root, env, None, METADATA_TIMEOUT, None).ok()?;
-        (out.exit_code == 0)
-            .then(|| Self::parse(&out.stdout, project_root))
-            .flatten()
-    }
-
-    fn parse(metadata: &str, project_root: &Path) -> Option<Self> {
+    fn parse(metadata: &str, project_root: &Path) -> Option<CargoLayout> {
         let metadata: Value = serde_json::from_str(metadata).ok()?;
         let workspace_root = PathBuf::from(metadata["workspace_root"].as_str()?);
         let packages = metadata["packages"].as_array()?;
         let mut targets = Vec::new();
         let mut is_plain_package = packages.len() == 1;
         for package in packages {
-            let name = package["name"].as_str()?;
+            let package_spec = package_spec(package["id"].as_str()?);
             let package_dir = Path::new(package["manifest_path"].as_str()?).parent()?;
             is_plain_package &= package_dir == workspace_root;
             for target in package["targets"].as_array()? {
@@ -55,7 +127,7 @@ impl CargoWorkspace {
                     continue;
                 };
                 targets.push(CargoTarget {
-                    package: name.to_string(),
+                    package_spec: package_spec.clone(),
                     package_dir: package_dir.to_path_buf(),
                     crate_name: target_name.replace('-', "_"),
                     args,
@@ -63,11 +135,14 @@ impl CargoWorkspace {
                 });
             }
         }
-        (!is_plain_package).then(|| Self {
+        if is_plain_package {
+            return Some(CargoLayout::Package);
+        }
+        Some(CargoLayout::Workspace(Self {
             project_root: project_root.to_path_buf(),
             workspace_root,
             targets,
-        })
+        }))
     }
 
     /// The project file behind a `Running <source> (<binary>)` header.
@@ -123,11 +198,11 @@ impl CargoWorkspace {
             .iter()
             .filter(|target| self.project_file(&target.source).as_deref() == Some(file))
             .peekable();
-        let package = &owners.peek()?.package;
+        let package = &owners.peek()?.package_spec;
         let mut args = vec!["-p".to_string(), package.clone()];
         args.extend(
             owners
-                .filter(|target| &target.package == package)
+                .filter(|target| &target.package_spec == package)
                 .flat_map(|target| target.args.clone()),
         );
         Some(args)
@@ -139,6 +214,16 @@ impl CargoWorkspace {
             let root = fs::canonicalize(&self.project_root).ok()?;
             relative_to_root(&root, &fs::canonicalize(source).ok()?)
         })
+    }
+}
+
+/// The id tells a member from a dependency with the same name. Before Cargo 1.77 it was
+/// `name version (source)`, which `-p` does not accept.
+fn package_spec(id: &str) -> String {
+    let mut parts = id.split(' ');
+    match (parts.next(), parts.next()) {
+        (Some(name), Some(version)) => format!("{name}@{version}"),
+        _ => id.to_string(),
     }
 }
 
@@ -167,7 +252,7 @@ mod tests {
                 json!({ "kind": [kind], "name": target, "src_path": dir.join(source) })
             })
             .collect();
-        json!({ "name": name, "manifest_path": dir.join("Cargo.toml"), "targets": targets })
+        json!({ "id": format!("path+file:///x/{name}#0.1.0"), "manifest_path": dir.join("Cargo.toml"), "targets": targets })
     }
 
     #[test]
@@ -184,7 +269,8 @@ mod tests {
                 package(&root, "b", &[("bin", "b-tool", "src/main.rs"), api]),
             ],
         });
-        let workspace = CargoWorkspace::parse(&metadata.to_string(), &root).unwrap();
+        let layout = CargoWorkspace::parse(&metadata.to_string(), &root).unwrap();
+        let workspace = layout.workspace().unwrap();
 
         let file = |source: &str, binary: &str| {
             workspace.suite_file(source, &format!("target/debug/deps/{binary}"))
@@ -215,14 +301,17 @@ mod tests {
         );
 
         let args = |file: &str| workspace.scope_args(file).map(|args| args.join(" "));
-        assert_eq!(args("crates/a/src/lib.rs").as_deref(), Some("-p a --lib"));
+        assert_eq!(
+            args("crates/a/src/lib.rs").as_deref(),
+            Some("-p path+file:///x/a#0.1.0 --lib")
+        );
         assert_eq!(
             args("crates/b/src/main.rs").as_deref(),
-            Some("-p b --bin b-tool")
+            Some("-p path+file:///x/b#0.1.0 --bin b-tool")
         );
         assert_eq!(
             args("crates/b/tests/api.rs").as_deref(),
-            Some("-p b --test api")
+            Some("-p path+file:///x/b#0.1.0 --test api")
         );
         assert_eq!(args("src/lib.rs"), None);
         let _ = fs::remove_dir_all(&root);
@@ -236,8 +325,47 @@ mod tests {
             let packages = [package(&root, "a", &[("lib", "a", "src/lib.rs")])];
             json!({ "workspace_root": workspace_root, "packages": packages }).to_string()
         };
-        assert!(CargoWorkspace::parse(&metadata(&dir), &dir).is_none());
-        assert!(CargoWorkspace::parse(&metadata(&root), &dir).is_some());
-        assert!(CargoWorkspace::parse("error: no manifest", &dir).is_none());
+        let layout = |text: &str| CargoWorkspace::parse(text, &dir);
+        assert!(matches!(
+            layout(&metadata(&dir)),
+            Some(CargoLayout::Package)
+        ));
+        assert!(matches!(
+            layout(&metadata(&root)),
+            Some(CargoLayout::Workspace(_))
+        ));
+        assert!(layout("error: no manifest").is_none());
+    }
+
+    #[test]
+    fn old_package_ids_become_a_spec_that_cargo_accepts() {
+        let id = "path+file:///my%20app/a#mini-a@0.1.0";
+        assert_eq!(package_spec(id), id);
+        assert_eq!(package_spec("a 0.1.0 (path+file:///my app/a)"), "a@0.1.0");
+    }
+
+    #[test]
+    fn a_failed_metadata_call_only_blocks_workspaces() {
+        let uuid = crate::ipc::generate_uuid_v4();
+        let root = std::env::temp_dir().join(format!("lingua-cargo-layout-{uuid}"));
+        let member = root.join("crates").join("a");
+        fs::create_dir_all(&member).unwrap();
+        let load = |dir: &Path| {
+            let missing = root.join("no-cargo");
+            CargoLayout::load(&missing, dir, &HashMap::new(), &Arc::new(ActiveRun::new()))
+        };
+        let package = "[package]\nname = \"a\"\ndescription = \"workspace = 1\"\n# [workspace]\n";
+        fs::write(member.join("Cargo.toml"), package).unwrap();
+        assert!(matches!(load(&member), CargoLayout::Package));
+        for table in [
+            "[workspace]",
+            " [ workspace.package ]",
+            "workspace.members = []",
+        ] {
+            fs::write(root.join("Cargo.toml"), table).unwrap();
+            assert!(matches!(load(&root), CargoLayout::Unreadable(_)), "{table}");
+            assert!(matches!(load(&member), CargoLayout::Unreadable(_)));
+        }
+        let _ = fs::remove_dir_all(&root);
     }
 }

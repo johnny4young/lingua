@@ -45,6 +45,7 @@ migration.
   Jest with project-root path containment and assertion `expected`/`received`
   extraction. In a Cargo workspace, `cargo metadata` maps each test binary to
   its member, so file and single-test runs reach only that package and target.
+  When the members cannot be read, those runs are refused and full runs still work.
 - Regex replace preview and apply use `fancy-regex` with a 2-second budget per
   file, supporting lookaround and backreferences and reporting `regexTimedOut`
   / `regex-timeout` when a search exceeds it.
