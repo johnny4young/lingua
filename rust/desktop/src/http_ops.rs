@@ -527,8 +527,20 @@ enum HopEvent {
 
 type HopFailure = (&'static str, String);
 
+/// A request in progress. Dropping it closes the connection, which also ends its thread.
+struct Hop {
+    events: Receiver<Result<HopEvent, HopFailure>>,
+    agent: ureq::Agent,
+}
+
+impl Drop for Hop {
+    fn drop(&mut self) {
+        self.agent.clone().shutdown();
+    }
+}
+
 /// Run one request on its own thread, so a blocked socket cannot delay cancel or the
-/// deadline. Dropping the receiver ends the thread at its next event or timeout.
+/// deadline.
 fn spawn_hop(
     method: &str,
     url: &str,
@@ -536,34 +548,8 @@ fn spawn_hop(
     body: Option<&[u8]>,
     allow_private_hosts: bool,
     timeout: Duration,
-) -> Receiver<Result<HopEvent, HopFailure>> {
+) -> Hop {
     let (events, receiver) = sync_channel(4);
-    let (method, url) = (method.to_string(), url.to_string());
-    let (headers, body) = (headers.to_vec(), body.map(<[u8]>::to_vec));
-    std::thread::spawn(move || {
-        let outcome = run_hop(
-            &events,
-            &method,
-            &url,
-            &headers,
-            body.as_deref(),
-            allow_private_hosts,
-            timeout,
-        );
-        let _ = events.send(outcome);
-    });
-    receiver
-}
-
-fn run_hop(
-    events: &SyncSender<Result<HopEvent, HopFailure>>,
-    method: &str,
-    url: &str,
-    headers: &[(String, String)],
-    body: Option<&[u8]>,
-    allow_private_hosts: bool,
-    timeout: Duration,
-) -> Result<HopEvent, HopFailure> {
     let blocked = Arc::new(AtomicBool::new(false));
     let config = ureq::Agent::config_builder()
         // A proxy would resolve the host itself, out of reach of the private-host guard.
@@ -583,7 +569,37 @@ fn run_hop(
             blocked: Arc::clone(&blocked),
         },
     );
-    let response = send_single_hop(&agent, method, url, headers, body).map_err(|err| {
+    let hop = Hop {
+        events: receiver,
+        agent: agent.clone(),
+    };
+    let (method, url) = (method.to_string(), url.to_string());
+    let (headers, body) = (headers.to_vec(), body.map(<[u8]>::to_vec));
+    std::thread::spawn(move || {
+        let outcome = run_hop(
+            &events,
+            &agent,
+            &blocked,
+            &method,
+            &url,
+            &headers,
+            body.as_deref(),
+        );
+        let _ = events.send(outcome);
+    });
+    hop
+}
+
+fn run_hop(
+    events: &SyncSender<Result<HopEvent, HopFailure>>,
+    agent: &ureq::Agent,
+    blocked: &AtomicBool,
+    method: &str,
+    url: &str,
+    headers: &[(String, String)],
+    body: Option<&[u8]>,
+) -> Result<HopEvent, HopFailure> {
+    let response = send_single_hop(agent, method, url, headers, body).map_err(|err| {
         if matches!(err, ureq::Error::Timeout(_)) {
             timed_out()
         } else if blocked.load(Ordering::SeqCst) {
@@ -626,7 +642,7 @@ fn is_timeout(err: &std::io::Error) -> bool {
 }
 
 fn next_hop_event(
-    hop: &Receiver<Result<HopEvent, HopFailure>>,
+    hop: &Hop,
     cancel_flag: &AtomicBool,
     deadline: Instant,
 ) -> Result<HopEvent, HopFailure> {
@@ -638,7 +654,7 @@ fn next_hop_event(
         if remaining.is_zero() {
             return Err(timed_out());
         }
-        match hop.recv_timeout(remaining.min(CANCEL_POLL_INTERVAL)) {
+        match hop.events.recv_timeout(remaining.min(CANCEL_POLL_INTERVAL)) {
             Ok(event) => return event,
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => {
@@ -1325,5 +1341,32 @@ mod tests {
             "{}",
             String::from_utf8_lossy(&output.stdout)
         );
+    }
+
+    #[test]
+    fn cancelling_closes_the_connection() {
+        let (tx, closed) = std::sync::mpsc::channel();
+        let (url, server) = serve_once(move |_, stream| {
+            let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n");
+            stream
+                .set_read_timeout(Some(Duration::from_secs(4)))
+                .unwrap();
+            let read = stream.read(&mut [0u8; 16]);
+            let _ = tx.send(matches!(read, Ok(0)));
+        });
+        let svc = Arc::new(HttpService::new(Arc::new(|_, _| {})));
+        let canceller = Arc::clone(&svc);
+        let cancel = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(700));
+            canceller.handle_invoke("http:cancel", &[json!("idle")])
+        });
+        let request = json!({ "version": 1, "id": "s", "transport": "sse", "method": "GET", "url": url, "headers": [], "timeoutMs": 20000 });
+        assert_eq!(
+            run(&svc, "idle", request)["errorMessage"],
+            "Request cancelled."
+        );
+        assert_eq!(closed.recv_timeout(Duration::from_secs(1)), Ok(true));
+        cancel.join().unwrap();
+        server.join().unwrap();
     }
 }
