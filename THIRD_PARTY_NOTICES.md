@@ -87,8 +87,12 @@ release ships yet.
 | Crate | License |
 | --- | --- |
 | `getrandom` | MIT OR Apache-2.0 |
+| `notify` | CC0-1.0 |
 | `open` | MIT |
+| `regex` | MIT OR Apache-2.0 |
+| `rfd` | MIT |
 | `serde_json` | MIT OR Apache-2.0 |
+| `sha2` | MIT OR Apache-2.0 |
 | `tao` | Apache-2.0 |
 | `url` | MIT OR Apache-2.0 |
 | `wry` | Apache-2.0 OR MIT |

@@ -6,6 +6,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde_json::{Map, Value, json};
 use url::Url;
 
+use crate::fs_ops::{DialogBackend, FsService, PushSender, reveal_path_in_os};
+use crate::fs_permissions::FsSandbox;
+use crate::git_ops::GitService;
+
 const ALLOWED_QUICK_LAUNCHER_PRESETS: &[&str] = &[
     "CommandOrControl+Shift+Space",
     "CommandOrControl+Alt+L",
@@ -23,25 +27,48 @@ pub struct SmokeProbeConfig {
     pub output_path: PathBuf,
 }
 
-#[derive(Debug, Clone)]
 pub struct DesktopState {
     pub user_data_dir: PathBuf,
     pub device_id: String,
     pub smoke_probe: Option<SmokeProbeConfig>,
     pub allow_external_open: bool,
     pub smoke_probe_written: Arc<Mutex<bool>>,
+    pub fs: Arc<FsService>,
+    pub git: Arc<GitService>,
 }
 
 impl DesktopState {
-    pub fn new(user_data_dir: PathBuf, smoke_probe: Option<SmokeProbeConfig>) -> Self {
+    pub fn new(
+        user_data_dir: PathBuf,
+        smoke_probe: Option<SmokeProbeConfig>,
+        push: PushSender,
+        dialogs: Arc<dyn DialogBackend>,
+    ) -> Self {
         let device_id = load_or_create_device_id(&user_data_dir);
+        let sandbox = Arc::new(FsSandbox::new(&user_data_dir));
+        let fs = Arc::new(FsService::new(
+            Arc::clone(&sandbox),
+            dialogs,
+            Arc::clone(&push),
+        ));
+        let git = Arc::new(GitService::new(sandbox, push));
         Self {
             user_data_dir,
             device_id,
             smoke_probe,
             allow_external_open: true,
             smoke_probe_written: Arc::new(Mutex::new(false)),
+            fs,
+            git,
         }
+    }
+
+    #[cfg(test)]
+    pub fn new_default(user_data_dir: PathBuf, smoke_probe: Option<SmokeProbeConfig>) -> Self {
+        let noop_push: PushSender = Arc::new(|_, _| {});
+        let dialogs: Arc<dyn DialogBackend> =
+            Arc::new(crate::fs_ops::NativeDialogBackend::new(None));
+        Self::new(user_data_dir, smoke_probe, noop_push, dialogs)
     }
 
     pub fn consent_mirror_path(&self) -> PathBuf {
@@ -78,7 +105,7 @@ fn load_or_create_device_id(user_data_dir: &Path) -> String {
     id
 }
 
-fn generate_uuid_v4() -> String {
+pub fn generate_uuid_v4() -> String {
     let mut bytes = [0u8; 16];
     if getrandom::getrandom(&mut bytes).is_err() {
         let nanos = SystemTime::now()
@@ -402,9 +429,24 @@ fn dispatch_invoke(
             "ok": false,
             "reason": "smoke-disabled",
         })),
-        _ => Err(format!(
-            "NOT_IMPLEMENTED: IPC channel '{channel}' is not yet implemented in the Rust desktop shell"
-        )),
+        "recovery:reveal-folder" => {
+            if !state.allow_external_open || reveal_path_in_os(&state.user_data_dir) {
+                Ok(json!({ "ok": true, "data": Value::Null }))
+            } else {
+                Ok(json!({ "ok": false, "error": "open-failed" }))
+            }
+        }
+        _ => {
+            if let Some(res) = state.fs.handle_invoke(channel, args) {
+                res
+            } else if let Some(res) = state.git.handle_invoke(channel, args) {
+                res
+            } else {
+                Err(format!(
+                    "NOT_IMPLEMENTED: IPC channel '{channel}' is not yet implemented in the Rust desktop shell"
+                ))
+            }
+        }
     };
 
     (result, IpcAction::None)
@@ -421,7 +463,7 @@ mod tests {
             .as_nanos();
         let dir = std::env::temp_dir().join(format!("lingua-desktop-ipc-{nanos}"));
         fs::create_dir_all(&dir).expect("temp userData dir");
-        let mut state = DesktopState::new(dir.clone(), None);
+        let mut state = DesktopState::new_default(dir.clone(), None);
         state.allow_external_open = false;
         (state, dir)
     }
@@ -538,7 +580,7 @@ mod tests {
     fn returns_not_implemented_for_unported_channels_and_handles_force_close() {
         let (state, dir) = test_state();
 
-        let unknown = invoke(&state, 99, "fs:readdir", json!(["root", "."]));
+        let unknown = invoke(&state, 99, "sql-db:catalog", json!([]));
         assert_eq!(unknown["ok"], false);
         assert!(
             unknown["error"]

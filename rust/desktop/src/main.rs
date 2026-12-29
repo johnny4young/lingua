@@ -1,3 +1,6 @@
+mod fs_ops;
+mod fs_permissions;
+mod git_ops;
 mod ipc;
 mod protocol;
 
@@ -16,6 +19,7 @@ use tao::window::WindowBuilder;
 use wry::WebViewBuilder;
 use wry::http::{Response, StatusCode, header};
 
+use crate::fs_ops::{DialogBackend, MainThreadDispatcher, NativeDialogBackend, PushSender};
 use crate::ipc::{
     DesktopState, IpcAction, SmokeProbeConfig, desktop_platform_name, handle_wire_message,
 };
@@ -60,9 +64,13 @@ const SMOKE_PROBE_SCRIPT: &str = r#"
       const localMcpState = await window.lingua.localMcp.getState();
       const invalidConsent = await window.lingua.consent.set('invalid');
       const blockedExternal = await window.lingua.openExternal('javascript:alert(1)');
+      const blockedClass = await window.lingua.fs.classifyBlockedPath('/etc/passwd');
+      const blockedReopen = await window.lingua.fs.reopenRoot('/etc');
+      const gitDetect = await window.lingua.git.detect();
+      const gitBlocked = await window.lingua.git.status('/etc', 'passwd');
       let unportedRejected = false;
       try {
-        await window.lingua.fs.readdir('root-0', '.');
+        await window.lingua.db.catalog();
       } catch (err) {
         unportedRejected = String(err && err.message ? err.message : err).startsWith(
           'NOT_IMPLEMENTED:'
@@ -89,6 +97,15 @@ const SMOKE_PROBE_SCRIPT: &str = r#"
         invalidConsent.ok === false &&
         invalidConsent.reason === 'invalid-value' &&
         blockedExternal === false &&
+        blockedClass &&
+        blockedClass.family === 'system' &&
+        blockedReopen &&
+        blockedReopen.ok === false &&
+        blockedReopen.error === 'blocked' &&
+        gitDetect &&
+        typeof gitDetect.installed === 'boolean' &&
+        gitBlocked &&
+        gitBlocked.status === 'unknown' &&
         unportedRejected &&
         errors.length === 0;
 
@@ -110,6 +127,10 @@ const SMOKE_PROBE_SCRIPT: &str = r#"
             localMcpStatus: localMcpState ? localMcpState.status : null,
             invalidConsent,
             blockedExternal,
+            blockedClass,
+            blockedReopen,
+            gitDetect,
+            gitBlocked,
             unportedRejected,
             consoleErrors: errors,
           },
@@ -139,6 +160,7 @@ const SMOKE_PROBE_SCRIPT: &str = r#"
 
 enum UserEvent {
     DeliverJs(String),
+    RunMainThread(Box<dyn FnOnce() + Send>),
     Exit(i32),
 }
 
@@ -289,14 +311,37 @@ fn main() {
         }
     };
 
-    let state = Arc::new(DesktopState::new(
-        options.user_data_dir.clone(),
-        options.smoke_probe.clone(),
-    ));
     let is_smoke_probe = options.smoke_probe.is_some();
 
     let event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
     let proxy = event_loop.create_proxy();
+
+    let push_proxy = proxy.clone();
+    let push_sender: PushSender = Arc::new(move |channel, payload| {
+        let msg = json!({
+            "kind": "push",
+            "channel": channel,
+            "payload": payload,
+        });
+        if let Ok(serialized) = serde_json::to_string(&msg) {
+            let js = format!("window.__linguaDesktopReceive?.({serialized});");
+            let _ = push_proxy.send_event(UserEvent::DeliverJs(js));
+        }
+    });
+
+    let main_thread_proxy = proxy.clone();
+    let main_thread_dispatcher: MainThreadDispatcher = Arc::new(move |task| {
+        let _ = main_thread_proxy.send_event(UserEvent::RunMainThread(task));
+    });
+    let dialogs: Arc<dyn DialogBackend> =
+        Arc::new(NativeDialogBackend::new(Some(main_thread_dispatcher)));
+
+    let state = Arc::new(DesktopState::new(
+        options.user_data_dir.clone(),
+        options.smoke_probe.clone(),
+        push_sender,
+        dialogs,
+    ));
 
     if is_smoke_probe {
         let timeout_proxy = proxy.clone();
@@ -392,6 +437,9 @@ fn main() {
             }
             Event::UserEvent(UserEvent::DeliverJs(script)) => {
                 let _ = webview.evaluate_script(&script);
+            }
+            Event::UserEvent(UserEvent::RunMainThread(task)) => {
+                task();
             }
             Event::UserEvent(UserEvent::Exit(code)) => {
                 *control_flow = ControlFlow::ExitWithCode(code);

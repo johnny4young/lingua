@@ -13,8 +13,12 @@ path = "src/main.rs"
 
 [dependencies]
 getrandom = "0.2"
+notify = "8"
 open = "5"
+regex = "1"
+rfd = "0.15"
 serde_json = { version = "1", features = ["preserve_order"] }
+sha2 = "0.10"
 tao = "0.38"
 url = "2"
 wry = "0.58"
