@@ -40,7 +40,7 @@ use crate::fs_ops::{
 };
 use crate::ipc::{
     DesktopState, IpcAction, SmokeProbeConfig, begin_lsp_request, desktop_platform_name,
-    detect_system_languages, handle_wire_message,
+    detect_system_languages, handle_wire_message_from,
 };
 use crate::lsp_ops::LspArrival;
 use crate::protocol::{DESKTOP_RENDERER_SCHEME, RENDERER_ENTRY_URL, handle_protocol_request};
@@ -116,10 +116,11 @@ const SMOKE_PROBE_SCRIPT: &str = r#"
       const invalidPopout = await window.lingua.utilityPopout.open('not-a-tool');
       const sqlLocalStatus = await window.lingua.sqlLocal.status();
       const sqlCatalog = await window.lingua.db.catalog();
-      const pyDbgNoBp = await window.lingua.pythonDebugger.start({
+      const pyDbgUnapproved = await window.lingua.pythonDebugger.start({
         tabId: 'probe-tab',
         source: 'x = 1\n',
         fileName: 'main.py',
+        rootId: 'unapproved-probe-root',
         breakpoints: [],
         watches: [],
       });
@@ -186,9 +187,9 @@ const SMOKE_PROBE_SCRIPT: &str = r#"
         sqlCatalog &&
         Array.isArray(sqlCatalog.connections) &&
         sqlCatalog.vault === 'session' &&
-        pyDbgNoBp &&
-        pyDbgNoBp.kind === 'error' &&
-        pyDbgNoBp.reason === 'no-breakpoints' &&
+        pyDbgUnapproved &&
+        pyDbgUnapproved.kind === 'error' &&
+        pyDbgUnapproved.reason === 'unapproved-path' &&
         errors.length === 0;
 
       window.ipc.postMessage(
@@ -225,7 +226,7 @@ const SMOKE_PROBE_SCRIPT: &str = r#"
             invalidPopout,
             sqlLocalAvailable: sqlLocalStatus ? sqlLocalStatus.available : null,
             sqlCatalogVault: sqlCatalog ? sqlCatalog.vault : null,
-            pyDbgNoBp,
+            pyDbgUnapproved,
             consoleErrors: errors,
           },
         })
@@ -257,12 +258,15 @@ const MAX_CONCURRENT_IPC_WORKERS: usize = 32;
 
 enum UserEvent {
     DeliverJs(String),
+    DeliverPopoutJs {
+        utility_id: String,
+        script: String,
+    },
     BroadcastPushJs(String),
     RunMainThread(Box<dyn FnOnce() + Send>),
     PopoutOpen {
         utility_id: String,
         always_on_top: bool,
-        open_count: usize,
         reply: mpsc::SyncSender<bool>,
     },
     PopoutPin {
@@ -280,14 +284,13 @@ struct TaoPopoutHost {
 }
 
 impl PopoutWindowHost for TaoPopoutHost {
-    fn open_or_focus(&self, utility_id: &str, always_on_top: bool, open_count: usize) -> bool {
+    fn open_or_focus(&self, utility_id: &str, always_on_top: bool) -> bool {
         let (tx, rx) = mpsc::sync_channel(1);
         if self
             .proxy
             .send_event(UserEvent::PopoutOpen {
                 utility_id: utility_id.to_string(),
                 always_on_top,
-                open_count,
                 reply: tx,
             })
             .is_err()
@@ -725,25 +728,43 @@ impl WorkerSemaphore {
     }
 }
 
+fn send_deliver_js(
+    proxy: &tao::event_loop::EventLoopProxy<UserEvent>,
+    sender_popout: Option<&str>,
+    script: String,
+) {
+    let event = match sender_popout {
+        Some(utility_id) => UserEvent::DeliverPopoutJs {
+            utility_id: utility_id.to_string(),
+            script,
+        },
+        None => UserEvent::DeliverJs(script),
+    };
+    let _ = proxy.send_event(event);
+}
+
 fn dispatch_wire_body(
     state: &DesktopState,
     proxy: &tao::event_loop::EventLoopProxy<UserEvent>,
     body: &str,
+    sender_popout: Option<&str>,
 ) {
     let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        handle_wire_message(state, body)
+        handle_wire_message_from(state, body, sender_popout)
     }));
     match outcome {
         Ok((response, action)) => {
             if let Some(msg) = response
                 && let Some(js) = build_deliver_js(&msg)
             {
-                let _ = proxy.send_event(UserEvent::DeliverJs(js));
+                send_deliver_js(proxy, sender_popout, js);
             }
-            match action {
-                IpcAction::None => {}
-                IpcAction::Quit(code) => {
-                    let _ = proxy.send_event(UserEvent::Exit(code));
+            if sender_popout.is_none() {
+                match action {
+                    IpcAction::None => {}
+                    IpcAction::Quit(code) => {
+                        let _ = proxy.send_event(UserEvent::Exit(code));
+                    }
                 }
             }
         }
@@ -756,7 +777,7 @@ fn dispatch_wire_body(
                     "error": "Internal desktop host error",
                 });
                 if let Some(js) = build_deliver_js(&err_msg) {
-                    let _ = proxy.send_event(UserEvent::DeliverJs(js));
+                    send_deliver_js(proxy, sender_popout, js);
                 }
             }
         }
@@ -847,6 +868,7 @@ fn main() {
 
     let lanes = IpcLanes::start();
     let worker_sem = Arc::new(WorkerSemaphore::new(MAX_CONCURRENT_IPC_WORKERS));
+    let popout_worker_sem = Arc::clone(&worker_sem);
 
     let init_script = build_initialization_script(is_smoke_probe);
 
@@ -921,7 +943,7 @@ fn main() {
                             }
                         });
                     } else {
-                        dispatch_wire_body(&state, &proxy, &body);
+                        dispatch_wire_body(&state, &proxy, &body, None);
                     }
                 });
                 return;
@@ -929,7 +951,7 @@ fn main() {
             let sem = Arc::clone(&worker_sem);
             thread::spawn(move || {
                 sem.acquire();
-                dispatch_wire_body(&state, &proxy, &body);
+                dispatch_wire_body(&state, &proxy, &body, None);
                 sem.release();
             });
         })
@@ -998,6 +1020,11 @@ fn main() {
             Event::UserEvent(UserEvent::DeliverJs(script)) => {
                 let _ = webview.evaluate_script(&script);
             }
+            Event::UserEvent(UserEvent::DeliverPopoutJs { utility_id, script }) => {
+                if let Some((_, pop_wv)) = popouts.get(&utility_id) {
+                    let _ = pop_wv.evaluate_script(&script);
+                }
+            }
             Event::UserEvent(UserEvent::BroadcastPushJs(script)) => {
                 let _ = webview.evaluate_script(&script);
                 for (_, pop_wv) in popouts.values() {
@@ -1010,7 +1037,6 @@ fn main() {
             Event::UserEvent(UserEvent::PopoutOpen {
                 utility_id,
                 always_on_top,
-                open_count,
                 reply,
             }) => {
                 if let Some((win, _)) = popouts.get(&utility_id) {
@@ -1019,10 +1045,9 @@ fn main() {
                     let _ = reply.send(true);
                     return;
                 }
-                let offset = ((open_count % 6) as f64) * 28.0;
                 let Ok(pop_win) = WindowBuilder::new()
                     .with_title(format!("Lingua — {utility_id}"))
-                    .with_inner_size(LogicalSize::new(760.0 + offset * 0.0, 640.0))
+                    .with_inner_size(LogicalSize::new(760.0, 640.0))
                     .with_min_inner_size(LogicalSize::new(440.0, 420.0))
                     .with_always_on_top(always_on_top)
                     .build(target)
@@ -1033,6 +1058,8 @@ fn main() {
                 let proto_root = Arc::clone(&popout_renderer_root);
                 let pop_state = Arc::clone(&popout_ipc_state);
                 let pop_ev_proxy = popout_proxy.clone();
+                let pop_sem = Arc::clone(&popout_worker_sem);
+                let sender_id = utility_id.clone();
                 let pop_url = format!("{}?utility-popout={utility_id}", build_entry_url());
                 let pop_wv_res = WebViewBuilder::new()
                     .with_custom_protocol(
@@ -1066,17 +1093,27 @@ fn main() {
                         }
                         let body = request.into_body();
                         if body.len() > MAX_IPC_BODY_BYTES {
+                            if let Some(id) = extract_invoke_id(&body) {
+                                let err_msg = json!({
+                                    "kind": "response",
+                                    "id": id,
+                                    "ok": false,
+                                    "error": "IPC payload exceeds maximum size",
+                                });
+                                if let Some(js) = build_deliver_js(&err_msg) {
+                                    send_deliver_js(&pop_ev_proxy, Some(&sender_id), js);
+                                }
+                            }
                             return;
                         }
                         let s = Arc::clone(&pop_state);
                         let p = pop_ev_proxy.clone();
+                        let sem = Arc::clone(&pop_sem);
+                        let uid = sender_id.clone();
                         thread::spawn(move || {
-                            let (response, _) = handle_wire_message(&s, &body);
-                            if let Some(msg) = response
-                                && let Some(js) = build_deliver_js(&msg)
-                            {
-                                let _ = p.send_event(UserEvent::BroadcastPushJs(js));
-                            }
+                            sem.acquire();
+                            dispatch_wire_body(&s, &p, &body, Some(&uid));
+                            sem.release();
                         });
                     })
                     .with_devtools(popout_devtools)
@@ -1143,6 +1180,12 @@ mod tests {
         ));
         assert!(!is_allowed_renderer_url("app://lingua/assets/app.js"));
         assert!(!is_allowed_renderer_url("app://lingua/index.html?evil=1"));
+        assert!(is_allowed_renderer_url(
+            "app://lingua/index.html?utility-popout=json"
+        ));
+        assert!(!is_allowed_renderer_url(
+            "app://lingua/index.html?utility-popout=not-a-tool"
+        ));
     }
 
     #[test]

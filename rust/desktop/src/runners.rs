@@ -1729,7 +1729,7 @@ fn send_sigkill(target: i32) {
 
 /// Kill what is left of a finished child's group. Its own id is not signalled: once the
 /// child is reaped, that id can belong to another program.
-fn kill_process_group(pid: u32) {
+pub(crate) fn kill_process_group(pid: u32) {
     #[cfg(unix)]
     if let Ok(pgid) = i32::try_from(pid)
         && pgid > 0
@@ -1760,7 +1760,7 @@ pub fn kill_process_tree(pid: u32) {
     }
 }
 
-fn create_private_temp_dir(path: &Path) -> Result<(), std::io::Error> {
+pub(crate) fn create_private_temp_dir(path: &Path) -> Result<(), std::io::Error> {
     fs::create_dir_all(path)?;
     #[cfg(unix)]
     {

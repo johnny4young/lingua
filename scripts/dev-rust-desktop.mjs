@@ -6,12 +6,16 @@ import path from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 
+import { shellSpawnArgs } from './lib/shell-spawn.mjs';
+
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const rendererDir = path.join(repoRoot, '.vite', 'renderer', 'main_window');
 const indexHtml = path.join(rendererDir, 'index.html');
 
-function runOrExit(command, args) {
-  const res = spawnSync(command, args, { cwd: repoRoot, stdio: 'inherit' });
+function runOrExit(command, args, { viaShell = false } = {}) {
+  const res = viaShell
+    ? spawnSync(...shellSpawnArgs(command, args, { cwd: repoRoot, stdio: 'inherit' }))
+    : spawnSync(command, args, { cwd: repoRoot, stdio: 'inherit' });
   if (res.error) {
     console.error(`dev:desktop:rust: failed to spawn ${command}: ${res.error.message}`);
     process.exit(1);
@@ -25,8 +29,7 @@ runOrExit(process.execPath, [path.join('scripts', 'build-rust-desktop-bridge.mjs
 
 if (!fs.existsSync(indexHtml)) {
   console.log('dev:desktop:rust: building renderer bundle (.vite/renderer/main_window)...');
-  const pnpmCmd = process.platform === 'win32' ? 'pnpm.cmd' : 'pnpm';
-  runOrExit(pnpmCmd, ['run', 'build:desktop-bundles']);
+  runOrExit('pnpm', ['run', 'build:desktop-bundles'], { viaShell: true });
 }
 
 const extraArgs = process.argv.slice(2);

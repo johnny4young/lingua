@@ -828,14 +828,26 @@ impl FsSandbox {
 
     pub fn real_path_inside_approved_scope(&self, absolute_path: &Path) -> bool {
         let normalized = normalize_lexical_path(absolute_path);
-        let roots: Vec<PathBuf> = {
+        let (roots, files) = {
             let mut guard = self.approvals.lock().expect("approvals mutex");
             let data = self.ensure_approvals_loaded(&mut guard);
-            data.roots.iter().cloned().collect()
+            (
+                data.roots.iter().cloned().collect::<Vec<_>>(),
+                data.files.iter().cloned().collect::<Vec<_>>(),
+            )
         };
         for root in roots {
             if real_path_stays_inside(&normalized, &root) {
                 return true;
+            }
+        }
+        if !files.is_empty()
+            && let Ok(real_target) = fs::canonicalize(&normalized)
+        {
+            for file in files {
+                if fs::canonicalize(&file).is_ok_and(|real_file| real_target == real_file) {
+                    return true;
+                }
             }
         }
         false

@@ -187,6 +187,7 @@ impl DesktopState {
         self.http.stop_all();
         self.dependencies.stop_all();
         self.debugger.stop_all();
+        self.sql.stop_all();
         self.utility_popout.close_all();
     }
 }
@@ -384,9 +385,28 @@ fn write_consent_mirror(mirror_path: &Path, value: &str) -> Result<(), String> {
     write_private_file_atomic(mirror_path, payload.as_bytes())
 }
 
+const POPOUT_ALLOWED_INVOKE_CHANNELS: &[&str] = &[
+    "app:get-info",
+    "app:get-system-languages",
+    "utility-popout:get-state",
+    "utility-popout:set-always-on-top",
+    "utility-popout:focus-main",
+    "utility-popout:list-open",
+];
+
 /// Handle a raw JSON message posted from `window.ipc.postMessage(...)`.
 /// Returns `(optional_response_json_for_renderer, host_action)`.
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn handle_wire_message(state: &DesktopState, raw: &str) -> (Option<Value>, IpcAction) {
+    handle_wire_message_from(state, raw, None)
+}
+
+/// Handle a wire message with explicit sender identity (`Some(utility_id)` for a pop-out window).
+pub fn handle_wire_message_from(
+    state: &DesktopState,
+    raw: &str,
+    sender_popout: Option<&str>,
+) -> (Option<Value>, IpcAction) {
     let parsed: Value = match serde_json::from_str(raw) {
         Ok(v) => v,
         Err(_) => return (None, IpcAction::None),
@@ -407,14 +427,31 @@ pub fn handle_wire_message(state: &DesktopState, raw: &str) -> (Option<Value>, I
             let Some(id) = obj.get("id").and_then(Value::as_u64) else {
                 return (None, IpcAction::None);
             };
-            let (result, action) = dispatch_invoke(state, channel, &args);
+            if sender_popout.is_some() && !POPOUT_ALLOWED_INVOKE_CHANNELS.contains(&channel) {
+                return (
+                    Some(invoke_response(
+                        id,
+                        Err(format!(
+                            "IPC channel '{channel}' is not permitted from a utility pop-out window"
+                        )),
+                    )),
+                    IpcAction::None,
+                );
+            }
+            let (result, action) = dispatch_invoke(state, sender_popout, channel, &args);
             (Some(invoke_response(id, result)), action)
         }
         "send" => {
-            let action = dispatch_send(state, channel, &args);
+            if sender_popout.is_some() {
+                return (None, IpcAction::None);
+            }
+            let action = dispatch_send(state, sender_popout, channel, &args);
             (None, action)
         }
         "smoke-probe-report" => {
+            if sender_popout.is_some() {
+                return (None, IpcAction::None);
+            }
             let action = handle_smoke_probe_report(state, obj);
             (None, action)
         }
@@ -470,7 +507,12 @@ fn handle_smoke_probe_report(state: &DesktopState, obj: &Map<String, Value>) -> 
     IpcAction::Quit(if ok { 0 } else { 1 })
 }
 
-fn dispatch_send(state: &DesktopState, channel: &str, args: &[Value]) -> IpcAction {
+fn dispatch_send(
+    state: &DesktopState,
+    sender_popout: Option<&str>,
+    channel: &str,
+    args: &[Value],
+) -> IpcAction {
     match channel {
         "app:force-close" => IpcAction::Quit(0),
         // The window stays open unless the renderer forces it, so cancelling needs no action.
@@ -484,7 +526,9 @@ fn dispatch_send(state: &DesktopState, channel: &str, args: &[Value]) -> IpcActi
         }
         _ => {
             if !state.lsp.handle_send(channel, args) && !state.terminal.handle_send(channel, args) {
-                let _ = state.utility_popout.handle_send(channel, args);
+                let _ = state
+                    .utility_popout
+                    .handle_send_from(sender_popout, channel, args);
             }
             IpcAction::None
         }
@@ -493,6 +537,7 @@ fn dispatch_send(state: &DesktopState, channel: &str, args: &[Value]) -> IpcActi
 
 fn dispatch_invoke(
     state: &DesktopState,
+    sender_popout: Option<&str>,
     channel: &str,
     args: &[Value],
 ) -> (Result<Value, String>, IpcAction) {
@@ -583,6 +628,7 @@ fn dispatch_invoke(
                 state.lsp.stop_for_root(root_id);
                 state.local_mcp.stop_for_root(root_id);
                 state.project_tests.stop_for_root(root_id);
+                state.debugger.stop_for_root(root_id);
                 state.sql.stop_for_root(root_id);
             }
             revoked
@@ -625,7 +671,11 @@ fn dispatch_invoke(
                 res
             } else if let Some(res) = state.dependencies.handle_invoke(channel, args) {
                 res
-            } else if let Some(res) = state.utility_popout.handle_invoke(channel, args) {
+            } else if let Some(res) =
+                state
+                    .utility_popout
+                    .handle_invoke_from(sender_popout, channel, args)
+            {
                 res
             } else if let Some(res) = state.debugger.handle_invoke(channel, args) {
                 res
@@ -816,6 +866,43 @@ mod tests {
         let revoked = invoke(&state, 2, "fs:revoke-root", json!([root_id]));
         assert_eq!(revoked["value"], true, "{revoked}");
         assert_eq!(*usable_at_stop.lock().unwrap(), Some(false));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn popout_windows_are_restricted_to_safe_ipc_allowlist() {
+        let (state, dir) = test_state();
+
+        let (blocked, _) = handle_wire_message_from(
+            &state,
+            &json!({ "kind": "invoke", "id": 1, "channel": "secrets:status", "args": [] })
+                .to_string(),
+            Some("json"),
+        );
+        let blocked = blocked.expect("response");
+        assert_eq!(blocked["ok"], false);
+        assert!(
+            blocked["error"]
+                .as_str()
+                .is_some_and(|m| m.contains("not permitted"))
+        );
+
+        let (allowed, _) = handle_wire_message_from(
+            &state,
+            &json!({ "kind": "invoke", "id": 2, "channel": "app:get-system-languages", "args": [] })
+                .to_string(),
+            Some("json"),
+        );
+        assert_eq!(allowed.expect("response")["ok"], true);
+
+        let (send_resp, action) = handle_wire_message_from(
+            &state,
+            &json!({ "kind": "send", "channel": "app:force-close", "args": [] }).to_string(),
+            Some("json"),
+        );
+        assert!(send_resp.is_none());
+        assert_eq!(action, IpcAction::None);
+
         let _ = fs::remove_dir_all(&dir);
     }
 }

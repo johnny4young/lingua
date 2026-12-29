@@ -111,6 +111,7 @@ struct PopoutEntry {
     utility_id: String,
     always_on_top: bool,
     theme: PopoutTheme,
+    generation: u64,
 }
 
 impl PopoutEntry {
@@ -124,7 +125,7 @@ impl PopoutEntry {
 }
 
 pub trait PopoutWindowHost: Send + Sync {
-    fn open_or_focus(&self, utility_id: &str, always_on_top: bool, open_count: usize) -> bool;
+    fn open_or_focus(&self, utility_id: &str, always_on_top: bool) -> bool;
     fn set_always_on_top(&self, utility_id: &str, always_on_top: bool) -> bool;
     fn focus_main(&self) -> bool;
     fn close_all(&self);
@@ -135,7 +136,7 @@ pub struct NoopPopoutHost;
 
 #[cfg(test)]
 impl PopoutWindowHost for NoopPopoutHost {
-    fn open_or_focus(&self, _utility_id: &str, _always_on_top: bool, _open_count: usize) -> bool {
+    fn open_or_focus(&self, _utility_id: &str, _always_on_top: bool) -> bool {
         false
     }
     fn set_always_on_top(&self, _utility_id: &str, _always_on_top: bool) -> bool {
@@ -151,6 +152,7 @@ pub struct UtilityPopoutService {
     host: Arc<dyn PopoutWindowHost>,
     push: PushSender,
     open: Mutex<BTreeMap<String, PopoutEntry>>,
+    next_generation: Mutex<u64>,
     latest_theme: Mutex<PopoutTheme>,
 }
 
@@ -160,24 +162,50 @@ impl UtilityPopoutService {
             host,
             push,
             open: Mutex::new(BTreeMap::new()),
+            next_generation: Mutex::new(1),
             latest_theme: Mutex::new(PopoutTheme::default_dark()),
         }
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn handle_invoke(&self, channel: &str, args: &[Value]) -> Option<Result<Value, String>> {
+        self.handle_invoke_from(None, channel, args)
+    }
+
+    pub fn handle_invoke_from(
+        &self,
+        sender_popout: Option<&str>,
+        channel: &str,
+        args: &[Value],
+    ) -> Option<Result<Value, String>> {
         match channel {
             "utility-popout:open" => Some(Ok(self.open(args))),
-            "utility-popout:get-state" => Some(Ok(self.get_state(args))),
-            "utility-popout:set-always-on-top" => Some(Ok(self.set_always_on_top(args))),
+            "utility-popout:get-state" => Some(Ok(self.get_state(sender_popout, args))),
+            "utility-popout:set-always-on-top" => {
+                Some(Ok(self.set_always_on_top(sender_popout, args)))
+            }
             "utility-popout:focus-main" => Some(Ok(Value::Bool(self.host.focus_main()))),
             "utility-popout:list-open" => Some(Ok(self.list_open())),
             _ => None,
         }
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn handle_send(&self, channel: &str, args: &[Value]) -> bool {
+        self.handle_send_from(None, channel, args)
+    }
+
+    pub fn handle_send_from(
+        &self,
+        sender_popout: Option<&str>,
+        channel: &str,
+        args: &[Value],
+    ) -> bool {
         if channel == "utility-popout:sync-theme" {
-            self.sync_theme(args);
+            // Only the main window owns theme broadcasts; ignore pop-out echoes.
+            if sender_popout.is_none() {
+                self.sync_theme(args);
+            }
             true
         } else {
             false
@@ -216,9 +244,10 @@ impl UtilityPopoutService {
         (self.push)("utility-popout:open-windows-changed", self.list_open());
     }
 
-    fn get_state(&self, args: &[Value]) -> Value {
+    fn get_state(&self, sender_popout: Option<&str>, args: &[Value]) -> Value {
         let guard = self.open.lock().expect("popout open mutex");
-        if let Some(id) = args.first().and_then(Value::as_str) {
+        let target_id = args.first().and_then(Value::as_str).or(sender_popout);
+        if let Some(id) = target_id {
             return guard
                 .get(id)
                 .map(PopoutEntry::to_json)
@@ -253,36 +282,68 @@ impl UtilityPopoutService {
                 .clone(),
         };
 
-        let (reused, open_count, pin) = {
-            let guard = self.open.lock().expect("popout open mutex");
-            if let Some(existing) = guard.get(utility_id) {
-                (
-                    true,
-                    guard.len(),
-                    requested_pin.unwrap_or(existing.always_on_top),
-                )
+        let generation = {
+            let mut next_gen = self.next_generation.lock().expect("popout gen mutex");
+            let current = *next_gen;
+            *next_gen = next_gen.wrapping_add(1);
+            current
+        };
+
+        // Reserve the slot before calling the host so concurrent opens cannot exceed the cap.
+        let (reused, pin, prev_entry) = {
+            let mut guard = self.open.lock().expect("popout open mutex");
+            if let Some(existing) = guard.get(utility_id).cloned() {
+                let pin = requested_pin.unwrap_or(existing.always_on_top);
+                guard.insert(
+                    utility_id.to_string(),
+                    PopoutEntry {
+                        utility_id: utility_id.to_string(),
+                        always_on_top: pin,
+                        theme: theme.clone(),
+                        generation,
+                    },
+                );
+                (true, pin, Some(existing))
             } else {
                 if guard.len() >= MAX_UTILITY_POPOUT_WINDOWS {
                     return json!({ "ok": false, "reason": "window-limit" });
                 }
-                (false, guard.len(), requested_pin.unwrap_or(false))
+                let pin = requested_pin.unwrap_or(false);
+                guard.insert(
+                    utility_id.to_string(),
+                    PopoutEntry {
+                        utility_id: utility_id.to_string(),
+                        always_on_top: pin,
+                        theme: theme.clone(),
+                        generation,
+                    },
+                );
+                (false, pin, None)
             }
         };
 
-        if !self.host.open_or_focus(utility_id, pin, open_count) {
+        if !self.host.open_or_focus(utility_id, pin) {
+            let mut guard = self.open.lock().expect("popout open mutex");
+            if guard
+                .get(utility_id)
+                .is_some_and(|e| e.generation == generation)
+            {
+                if let Some(prev) = prev_entry {
+                    guard.insert(utility_id.to_string(), prev);
+                } else {
+                    guard.remove(utility_id);
+                }
+            }
             return json!({ "ok": false, "reason": "unavailable" });
         }
 
-        let entry = PopoutEntry {
-            utility_id: utility_id.to_string(),
-            always_on_top: pin,
-            theme,
+        let state_json = {
+            let guard = self.open.lock().expect("popout open mutex");
+            let Some(current) = guard.get(utility_id) else {
+                return json!({ "ok": false, "reason": "unavailable" });
+            };
+            current.to_json()
         };
-        let state_json = entry.to_json();
-        self.open
-            .lock()
-            .expect("popout open mutex")
-            .insert(utility_id.to_string(), entry);
         (self.push)("utility-popout:state-changed", state_json.clone());
         if !reused {
             self.emit_open_list();
@@ -294,32 +355,27 @@ impl UtilityPopoutService {
         })
     }
 
-    fn set_always_on_top(&self, args: &[Value]) -> Value {
+    fn set_always_on_top(&self, sender_popout: Option<&str>, args: &[Value]) -> Value {
         let Some(pin) = args.first().and_then(Value::as_bool) else {
             return json!({ "ok": false, "reason": "unavailable" });
         };
-        // Optional second arg or last-opened popout when called from a popout window.
-        let target_id = args
-            .get(1)
-            .and_then(Value::as_str)
-            .map(str::to_string)
-            .or_else(|| {
-                self.open
-                    .lock()
-                    .expect("popout open mutex")
-                    .keys()
-                    .next_back()
-                    .cloned()
-            });
-        let Some(utility_id) = target_id else {
+        let Some(utility_id) = sender_popout else {
             return json!({ "ok": false, "reason": "not-popout-window" });
         };
-        if !self.host.set_always_on_top(&utility_id, pin) {
+        let exists = self
+            .open
+            .lock()
+            .expect("popout open mutex")
+            .contains_key(utility_id);
+        if !exists {
+            return json!({ "ok": false, "reason": "not-popout-window" });
+        }
+        if !self.host.set_always_on_top(utility_id, pin) {
             return json!({ "ok": false, "reason": "unavailable" });
         }
         let state_json = {
             let mut guard = self.open.lock().expect("popout open mutex");
-            let Some(entry) = guard.get_mut(&utility_id) else {
+            let Some(entry) = guard.get_mut(utility_id) else {
                 return json!({ "ok": false, "reason": "not-popout-window" });
             };
             entry.always_on_top = pin;
@@ -347,12 +403,7 @@ mod tests {
 
     struct StubHost;
     impl PopoutWindowHost for StubHost {
-        fn open_or_focus(
-            &self,
-            _utility_id: &str,
-            _always_on_top: bool,
-            _open_count: usize,
-        ) -> bool {
+        fn open_or_focus(&self, _utility_id: &str, _always_on_top: bool) -> bool {
             true
         }
         fn set_always_on_top(&self, _utility_id: &str, _always_on_top: bool) -> bool {
@@ -434,5 +485,82 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(list.as_array().unwrap().len(), 11);
+    }
+
+    #[test]
+    fn pins_and_reads_state_for_calling_popout_only() {
+        let pinned = Arc::new(Mutex::new(Vec::<(String, bool)>::new()));
+        let pinned_ref = Arc::clone(&pinned);
+        struct RecordingHost(Arc<Mutex<Vec<(String, bool)>>>);
+        impl PopoutWindowHost for RecordingHost {
+            fn open_or_focus(&self, _: &str, _: bool) -> bool {
+                true
+            }
+            fn set_always_on_top(&self, id: &str, pin: bool) -> bool {
+                self.0.lock().unwrap().push((id.to_string(), pin));
+                true
+            }
+            fn focus_main(&self) -> bool {
+                true
+            }
+            fn close_all(&self) {}
+        }
+
+        let push: PushSender = Arc::new(|_, _| {});
+        let svc = UtilityPopoutService::new(Arc::new(RecordingHost(pinned_ref)), push);
+        svc.handle_invoke("utility-popout:open", &[json!("base64")]);
+        svc.handle_invoke("utility-popout:open", &[json!("uuid")]);
+
+        // Main window cannot pin pop-outs.
+        assert_eq!(
+            svc.handle_invoke_from(None, "utility-popout:set-always-on-top", &[json!(true)])
+                .unwrap()
+                .unwrap(),
+            json!({ "ok": false, "reason": "not-popout-window" })
+        );
+
+        // Pinning from base64 pins base64, never uuid.
+        assert_eq!(
+            svc.handle_invoke_from(
+                Some("base64"),
+                "utility-popout:set-always-on-top",
+                &[json!(true)]
+            )
+            .unwrap()
+            .unwrap(),
+            json!({ "ok": true, "alwaysOnTop": true })
+        );
+        assert_eq!(*pinned.lock().unwrap(), vec![("base64".to_string(), true)]);
+
+        // 0-arg get-state resolves sender pop-out state, null for main.
+        let own = svc
+            .handle_invoke_from(Some("base64"), "utility-popout:get-state", &[])
+            .unwrap()
+            .unwrap();
+        assert_eq!(own["utilityId"], "base64");
+        assert_eq!(own["alwaysOnTop"], true);
+        let uuid_state = svc
+            .handle_invoke_from(Some("uuid"), "utility-popout:get-state", &[])
+            .unwrap()
+            .unwrap();
+        assert_eq!(uuid_state["alwaysOnTop"], false);
+        assert_eq!(
+            svc.handle_invoke_from(None, "utility-popout:get-state", &[])
+                .unwrap()
+                .unwrap(),
+            Value::Null
+        );
+
+        // Pop-out windows cannot broadcast theme changes.
+        svc.handle_send_from(
+            Some("base64"),
+            "utility-popout:sync-theme",
+            &[json!({ "theme": "light" })],
+        );
+        let after = svc
+            .handle_invoke_from(Some("base64"), "utility-popout:get-state", &[])
+            .unwrap()
+            .unwrap();
+        assert_eq!(after["theme"]["theme"], "dark");
     }
 }
