@@ -54,9 +54,12 @@ const BASELINE_HOST_ENV: &[&str] = &[
 const BLOCKED_USER_ENV_KEYS: &[&str] = &[
     "LD_PRELOAD",
     "LD_LIBRARY_PATH",
+    "LD_AUDIT",
     "DYLD_INSERT_LIBRARIES",
     "DYLD_LIBRARY_PATH",
     "DYLD_FRAMEWORK_PATH",
+    "DYLD_FALLBACK_LIBRARY_PATH",
+    "DYLD_FALLBACK_FRAMEWORK_PATH",
     "NODE_OPTIONS",
     "RUBYOPT",
     "RUBYLIB",
@@ -84,8 +87,8 @@ impl ActiveRun {
 
     fn stop(&self) {
         self.cancelled.store(true, Ordering::SeqCst);
-        if let Some(pid) = *self.child_pid.lock().expect("child_pid mutex") {
-            kill_pid(pid);
+        if let Some(pid) = self.child_pid.lock().expect("child_pid mutex").take() {
+            kill_process_tree(pid);
         }
     }
 }
@@ -156,6 +159,13 @@ impl RunnerService {
         }
     }
 
+    pub fn stop_all(&self) {
+        let mut guard = self.active_runs.lock().expect("active_runs mutex");
+        for (_, handle) in guard.drain() {
+            handle.stop();
+        }
+    }
+
     fn register_run(&self, prefix: &str, run_id: Option<&str>) -> (String, Arc<ActiveRun>) {
         let key = format!(
             "{prefix}:{}",
@@ -203,18 +213,27 @@ impl RunnerService {
         }
     }
 
-    fn resolve_toolchain_bin(&self, kind: &str, binary_name: &str) -> Option<PathBuf> {
+    fn resolve_toolchain_bin(
+        &self,
+        kind: &str,
+        binary_name: &str,
+        env_map: Option<&HashMap<String, String>>,
+    ) -> Option<PathBuf> {
         if let Some(chosen) = self
             .chosen_binaries
             .lock()
             .expect("chosen_binaries mutex")
             .get(kind)
             .cloned()
-            && chosen.is_file()
+            && is_safe_executable_file(&chosen)
         {
             return Some(chosen);
         }
-        find_executable(binary_name)
+        if let Some(env_m) = env_map {
+            find_executable_in_env(binary_name, env_m)
+        } else {
+            find_executable(binary_name)
+        }
     }
 
     fn chosen_binary(&self, kind: &str) -> Value {
@@ -240,10 +259,12 @@ impl RunnerService {
             "rust" => &["rustc", "rustc.exe"],
             _ => return json!({ "status": "canceled" }),
         };
-        let Some(chosen) = self.dialogs.pick_file() else {
+        let Some(chosen) = self.dialogs.pick_executable() else {
             return json!({ "status": "canceled" });
         };
-        if self.sandbox.is_blocked_lexical_or_real(&chosen) {
+        // Standard system toolchain paths (`/usr/local/go/bin/go`, `C:\Program Files\Go\bin\go.exe`)
+        // are allowed, while credential/app-data/browser/lingua-data locations stay blocked.
+        if is_blocked_toolchain_path(&self.sandbox, &chosen) {
             return json!({ "status": "invalid", "reason": "blocked" });
         }
         let file_name = chosen
@@ -254,7 +275,7 @@ impl RunnerService {
         if !expected_names.iter().any(|expected| *expected == file_name) {
             return json!({ "status": "invalid", "reason": "wrong-name" });
         }
-        if !is_executable_file(&chosen) {
+        if !is_safe_executable_file(&chosen) {
             return json!({ "status": "invalid", "reason": "not-executable" });
         }
         let version_arg = if kind == "go" { "version" } else { "--version" };
@@ -288,7 +309,7 @@ impl RunnerService {
     fn go_detect(&self, args: &[Value]) -> Value {
         let user_env = parse_env_map(args.first());
         let env_map = build_runner_env(user_env.as_ref(), true);
-        let Some(bin) = self.resolve_toolchain_bin("go", "go") else {
+        let Some(bin) = self.resolve_toolchain_bin("go", "go", Some(&env_map)) else {
             return json!({
                 "installed": false,
                 "reason": "missing",
@@ -342,7 +363,8 @@ impl RunnerService {
         let user_env = parse_env_map(args.get(1));
         let run_id = args.get(3).and_then(Value::as_str);
 
-        let Some(bin) = self.resolve_toolchain_bin("go", "go") else {
+        let mut env_map = build_runner_env(user_env.as_ref(), false);
+        let Some(bin) = self.resolve_toolchain_bin("go", "go", Some(&env_map)) else {
             return json!({
                 "kind": "error",
                 "success": false,
@@ -350,13 +372,12 @@ impl RunnerService {
             });
         };
 
-        let mut env_map = build_runner_env(user_env.as_ref(), false);
         env_map.insert("GOOS".to_string(), "js".to_string());
         env_map.insert("GOARCH".to_string(), "wasm".to_string());
         env_map.insert("CGO_ENABLED".to_string(), "0".to_string());
 
         let temp_dir = env::temp_dir().join(format!("lingua-go-{}", generate_uuid_v4()));
-        if let Err(err) = fs::create_dir_all(&temp_dir) {
+        if let Err(err) = create_private_temp_dir(&temp_dir) {
             return json!({ "kind": "error", "success": false, "error": err.to_string() });
         }
         let _cleanup = TempDirGuard(temp_dir.clone());
@@ -466,7 +487,8 @@ impl RunnerService {
     fn rust_detect(&self, args: &[Value]) -> Value {
         let user_env = parse_env_map(args.first());
         let env_map = build_runner_env(user_env.as_ref(), true);
-        let Some(bin) = self.resolve_toolchain_bin("rust", "rustc") else {
+        let env_map_probe = build_runner_env(user_env.as_ref(), true);
+        let Some(bin) = self.resolve_toolchain_bin("rust", "rustc", Some(&env_map_probe)) else {
             return json!({
                 "installed": false,
                 "reason": "missing",
@@ -508,7 +530,8 @@ impl RunnerService {
             _ => "2021",
         };
 
-        let Some(bin) = self.resolve_toolchain_bin("rust", "rustc") else {
+        let env_map_probe = build_runner_env(user_env.as_ref(), true);
+        let Some(bin) = self.resolve_toolchain_bin("rust", "rustc", Some(&env_map_probe)) else {
             return json!({
                 "kind": "error",
                 "success": false,
@@ -521,7 +544,7 @@ impl RunnerService {
         };
 
         let temp_dir = env::temp_dir().join(format!("lingua-rust-{}", generate_uuid_v4()));
-        if let Err(err) = fs::create_dir_all(&temp_dir) {
+        if let Err(err) = create_private_temp_dir(&temp_dir) {
             return json!({
                 "kind": "error",
                 "success": false,
@@ -666,7 +689,7 @@ impl RunnerService {
     fn node_detect(&self, args: &[Value]) -> Value {
         let user_env = parse_env_map(args.first());
         let env_map = build_runner_env(user_env.as_ref(), true);
-        let Some(bin) = find_executable("node") else {
+        let Some(bin) = find_executable_in_env("node", &env_map) else {
             return json!({ "installed": false, "reason": "missing" });
         };
         let Ok(out) = run_command_bounded(
@@ -698,7 +721,11 @@ impl RunnerService {
         let source = args.first().and_then(Value::as_str).unwrap_or("");
         let opts = args.get(1).and_then(Value::as_object);
         let timeout_ms = opt_timeout_ms(opts);
-        let Some(bin) = find_executable("node") else {
+        let user_env = opts
+            .and_then(|o| o.get("userEnv"))
+            .and_then(|v| parse_env_map(Some(v)));
+        let env_map = build_runner_env(user_env.as_ref(), true);
+        let Some(bin) = find_executable_in_env("node", &env_map) else {
             return missing_binary_run("Node.js binary not found on PATH.", timeout_ms);
         };
         let ext = opts
@@ -715,7 +742,7 @@ impl RunnerService {
     fn alt_js_detect(&self, name: &str, args: &[Value]) -> Value {
         let user_env = parse_env_map(args.first());
         let env_map = build_runner_env(user_env.as_ref(), true);
-        let Some(bin) = find_executable(name) else {
+        let Some(bin) = find_executable_in_env(name, &env_map) else {
             return json!({ "installed": false, "reason": "missing" });
         };
         let Ok(out) = run_command_bounded(
@@ -744,7 +771,11 @@ impl RunnerService {
         let source = args.first().and_then(Value::as_str).unwrap_or("");
         let opts = args.get(1).and_then(Value::as_object);
         let timeout_ms = opt_timeout_ms(opts);
-        let Some(bin) = find_executable(name) else {
+        let user_env = opts
+            .and_then(|o| o.get("userEnv"))
+            .and_then(|v| parse_env_map(Some(v)));
+        let env_map = build_runner_env(user_env.as_ref(), true);
+        let Some(bin) = find_executable_in_env(name, &env_map) else {
             return missing_binary_run(&format!("{name} binary not found on PATH."), timeout_ms);
         };
         let ext = match opts.and_then(|o| o.get("language")).and_then(Value::as_str) {
@@ -764,7 +795,7 @@ impl RunnerService {
     fn ruby_detect(&self, args: &[Value]) -> Value {
         let user_env = parse_env_map(args.first());
         let env_map = build_runner_env(user_env.as_ref(), true);
-        let Some(bin) = find_executable("ruby") else {
+        let Some(bin) = find_executable_in_env("ruby", &env_map) else {
             return json!({ "installed": false, "reason": "missing" });
         };
         let Ok(out) = run_command_bounded(
@@ -801,7 +832,11 @@ impl RunnerService {
         let source = args.first().and_then(Value::as_str).unwrap_or("");
         let opts = args.get(1).and_then(Value::as_object);
         let timeout_ms = opt_timeout_ms(opts);
-        let Some(bin) = find_executable("ruby") else {
+        let user_env = opts
+            .and_then(|o| o.get("userEnv"))
+            .and_then(|v| parse_env_map(Some(v)));
+        let env_map = build_runner_env(user_env.as_ref(), true);
+        let Some(bin) = find_executable_in_env("ruby", &env_map) else {
             return missing_binary_run("Ruby binary not found on PATH.", timeout_ms);
         };
         self.run_script("ruby", &bin, &[], source, "rb", opts, timeout_ms)
@@ -825,7 +860,7 @@ impl RunnerService {
         let stdin_data = opts.and_then(|o| o.get("stdin")).and_then(Value::as_str);
 
         let temp_dir = env::temp_dir().join(format!("lingua-{runner_name}-{}", generate_uuid_v4()));
-        if let Err(err) = fs::create_dir_all(&temp_dir) {
+        if let Err(err) = create_private_temp_dir(&temp_dir) {
             return json!({
                 "kind": "error",
                 "stdout": "",
@@ -964,7 +999,7 @@ impl RunnerService {
 
 fn run_formatter(bin: &Path, args: &[&str], source: &str) -> Value {
     let env_map = build_runner_env(None, true);
-    match run_command_bounded(
+    match run_command_bounded_limit(
         bin,
         args,
         None,
@@ -972,8 +1007,9 @@ fn run_formatter(bin: &Path, args: &[&str], source: &str) -> Value {
         Some(source),
         Duration::from_millis(FORMAT_TIMEOUT_MS),
         None,
+        MAX_FORMAT_SOURCE_BYTES,
     ) {
-        Ok(out) if out.exit_code == 0 && !out.timed_out => json!({
+        Ok(out) if out.exit_code == 0 && !out.timed_out && !out.stdout_truncated => json!({
             "available": true,
             "success": true,
             "formatted": out.stdout,
@@ -983,6 +1019,8 @@ fn run_formatter(bin: &Path, args: &[&str], source: &str) -> Value {
             "success": false,
             "error": if out.timed_out {
                 "Formatter timed out.".to_string()
+            } else if out.stdout_truncated {
+                "Formatted output exceeds formatter size limit.".to_string()
             } else if !out.stderr.trim().is_empty() {
                 out.stderr.trim().to_string()
             } else {
@@ -1027,7 +1065,7 @@ fn parse_env_map(value: Option<&Value>) -> Option<HashMap<String, String>> {
     Some(map)
 }
 
-fn build_runner_env(
+pub fn build_runner_env(
     user_env: Option<&HashMap<String, String>>,
     strip_gotoolchain: bool,
 ) -> HashMap<String, String> {
@@ -1064,6 +1102,10 @@ fn build_runner_env(
                 continue;
             }
             if strip_gotoolchain && upper == "GOTOOLCHAIN" {
+                continue;
+            }
+            if cfg!(target_os = "windows") && upper == "PATH" {
+                out.insert("PATH".to_string(), v.clone());
                 continue;
             }
             out.insert(k.clone(), v.clone());
@@ -1108,6 +1150,22 @@ fn to_home_relative(path: &Path) -> String {
 }
 
 pub fn find_executable(name: &str) -> Option<PathBuf> {
+    let path_var = env::var_os("PATH").unwrap_or_default();
+    find_executable_with_path(name, &path_var)
+}
+
+pub fn find_executable_in_env(name: &str, env_map: &HashMap<String, String>) -> Option<PathBuf> {
+    if let Some(path_str) = env_map
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case("PATH"))
+        .map(|(_, v)| v.as_str())
+    {
+        return find_executable_with_path(name, std::ffi::OsStr::new(path_str));
+    }
+    find_executable(name)
+}
+
+fn find_executable_with_path(name: &str, path_var: &std::ffi::OsStr) -> Option<PathBuf> {
     let candidates: Vec<String> = if cfg!(target_os = "windows") {
         vec![
             format!("{name}.exe"),
@@ -1118,8 +1176,7 @@ pub fn find_executable(name: &str) -> Option<PathBuf> {
         vec![name.to_string()]
     };
 
-    let path_var = env::var_os("PATH").unwrap_or_default();
-    let mut search_dirs: Vec<PathBuf> = env::split_paths(&path_var).collect();
+    let mut search_dirs: Vec<PathBuf> = env::split_paths(path_var).collect();
     for extra in extra_toolchain_dirs() {
         if !search_dirs.contains(&extra) {
             search_dirs.push(extra);
@@ -1135,6 +1192,25 @@ pub fn find_executable(name: &str) -> Option<PathBuf> {
         }
     }
     None
+}
+
+fn is_blocked_toolchain_path(sandbox: &FsSandbox, path: &Path) -> bool {
+    use crate::fs_permissions::{BlockedPathFamily, real_path_or_ancestor};
+    let check = |p: &Path| {
+        matches!(
+            sandbox.blocked_path_family(p),
+            Some(
+                BlockedPathFamily::Credentials
+                    | BlockedPathFamily::AppData
+                    | BlockedPathFamily::BrowserProfile
+                    | BlockedPathFamily::LinguaData
+            )
+        )
+    };
+    if check(path) {
+        return true;
+    }
+    real_path_or_ancestor(path).is_some_and(|real| check(&real))
 }
 
 fn is_executable_file(path: &Path) -> bool {
@@ -1155,12 +1231,33 @@ fn is_executable_file(path: &Path) -> bool {
     }
 }
 
+fn is_safe_executable_file(path: &Path) -> bool {
+    let Ok(meta) = fs::metadata(path) else {
+        return false;
+    };
+    if !meta.is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = meta.permissions().mode();
+        // Executable and not world-writable.
+        (mode & 0o111) != 0 && (mode & 0o002) == 0
+    }
+    #[cfg(not(unix))]
+    {
+        true
+    }
+}
+
 struct BoundedOutput {
     stdout: String,
     stderr: String,
     exit_code: i32,
     timed_out: bool,
     stopped: bool,
+    stdout_truncated: bool,
 }
 
 fn run_command_bounded(
@@ -1171,6 +1268,29 @@ fn run_command_bounded(
     stdin_text: Option<&str>,
     timeout: Duration,
     active: Option<&Arc<ActiveRun>>,
+) -> Result<BoundedOutput, String> {
+    run_command_bounded_limit(
+        bin,
+        args,
+        cwd,
+        env_map,
+        stdin_text,
+        timeout,
+        active,
+        MAX_STREAM_BYTES,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_command_bounded_limit(
+    bin: &Path,
+    args: &[&str],
+    cwd: Option<&Path>,
+    env_map: &HashMap<String, String>,
+    stdin_text: Option<&str>,
+    timeout: Duration,
+    active: Option<&Arc<ActiveRun>>,
+    max_stdout_bytes: usize,
 ) -> Result<BoundedOutput, String> {
     let mut cmd = Command::new(bin);
     cmd.args(args)
@@ -1186,13 +1306,19 @@ fn run_command_bounded(
     if let Some(dir) = cwd {
         cmd.current_dir(dir);
     }
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
 
     let mut child: Child = cmd.spawn().map_err(|e| e.to_string())?;
     let pid = child.id();
     if let Some(handle) = active {
         *handle.child_pid.lock().expect("child_pid mutex") = Some(pid);
         if handle.cancelled.load(Ordering::SeqCst) {
-            let _ = child.kill();
+            let _ = handle.child_pid.lock().expect("child_pid mutex").take();
+            kill_process_tree(pid);
         }
     }
 
@@ -1207,7 +1333,7 @@ fn run_command_bounded(
 
     let stdout_pipe = child.stdout.take();
     let stderr_pipe = child.stderr.take();
-    let out_thread = thread::spawn(move || read_bounded(stdout_pipe, MAX_STREAM_BYTES));
+    let out_thread = thread::spawn(move || read_bounded(stdout_pipe, max_stdout_bytes));
     let err_thread = thread::spawn(move || read_bounded(stderr_pipe, MAX_STREAM_BYTES));
 
     let deadline = Instant::now() + timeout;
@@ -1215,16 +1341,29 @@ fn run_command_bounded(
     let mut stopped = false;
     let exit_code = loop {
         match child.try_wait() {
-            Ok(Some(status)) => break status.code().unwrap_or(-1),
+            Ok(Some(status)) => {
+                if let Some(handle) = active {
+                    *handle.child_pid.lock().expect("child_pid mutex") = None;
+                }
+                break status.code().unwrap_or(-1);
+            }
             Ok(None) => {
                 if active.is_some_and(|h| h.cancelled.load(Ordering::SeqCst)) {
                     stopped = true;
+                    if let Some(handle) = active {
+                        *handle.child_pid.lock().expect("child_pid mutex") = None;
+                    }
+                    kill_process_tree(pid);
                     let _ = child.kill();
                     let _ = child.wait();
                     break -1;
                 }
                 if Instant::now() >= deadline {
                     timed_out = true;
+                    if let Some(handle) = active {
+                        *handle.child_pid.lock().expect("child_pid mutex") = None;
+                    }
+                    kill_process_tree(pid);
                     let _ = child.kill();
                     let _ = child.wait();
                     break -1;
@@ -1232,32 +1371,35 @@ fn run_command_bounded(
                 thread::sleep(Duration::from_millis(15));
             }
             Err(_) => {
+                if let Some(handle) = active {
+                    *handle.child_pid.lock().expect("child_pid mutex") = None;
+                }
+                kill_process_tree(pid);
                 let _ = child.kill();
+                let _ = child.wait();
                 break -1;
             }
         }
     };
 
-    if let Some(handle) = active {
-        *handle.child_pid.lock().expect("child_pid mutex") = None;
-    }
-
-    let stdout = out_thread.join().unwrap_or_default();
-    let stderr = err_thread.join().unwrap_or_default();
+    let (stdout, stdout_truncated) = out_thread.join().unwrap_or_default();
+    let (stderr, _) = err_thread.join().unwrap_or_default();
     Ok(BoundedOutput {
         stdout,
         stderr,
         exit_code,
         timed_out,
         stopped,
+        stdout_truncated,
     })
 }
 
-fn read_bounded<R: Read>(pipe: Option<R>, max_bytes: usize) -> String {
+fn read_bounded<R: Read>(pipe: Option<R>, max_bytes: usize) -> (String, bool) {
     let Some(mut reader) = pipe else {
-        return String::new();
+        return (String::new(), false);
     };
     let mut buf = Vec::new();
+    let mut truncated = false;
     let mut chunk = [0u8; 8192];
     loop {
         match reader.read(&mut chunk) {
@@ -1267,21 +1409,32 @@ fn read_bounded<R: Read>(pipe: Option<R>, max_bytes: usize) -> String {
                 if remaining > 0 {
                     buf.extend_from_slice(&chunk[..n.min(remaining)]);
                 }
+                if n > remaining {
+                    truncated = true;
+                }
             }
             Err(_) => break,
         }
     }
-    String::from_utf8_lossy(&buf).into_owned()
+    (String::from_utf8_lossy(&buf).into_owned(), truncated)
 }
 
-fn kill_pid(pid: u32) {
+pub fn kill_process_tree(pid: u32) {
     #[cfg(unix)]
     {
-        let _ = Command::new("kill")
-            .args(["-9", &pid.to_string()])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
+        unsafe extern "C" {
+            fn kill(pid: i32, sig: i32) -> i32;
+        }
+        if let Ok(pgid) = i32::try_from(pid)
+            && pgid > 0
+        {
+            const SIGKILL: i32 = 9;
+            // Signal the entire process group (-pgid), then fallback to direct pid.
+            unsafe {
+                let _ = kill(-pgid, SIGKILL);
+                let _ = kill(pgid, SIGKILL);
+            }
+        }
     }
     #[cfg(windows)]
     {
@@ -1291,6 +1444,16 @@ fn kill_pid(pid: u32) {
             .stderr(Stdio::null())
             .status();
     }
+}
+
+fn create_private_temp_dir(path: &Path) -> Result<(), std::io::Error> {
+    fs::create_dir_all(path)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o700))?;
+    }
+    Ok(())
 }
 
 fn load_toolchain_prefs(user_data_dir: &Path) -> HashMap<String, PathBuf> {
@@ -1311,9 +1474,6 @@ fn load_toolchain_prefs(user_data_dir: &Path) -> HashMap<String, PathBuf> {
 }
 
 fn save_toolchain_prefs(user_data_dir: &Path, map: &HashMap<String, PathBuf>) -> bool {
-    if fs::create_dir_all(user_data_dir).is_err() {
-        return false;
-    }
     let mut obj = Map::new();
     for (k, v) in map {
         obj.insert(k.clone(), Value::String(v.to_string_lossy().into_owned()));
@@ -1321,7 +1481,9 @@ fn save_toolchain_prefs(user_data_dir: &Path, map: &HashMap<String, PathBuf>) ->
     let path = user_data_dir.join(TOOLCHAIN_PREFS_FILE);
     serde_json::to_string_pretty(&Value::Object(obj))
         .ok()
-        .and_then(|s| fs::write(path, format!("{s}\n")).ok())
+        .and_then(|s| {
+            crate::ipc::write_private_file_atomic(&path, format!("{s}\n").as_bytes()).ok()
+        })
         .is_some()
 }
 
@@ -1412,9 +1574,14 @@ mod tests {
         let mut user = HashMap::new();
         user.insert("MY_SAFE_VAR".to_string(), "ok".to_string());
         user.insert("LD_PRELOAD".to_string(), "/tmp/evil.so".to_string());
+        user.insert("LD_AUDIT".to_string(), "/tmp/audit.so".to_string());
         user.insert(
             "DYLD_INSERT_LIBRARIES".to_string(),
             "/tmp/evil.dylib".to_string(),
+        );
+        user.insert(
+            "DYLD_FALLBACK_LIBRARY_PATH".to_string(),
+            "/tmp/evil".to_string(),
         );
         user.insert(
             "NODE_OPTIONS".to_string(),
@@ -1424,7 +1591,52 @@ mod tests {
         let env_map = build_runner_env(Some(&user), true);
         assert_eq!(env_map.get("MY_SAFE_VAR").map(String::as_str), Some("ok"));
         assert!(!env_map.contains_key("LD_PRELOAD"));
+        assert!(!env_map.contains_key("LD_AUDIT"));
         assert!(!env_map.contains_key("DYLD_INSERT_LIBRARIES"));
+        assert!(!env_map.contains_key("DYLD_FALLBACK_LIBRARY_PATH"));
         assert!(!env_map.contains_key("NODE_OPTIONS"));
+    }
+
+    #[test]
+    fn kills_grandchild_process_group_on_timeout_and_allows_system_toolchain_paths() {
+        let (svc, dir) = make_service();
+
+        // System paths like /usr/local/go/bin/go are allowed for toolchain binaries,
+        // while credential directories remain blocked.
+        assert!(!is_blocked_toolchain_path(
+            &svc.sandbox,
+            Path::new("/usr/local/go/bin/go")
+        ));
+        let home = env::var_os("HOME")
+            .or_else(|| env::var_os("USERPROFILE"))
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("/"));
+        assert!(is_blocked_toolchain_path(
+            &svc.sandbox,
+            &home.join(".ssh").join("go")
+        ));
+
+        // Node script spawning a 30s grandchild holding stdio must still time out promptly (~1s).
+        #[cfg(unix)]
+        {
+            let started = Instant::now();
+            let res = svc
+                .handle_invoke(
+                    "node:run",
+                    &[
+                        json!("import { spawn } from 'node:child_process'; spawn('sleep', ['30'], { stdio: 'inherit' }); setTimeout(() => {}, 30000);"),
+                        json!({ "timeoutMs": 1000 }),
+                    ],
+                )
+                .unwrap()
+                .unwrap();
+            assert_eq!(res["kind"], "timeout");
+            assert!(
+                started.elapsed() < Duration::from_secs(5),
+                "runner hung waiting on grandchild stdio after timeout"
+            );
+        }
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

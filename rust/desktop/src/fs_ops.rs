@@ -16,6 +16,8 @@ use crate::ipc::generate_uuid_v4;
 
 const MAX_INDEXED_FILES: usize = 20_000;
 const MAX_DOCUMENT_BYTES: usize = 16 * 1024 * 1024;
+const MAX_READ_BYTES: usize = 64 * 1024 * 1024;
+const MAX_REPLACEMENT_BYTES: usize = 1_000_000;
 const MAX_PROJECT_REPLACE_MATCHES: usize = 5_000;
 const PREVIEW_MAX_CHARS: usize = 200;
 
@@ -49,6 +51,9 @@ pub type MainThreadDispatcher = Arc<dyn Fn(Box<dyn FnOnce() + Send>) + Send + Sy
 pub trait DialogBackend: Send + Sync {
     fn pick_directory(&self) -> Option<PathBuf>;
     fn pick_file(&self) -> Option<PathBuf>;
+    fn pick_executable(&self) -> Option<PathBuf> {
+        self.pick_file()
+    }
     fn save_file(&self, default_name: &str, default_dir: Option<&Path>) -> Option<PathBuf>;
     fn confirm_delete(&self, name: &str, is_directory: bool) -> bool;
     fn confirm_three_way(&self, title: &str, message: &str, detail: &str) -> i32;
@@ -64,15 +69,15 @@ impl NativeDialogBackend {
         Self { dispatch_main }
     }
 
-    fn run_on_ui<T: Send + 'static>(&self, f: impl FnOnce() -> T + Send + 'static) -> T {
+    fn run_on_ui<T: Send + 'static>(&self, f: impl FnOnce() -> T + Send + 'static) -> Option<T> {
         if let Some(dispatcher) = &self.dispatch_main {
             let (tx, rx) = mpsc::sync_channel(1);
             dispatcher(Box::new(move || {
                 let _ = tx.send(f());
             }));
-            rx.recv().expect("main thread dialog runner dropped")
+            rx.recv().ok()
         } else {
-            f()
+            Some(f())
         }
     }
 }
@@ -80,6 +85,7 @@ impl NativeDialogBackend {
 impl DialogBackend for NativeDialogBackend {
     fn pick_directory(&self) -> Option<PathBuf> {
         self.run_on_ui(|| rfd::FileDialog::new().pick_folder())
+            .flatten()
     }
 
     fn pick_file(&self) -> Option<PathBuf> {
@@ -88,6 +94,12 @@ impl DialogBackend for NativeDialogBackend {
                 .add_filter("Code and text files", OPENABLE_FILE_EXTENSIONS)
                 .pick_file()
         })
+        .flatten()
+    }
+
+    fn pick_executable(&self) -> Option<PathBuf> {
+        self.run_on_ui(|| rfd::FileDialog::new().pick_file())
+            .flatten()
     }
 
     fn save_file(&self, default_name: &str, default_dir: Option<&Path>) -> Option<PathBuf> {
@@ -100,6 +112,7 @@ impl DialogBackend for NativeDialogBackend {
             }
             dialog.save_file()
         })
+        .flatten()
     }
 
     fn confirm_delete(&self, name: &str, is_directory: bool) -> bool {
@@ -123,13 +136,13 @@ impl DialogBackend for NativeDialogBackend {
                     "Cancel".to_string(),
                 ))
                 .show();
-            matches!(
-                result,
-                rfd::MessageDialogResult::Ok
-                    | rfd::MessageDialogResult::Yes
-                    | rfd::MessageDialogResult::Custom(_)
-            ) && !matches!(result, rfd::MessageDialogResult::Custom(ref s) if s == "Cancel")
+            match result {
+                rfd::MessageDialogResult::Ok | rfd::MessageDialogResult::Yes => true,
+                rfd::MessageDialogResult::Custom(ref s) if s == "Delete" => true,
+                _ => false,
+            }
         })
+        .unwrap_or(false)
     }
 
     fn confirm_three_way(&self, title: &str, message: &str, detail: &str) -> i32 {
@@ -158,6 +171,7 @@ impl DialogBackend for NativeDialogBackend {
                 _ => 2,
             }
         })
+        .unwrap_or(2)
     }
 
     fn confirm_yes_no(&self, title: &str, message: &str) -> i32 {
@@ -175,6 +189,7 @@ impl DialogBackend for NativeDialogBackend {
                 _ => 1,
             }
         })
+        .unwrap_or(1)
     }
 }
 
@@ -185,9 +200,14 @@ struct WatcherEntry {
 }
 
 #[derive(Default)]
+struct WatchState {
+    watchers: HashMap<String, WatcherEntry>,
+    by_target: HashMap<String, String>,
+}
+
+#[derive(Default)]
 pub struct FsWatchRegistry {
-    watchers: Mutex<HashMap<String, WatcherEntry>>,
-    by_target: Mutex<HashMap<String, String>>,
+    state: Mutex<WatchState>,
 }
 
 impl FsWatchRegistry {
@@ -199,16 +219,6 @@ impl FsWatchRegistry {
         push: PushSender,
     ) -> Value {
         let target_key = format!("{root_id}\0{}", absolute_path.to_string_lossy());
-        if let Some(existing_id) = self
-            .by_target
-            .lock()
-            .expect("by_target mutex")
-            .get(&target_key)
-            .cloned()
-        {
-            self.stop_watch(&existing_id);
-        }
-
         let watch_id = generate_uuid_v4();
         let root_id_owned = root_id.to_string();
         let rel_base = relative_path
@@ -226,8 +236,14 @@ impl FsWatchRegistry {
         let event_push = Arc::clone(&push);
 
         let watcher_res = notify::recommended_watcher(move |res: Result<Event, notify::Error>| {
-            let Ok(event) = res else {
-                return;
+            let event = match res {
+                Ok(ev) => ev,
+                Err(err) => {
+                    let diag =
+                        build_watcher_diagnostic(&err.to_string(), &event_root_id, &event_rel_base);
+                    event_push("fs:watcher-failed", diag);
+                    return;
+                }
             };
             let event_type = match event.kind {
                 EventKind::Create(_) | EventKind::Remove(_) => "rename",
@@ -288,11 +304,11 @@ impl FsWatchRegistry {
             return json!({ "ok": false, "diagnostic": diag });
         }
 
-        self.by_target
-            .lock()
-            .expect("by_target mutex")
-            .insert(target_key.clone(), watch_id.clone());
-        self.watchers.lock().expect("watchers mutex").insert(
+        let mut guard = self.state.lock().expect("watchers mutex");
+        if let Some(old_id) = guard.by_target.insert(target_key.clone(), watch_id.clone()) {
+            guard.watchers.remove(&old_id);
+        }
+        guard.watchers.insert(
             watch_id.clone(),
             WatcherEntry {
                 root_id: root_id_owned,
@@ -304,16 +320,15 @@ impl FsWatchRegistry {
     }
 
     pub fn stop_watch(&self, watch_id: &str) -> bool {
-        let removed = self
-            .watchers
-            .lock()
-            .expect("watchers mutex")
-            .remove(watch_id);
-        if let Some(entry) = removed {
-            self.by_target
-                .lock()
-                .expect("by_target mutex")
-                .remove(&entry.target_key);
+        let mut guard = self.state.lock().expect("watchers mutex");
+        if let Some(entry) = guard.watchers.remove(watch_id) {
+            if guard
+                .by_target
+                .get(&entry.target_key)
+                .is_some_and(|id| id == watch_id)
+            {
+                guard.by_target.remove(&entry.target_key);
+            }
             true
         } else {
             false
@@ -321,21 +336,33 @@ impl FsWatchRegistry {
     }
 
     pub fn stop_for_root(&self, root_id: &str) -> usize {
-        let ids: Vec<String> = self
+        let mut guard = self.state.lock().expect("watchers mutex");
+        let ids: Vec<String> = guard
             .watchers
-            .lock()
-            .expect("watchers mutex")
             .iter()
             .filter(|(_, entry)| entry.root_id == root_id)
             .map(|(id, _)| id.clone())
             .collect();
         let mut stopped = 0;
         for id in ids {
-            if self.stop_watch(&id) {
+            if let Some(entry) = guard.watchers.remove(&id) {
+                if guard
+                    .by_target
+                    .get(&entry.target_key)
+                    .is_some_and(|cur| cur == &id)
+                {
+                    guard.by_target.remove(&entry.target_key);
+                }
                 stopped += 1;
             }
         }
         stopped
+    }
+
+    pub fn stop_all(&self) {
+        let mut guard = self.state.lock().expect("watchers mutex");
+        guard.watchers.clear();
+        guard.by_target.clear();
     }
 }
 
@@ -398,6 +425,16 @@ impl FsService {
         )
     }
 
+    fn prune_lock_for_path(&self, path: &Path) {
+        let mut guard = self.doc_locks.lock().expect("doc_locks mutex");
+        if guard
+            .get(path)
+            .is_some_and(|arc| Arc::strong_count(arc) == 1)
+        {
+            guard.remove(path);
+        }
+    }
+
     pub fn handle_invoke(&self, channel: &str, args: &[Value]) -> Option<Result<Value, String>> {
         match channel {
             "fs:select-directory" => Some(self.select_directory()),
@@ -428,7 +465,6 @@ impl FsService {
             "app:confirm-close-tab" => Some(self.confirm_close_tab(args)),
             "profile:confirm-replace" => Some(self.confirm_profile_replace(args)),
             "recovery:confirm-reset" => Some(self.confirm_recovery_reset(args)),
-            "recovery:reveal-folder" => Some(self.reveal_user_data_folder()),
             _ => None,
         }
     }
@@ -709,7 +745,19 @@ impl FsService {
         let root_id = req_str(args, 0, "fs:read", "rootId")?;
         let rel = req_str(args, 1, "fs:read", "relativePath")?;
         let abs = self.resolve_or_err(root_id, rel)?;
-        let content = fs::read_to_string(&abs).map_err(|e| e.to_string())?;
+        let meta = fs::metadata(&abs).map_err(|e| e.to_string())?;
+        if meta.len() > MAX_READ_BYTES as u64 {
+            return Err("File exceeds maximum readable size".to_string());
+        }
+        let file = fs::File::open(&abs).map_err(|e| e.to_string())?;
+        let mut bytes = Vec::with_capacity((meta.len() as usize).min(MAX_READ_BYTES));
+        file.take((MAX_READ_BYTES + 1) as u64)
+            .read_to_end(&mut bytes)
+            .map_err(|e| e.to_string())?;
+        if bytes.len() > MAX_READ_BYTES {
+            return Err("File exceeds maximum readable size".to_string());
+        }
+        let content = String::from_utf8(bytes).map_err(|e| e.to_string())?;
         Ok(Value::String(content))
     }
 
@@ -717,7 +765,18 @@ impl FsService {
         let root_id = req_str(args, 0, "fs:read-bytes", "rootId")?;
         let rel = req_str(args, 1, "fs:read-bytes", "relativePath")?;
         let abs = self.resolve_or_err(root_id, rel)?;
-        let bytes = fs::read(&abs).map_err(|e| e.to_string())?;
+        let meta = fs::metadata(&abs).map_err(|e| e.to_string())?;
+        if meta.len() > MAX_READ_BYTES as u64 {
+            return Err("File exceeds maximum readable size".to_string());
+        }
+        let file = fs::File::open(&abs).map_err(|e| e.to_string())?;
+        let mut bytes = Vec::with_capacity((meta.len() as usize).min(MAX_READ_BYTES));
+        file.take((MAX_READ_BYTES + 1) as u64)
+            .read_to_end(&mut bytes)
+            .map_err(|e| e.to_string())?;
+        if bytes.len() > MAX_READ_BYTES {
+            return Err("File exceeds maximum readable size".to_string());
+        }
         Ok(json!({ "__linguaBytes": base64_encode(&bytes) }))
     }
 
@@ -725,8 +784,59 @@ impl FsService {
         let root_id = req_str(args, 0, "fs:write", "rootId")?;
         let rel = req_str(args, 1, "fs:write", "relativePath")?;
         let content = req_str(args, 2, "fs:write", "content")?;
+        if content.len() > MAX_READ_BYTES {
+            return Err("Content exceeds maximum writable size".to_string());
+        }
         let abs = self.resolve_or_err(root_id, rel)?;
-        fs::write(&abs, content).map_err(|e| e.to_string())?;
+        // Reject symlinks at target path even if newly created after capability check.
+        if let Ok(meta) = fs::symlink_metadata(&abs)
+            && meta.file_type().is_symlink()
+        {
+            return Err("Refusing to write through a symlink".to_string());
+        }
+        let parent = abs
+            .parent()
+            .ok_or_else(|| "Target has no parent directory".to_string())?;
+        let tmp_path = parent.join(format!(".lingua-write-{}.tmp", generate_uuid_v4()));
+        #[cfg(unix)]
+        let existing_mode = {
+            use std::os::unix::fs::PermissionsExt;
+            fs::metadata(&abs)
+                .ok()
+                .map(|m| m.permissions().mode() & 0o777)
+        };
+        let res = (|| -> Result<(), String> {
+            let mut opts = OpenOptions::new();
+            opts.write(true).create_new(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                if let Some(mode) = existing_mode {
+                    opts.mode(mode);
+                }
+            }
+            let mut file = opts.open(&tmp_path).map_err(|e| e.to_string())?;
+            file.write_all(content.as_bytes())
+                .map_err(|e| e.to_string())?;
+            file.sync_all().map_err(|e| e.to_string())?;
+            drop(file);
+            #[cfg(unix)]
+            if let Some(mode) = existing_mode {
+                use std::os::unix::fs::PermissionsExt;
+                fs::set_permissions(&tmp_path, fs::Permissions::from_mode(mode))
+                    .map_err(|e| e.to_string())?;
+            }
+            let revalidated = self.resolve_or_err(root_id, rel)?;
+            if revalidated != abs {
+                return Err("Write destination changed.".to_string());
+            }
+            fs::rename(&tmp_path, &abs).map_err(|e| e.to_string())?;
+            Ok(())
+        })();
+        if tmp_path.exists() {
+            let _ = fs::remove_file(&tmp_path);
+        }
+        res?;
         Ok(Value::Bool(true))
     }
 
@@ -734,96 +844,114 @@ impl FsService {
         let root_id = req_str(args, 0, "fs:write-document", "rootId")?;
         let rel = req_str(args, 1, "fs:write-document", "relativePath")?;
         let content = req_str(args, 2, "fs:write-document", "content")?;
-        let expected_hash = args.get(3).and_then(Value::as_str);
+        if content.len() > MAX_DOCUMENT_BYTES {
+            return Err("Document exceeds maximum allowed size".to_string());
+        }
+        let expected_hash = parse_optional_sha256_hash(args.get(3))?;
 
         let abs = self.resolve_or_err(root_id, rel)?;
-        let lock = self.lock_for_path(&abs);
-        let _guard = lock.lock().expect("document write lock");
+        let result = {
+            let lock = self.lock_for_path(&abs);
+            let _guard = lock.lock().expect("document write lock");
 
-        let actual_hash = disk_hash(&abs)?;
-        if actual_hash.as_deref() != expected_hash {
-            return Ok(json!({
-                "status": "conflict",
-                "actualHash": actual_hash,
-            }));
-        }
-
-        let parent = abs
-            .parent()
-            .ok_or_else(|| "Document has no parent directory".to_string())?;
-        let tmp_path = parent.join(format!(".lingua-document-{}.tmp", generate_uuid_v4()));
-
-        #[cfg(unix)]
-        let existing_mode = if expected_hash.is_some() {
-            use std::os::unix::fs::PermissionsExt;
-            Some(
-                fs::metadata(&abs)
-                    .map_err(|e| e.to_string())?
-                    .permissions()
-                    .mode()
-                    & 0o777,
-            )
-        } else {
-            None
-        };
-
-        let write_result = (|| -> Result<Value, String> {
-            let mut opts = OpenOptions::new();
-            opts.write(true).create_new(true);
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::OpenOptionsExt;
-                let default_mode = if abs
-                    .to_string_lossy()
-                    .to_ascii_lowercase()
-                    .ends_with(".linguanb")
-                {
-                    0o600
-                } else {
-                    0o644
-                };
-                opts.mode(existing_mode.unwrap_or(default_mode));
+            let actual_hash = disk_hash(&abs)?;
+            if actual_hash.as_deref() != expected_hash {
+                return Ok(json!({
+                    "status": "conflict",
+                    "actualHash": actual_hash,
+                }));
             }
-            let mut file = opts.open(&tmp_path).map_err(|e| e.to_string())?;
-            file.write_all(content.as_bytes())
-                .map_err(|e| e.to_string())?;
-            file.sync_all().map_err(|e| e.to_string())?;
-            drop(file);
 
-            #[cfg(unix)]
-            if let Some(mode) = existing_mode {
-                use std::os::unix::fs::PermissionsExt;
-                fs::set_permissions(&tmp_path, fs::Permissions::from_mode(mode))
+            // On Unix `rename(2)` checks parent dir write permission, not target file writeability.
+            if expected_hash.is_some() {
+                OpenOptions::new()
+                    .write(true)
+                    .open(&abs)
                     .map_err(|e| e.to_string())?;
             }
 
-            let revalidated = self.resolve_or_err(root_id, rel)?;
-            if revalidated != abs {
-                return Err("Document destination changed.".to_string());
-            }
-            let before_commit = disk_hash(&abs)?;
-            if before_commit.as_deref() != expected_hash {
-                return Ok(json!({
-                    "status": "conflict",
-                    "actualHash": before_commit,
-                }));
-            }
-            fs::rename(&tmp_path, &abs).map_err(|e| e.to_string())?;
-            Ok(json!({
-                "status": "saved",
-                "hash": sha256_hex(content.as_bytes()),
-            }))
-        })();
+            let parent = abs
+                .parent()
+                .ok_or_else(|| "Document has no parent directory".to_string())?;
+            let tmp_path = parent.join(format!(".lingua-document-{}.tmp", generate_uuid_v4()));
 
-        if tmp_path.exists() {
-            let _ = fs::remove_file(&tmp_path);
-        }
-        write_result
+            #[cfg(unix)]
+            let existing_mode = if expected_hash.is_some() {
+                use std::os::unix::fs::PermissionsExt;
+                Some(
+                    fs::metadata(&abs)
+                        .map_err(|e| e.to_string())?
+                        .permissions()
+                        .mode()
+                        & 0o777,
+                )
+            } else {
+                None
+            };
+
+            let write_result = (|| -> Result<Value, String> {
+                let mut opts = OpenOptions::new();
+                opts.write(true).create_new(true);
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::OpenOptionsExt;
+                    let default_mode = if abs
+                        .to_string_lossy()
+                        .to_ascii_lowercase()
+                        .ends_with(".linguanb")
+                    {
+                        0o600
+                    } else {
+                        0o644
+                    };
+                    opts.mode(existing_mode.unwrap_or(default_mode));
+                }
+                let mut file = opts.open(&tmp_path).map_err(|e| e.to_string())?;
+                file.write_all(content.as_bytes())
+                    .map_err(|e| e.to_string())?;
+                file.sync_all().map_err(|e| e.to_string())?;
+                drop(file);
+
+                #[cfg(unix)]
+                if let Some(mode) = existing_mode {
+                    use std::os::unix::fs::PermissionsExt;
+                    fs::set_permissions(&tmp_path, fs::Permissions::from_mode(mode))
+                        .map_err(|e| e.to_string())?;
+                }
+
+                let revalidated = self.resolve_or_err(root_id, rel)?;
+                if revalidated != abs {
+                    return Err("Document destination changed.".to_string());
+                }
+                let before_commit = disk_hash(&abs)?;
+                if before_commit.as_deref() != expected_hash {
+                    return Ok(json!({
+                        "status": "conflict",
+                        "actualHash": before_commit,
+                    }));
+                }
+                fs::rename(&tmp_path, &abs).map_err(|e| e.to_string())?;
+                Ok(json!({
+                    "status": "saved",
+                    "hash": sha256_hex(content.as_bytes()),
+                }))
+            })();
+
+            if tmp_path.exists() {
+                let _ = fs::remove_file(&tmp_path);
+            }
+            write_result
+        };
+        self.prune_lock_for_path(&abs);
+        result
     }
 
     fn delete(&self, args: &[Value]) -> Result<Value, String> {
         let root_id = req_str(args, 0, "fs:delete", "rootId")?;
         let rel = req_str(args, 1, "fs:delete", "relativePath")?;
+        if rel.trim_matches(['/', '\\']).is_empty() {
+            return Err("Cannot delete the approved project root.".to_string());
+        }
         let is_directory = args.get(2).and_then(Value::as_bool).unwrap_or(false);
         let abs = self.resolve_or_err(root_id, rel)?;
 
@@ -858,12 +986,17 @@ impl FsService {
         }
         let old_abs = self.resolve_or_err(root_id, old_rel)?;
         let new_rel = join_relative(&dirname_relative(old_rel), new_name);
-        let new_abs = self.resolve_or_err(root_id, &new_rel)?;
+        // Validate capability and denylist for destination before building the exact target casing.
+        let validated_new = self.resolve_or_err(root_id, &new_rel)?;
+        let target_abs = old_abs
+            .parent()
+            .map(|p| p.join(new_name))
+            .unwrap_or(validated_new);
 
-        if new_abs != old_abs && is_different_existing_entry(&old_abs, &new_abs)? {
+        if target_abs != old_abs && is_different_existing_entry(&old_abs, &target_abs)? {
             return Err(format!("Cannot rename: \"{new_name}\" already exists"));
         }
-        fs::rename(&old_abs, &new_abs).map_err(|e| e.to_string())?;
+        fs::rename(&old_abs, &target_abs).map_err(|e| e.to_string())?;
         Ok(Value::String(new_rel))
     }
 
@@ -1127,6 +1260,9 @@ impl FsService {
         if query.is_empty() {
             return Ok(json!({ "ok": false, "replaced": 0, "reason": "no-matches" }));
         }
+        if replacement.len() > MAX_REPLACEMENT_BYTES {
+            return Ok(json!({ "ok": false, "replaced": 0, "reason": "too-large" }));
+        }
 
         let case_sensitive = opts
             .and_then(|o| o.get("caseSensitive"))
@@ -1137,6 +1273,7 @@ impl FsService {
             .and_then(Value::as_bool)
             .unwrap_or(false);
         let max_file_size = opt_usize(opts, "maxFileSize", 1_000_000, 1_000_000) as u64;
+        let max_output_bytes = (max_file_size as usize).saturating_mul(2).max(2_000_000);
         let expected_hash = opts
             .and_then(|o| o.get("expectedHash"))
             .and_then(Value::as_str);
@@ -1145,62 +1282,127 @@ impl FsService {
             return Ok(json!({ "ok": false, "replaced": 0, "reason": "invalid-regex" }));
         };
 
-        let meta = match fs::metadata(&abs) {
-            Ok(m) => m,
-            Err(_) => return Ok(json!({ "ok": false, "replaced": 0, "reason": "read-error" })),
-        };
-        if meta.len() > max_file_size {
-            return Ok(json!({ "ok": false, "replaced": 0, "reason": "too-large" }));
-        }
-        let bytes = match fs::read(&abs) {
-            Ok(b) => b,
-            Err(_) => return Ok(json!({ "ok": false, "replaced": 0, "reason": "read-error" })),
-        };
-        if is_probably_binary(&bytes) {
-            return Ok(json!({ "ok": false, "replaced": 0, "reason": "binary" }));
-        }
-        if let Some(expected) = expected_hash
-            && sha256_hex(&bytes) != expected
-        {
-            return Ok(json!({ "ok": false, "replaced": 0, "reason": "file-changed" }));
-        }
-        let Ok(text) = std::str::from_utf8(&bytes) else {
-            return Ok(json!({ "ok": false, "replaced": 0, "reason": "binary" }));
-        };
+        let result = {
+            let lock = self.lock_for_path(&abs);
+            let _guard = lock.lock().expect("replace file lock");
 
-        let mut count = 0usize;
-        let mut out = String::with_capacity(text.len());
-        let mut last = 0usize;
-        for caps in pattern.captures_iter(text) {
-            let Some(mat) = caps.get(0) else {
-                continue;
+            let meta = match fs::metadata(&abs) {
+                Ok(m) if m.is_file() => m,
+                _ => return Ok(json!({ "ok": false, "replaced": 0, "reason": "read-error" })),
             };
-            count += 1;
-            if count > MAX_PROJECT_REPLACE_MATCHES {
-                return Ok(json!({ "ok": false, "replaced": 0, "reason": "too-many-matches" }));
+            if meta.len() > max_file_size {
+                return Ok(json!({ "ok": false, "replaced": 0, "reason": "too-large" }));
             }
-            out.push_str(&text[last..mat.start()]);
-            out.push_str(&expand_replacement(&caps, replacement, is_regex));
-            last = mat.end();
-        }
-        if count == 0 {
-            return Ok(json!({ "ok": false, "replaced": 0, "reason": "no-matches" }));
-        }
-        out.push_str(&text[last..]);
+            let bytes = match fs::read(&abs) {
+                Ok(b) => b,
+                Err(_) => {
+                    return Ok(json!({ "ok": false, "replaced": 0, "reason": "read-error" }));
+                }
+            };
+            if is_probably_binary(&bytes) {
+                return Ok(json!({ "ok": false, "replaced": 0, "reason": "binary" }));
+            }
+            if let Some(expected) = expected_hash
+                && sha256_hex(&bytes) != expected
+            {
+                return Ok(json!({ "ok": false, "replaced": 0, "reason": "file-changed" }));
+            }
+            let Ok(text) = std::str::from_utf8(&bytes) else {
+                return Ok(json!({ "ok": false, "replaced": 0, "reason": "binary" }));
+            };
 
-        let Some(parent) = abs.parent() else {
-            return Ok(json!({ "ok": false, "replaced": 0, "reason": "write-error" }));
+            // Match line-by-line to stay aligned with `replace_in_files` previews.
+            let mut count = 0usize;
+            let mut out = String::with_capacity(text.len());
+            for segment in text.split_inclusive('\n') {
+                let (line_body, ending) = if let Some(stripped) = segment.strip_suffix("\r\n") {
+                    (stripped, "\r\n")
+                } else if let Some(stripped) = segment.strip_suffix('\n') {
+                    (stripped, "\n")
+                } else {
+                    (segment, "")
+                };
+                let mut last = 0usize;
+                for caps in pattern.captures_iter(line_body) {
+                    let Some(mat) = caps.get(0) else {
+                        continue;
+                    };
+                    count += 1;
+                    if count > MAX_PROJECT_REPLACE_MATCHES {
+                        return Ok(
+                            json!({ "ok": false, "replaced": 0, "reason": "too-many-matches" }),
+                        );
+                    }
+                    let repl = expand_replacement(&caps, replacement, is_regex);
+                    if out.len() + (mat.start() - last) + repl.len() > max_output_bytes {
+                        return Ok(json!({ "ok": false, "replaced": 0, "reason": "too-large" }));
+                    }
+                    out.push_str(&line_body[last..mat.start()]);
+                    out.push_str(&repl);
+                    last = mat.end();
+                }
+                if out.len() + (line_body.len() - last) + ending.len() > max_output_bytes {
+                    return Ok(json!({ "ok": false, "replaced": 0, "reason": "too-large" }));
+                }
+                out.push_str(&line_body[last..]);
+                out.push_str(ending);
+            }
+            if count == 0 {
+                return Ok(json!({ "ok": false, "replaced": 0, "reason": "no-matches" }));
+            }
+
+            let Some(parent) = abs.parent() else {
+                return Ok(json!({ "ok": false, "replaced": 0, "reason": "write-error" }));
+            };
+            #[cfg(unix)]
+            let existing_mode = {
+                use std::os::unix::fs::PermissionsExt;
+                meta.permissions().mode() & 0o777
+            };
+            let tmp = parent.join(format!(".lingua-replace-{}.tmp", generate_uuid_v4()));
+            let write_res = (|| -> Result<Value, &'static str> {
+                let mut opts = OpenOptions::new();
+                opts.write(true).create_new(true);
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::OpenOptionsExt;
+                    opts.mode(existing_mode);
+                }
+                let mut file = opts.open(&tmp).map_err(|_| "write-error")?;
+                file.write_all(out.as_bytes()).map_err(|_| "write-error")?;
+                file.sync_all().map_err(|_| "write-error")?;
+                drop(file);
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    fs::set_permissions(&tmp, fs::Permissions::from_mode(existing_mode))
+                        .map_err(|_| "write-error")?;
+                }
+                let revalidated = self
+                    .resolve_or_err(root_id, rel)
+                    .map_err(|_| "write-error")?;
+                if revalidated != abs {
+                    return Err("file-changed");
+                }
+                if let Some(expected) = expected_hash {
+                    let cur = disk_hash(&abs).map_err(|_| "read-error")?;
+                    if cur.as_deref() != Some(expected) {
+                        return Err("file-changed");
+                    }
+                }
+                fs::rename(&tmp, &abs).map_err(|_| "write-error")?;
+                Ok(json!({ "ok": true, "replaced": count }))
+            })();
+            if tmp.exists() {
+                let _ = fs::remove_file(&tmp);
+            }
+            match write_res {
+                Ok(val) => Ok(val),
+                Err(reason) => Ok(json!({ "ok": false, "replaced": 0, "reason": reason })),
+            }
         };
-        let tmp = parent.join(format!(".lingua-replace-{}.tmp", generate_uuid_v4()));
-        if fs::write(&tmp, out.as_bytes()).is_err() {
-            let _ = fs::remove_file(&tmp);
-            return Ok(json!({ "ok": false, "replaced": 0, "reason": "write-error" }));
-        }
-        if fs::rename(&tmp, &abs).is_err() {
-            let _ = fs::remove_file(&tmp);
-            return Ok(json!({ "ok": false, "replaced": 0, "reason": "write-error" }));
-        }
-        Ok(json!({ "ok": true, "replaced": count }))
+        self.prune_lock_for_path(&abs);
+        result
     }
 
     fn watch_start(&self, args: &[Value]) -> Result<Value, String> {
@@ -1269,15 +1471,14 @@ impl FsService {
     }
 
     fn confirm_recovery_reset(&self, args: &[Value]) -> Result<Value, String> {
-        let scope = args.first().and_then(Value::as_str).unwrap_or("settings");
+        let raw_scope = args.first().and_then(Value::as_str).unwrap_or("settings");
+        let scope = match raw_scope {
+            "settings" | "snippets" | "envVars" | "session" | "factory" => raw_scope,
+            _ => "settings",
+        };
         let msg = format!("Reset local {scope} data? This cannot be undone.");
         let choice = self.dialogs.confirm_yes_no("Reset Data", &msg);
         Ok(json!({ "ok": true, "data": choice }))
-    }
-
-    fn reveal_user_data_folder(&self) -> Result<Value, String> {
-        // Handled through DesktopState user_data_dir when invoked; keep simple here.
-        Ok(json!({ "ok": false, "error": "unsupported" }))
     }
 }
 
@@ -1292,10 +1493,12 @@ pub fn reveal_path_in_os(path: &Path) -> bool {
     }
     #[cfg(target_os = "windows")]
     {
+        let clean = crate::fs_permissions::normalize_lexical_path(path);
+        // Explorer commonly exits with code 1 even on success; check spawn success.
         Command::new("explorer")
-            .arg(format!("/select,{}", path.to_string_lossy()))
-            .status()
-            .is_ok_and(|s| s.success())
+            .arg(format!("/select,\"{}\"", clean.to_string_lossy()))
+            .spawn()
+            .is_ok()
     }
     #[cfg(all(unix, not(target_os = "macos")))]
     {
@@ -1412,8 +1615,28 @@ fn is_different_existing_entry(source: &Path, target: &Path) -> Result<bool, Str
     }
     #[cfg(not(unix))]
     {
-        let _ = (source, target_meta);
+        let _ = target_meta;
+        if source.parent() == target.parent()
+            && let (Some(src_name), Some(dst_name)) = (source.file_name(), target.file_name())
+            && src_name
+                .to_string_lossy()
+                .eq_ignore_ascii_case(&dst_name.to_string_lossy())
+        {
+            return Ok(false);
+        }
         Ok(true)
+    }
+}
+
+fn parse_optional_sha256_hash(arg: Option<&Value>) -> Result<Option<&str>, String> {
+    match arg {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(s))
+            if s.len() == 64 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) =>
+        {
+            Ok(Some(s.as_str()))
+        }
+        _ => Err("Invalid expectedHash for fs:write-document".to_string()),
     }
 }
 
@@ -1713,6 +1936,7 @@ mod tests {
         assert!(raw.get("__linguaBytes").and_then(Value::as_str).is_some());
 
         // Optimistic writeDocument detects conflict and saves when expectedHash matches.
+        let wrong_hash = "0".repeat(64);
         let conflict = svc
             .handle_invoke(
                 "fs:write-document",
@@ -1720,7 +1944,7 @@ mod tests {
                     json!(root_id),
                     json!("src/app.ts"),
                     json!("new"),
-                    json!("wronghash"),
+                    json!(wrong_hash),
                 ],
             )
             .unwrap()
@@ -1824,6 +2048,131 @@ mod tests {
                 .unwrap(),
             json!(true)
         );
+
+        let _ = fs::remove_dir_all(&user_data);
+        let _ = fs::remove_dir_all(&project);
+    }
+
+    #[test]
+    fn enforces_case_only_rename_readonly_doc_permissions_and_root_delete_guard() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let user_data = env::temp_dir().join(format!("lingua-fs-edge-ud-{nanos}"));
+        let project = env::temp_dir().join(format!("lingua-fs-edge-proj-{nanos}"));
+        fs::create_dir_all(&user_data).unwrap();
+        fs::create_dir_all(&project).unwrap();
+        fs::write(project.join("foo.ts"), "export const v = 1;\n").unwrap();
+        fs::write(project.join("secret.env"), "TOKEN=old\n").unwrap();
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(
+                project.join("secret.env"),
+                fs::Permissions::from_mode(0o600),
+            )
+            .unwrap();
+        }
+
+        let sandbox = Arc::new(FsSandbox::new(&user_data));
+        let (root_id, _) = sandbox.mint_root(&project);
+        let dialogs: Arc<dyn DialogBackend> = Arc::new(MockDialogs {
+            dir: None,
+            file: None,
+            save: None,
+            confirm_delete: true,
+        });
+        let push: PushSender = Arc::new(|_, _| {});
+        let svc = FsService::new(sandbox, dialogs, push);
+
+        // Case-only rename actually updates on-disk entry casing.
+        let renamed = svc
+            .handle_invoke(
+                "fs:rename",
+                &[json!(root_id), json!("foo.ts"), json!("Foo.ts")],
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(renamed, json!("Foo.ts"));
+        let names: Vec<String> = fs::read_dir(&project)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert!(names.contains(&"Foo.ts".to_string()));
+
+        // applyReplaceInFile preserves 0o600 permissions on Unix.
+        let applied = svc
+            .handle_invoke(
+                "fs:applyReplaceInFile",
+                &[
+                    json!(root_id),
+                    json!("secret.env"),
+                    json!("old"),
+                    json!("new"),
+                ],
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(applied, json!({ "ok": true, "replaced": 1 }));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(project.join("secret.env"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+
+        // Cannot delete the approved project root itself.
+        assert!(
+            svc.handle_invoke("fs:delete", &[json!(root_id), json!(""), json!(true)])
+                .unwrap()
+                .is_err()
+        );
+
+        // Malformed expectedHash is rejected.
+        assert!(
+            svc.handle_invoke(
+                "fs:write-document",
+                &[
+                    json!(root_id),
+                    json!("Foo.ts"),
+                    json!("x"),
+                    json!("not-a-hash")
+                ]
+            )
+            .unwrap()
+            .is_err()
+        );
+
+        // Read-only file cannot be overwritten via fs:write-document on Unix.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let ro = project.join("readonly.txt");
+            fs::write(&ro, "locked").unwrap();
+            let ro_hash = sha256_hex(b"locked");
+            fs::set_permissions(&ro, fs::Permissions::from_mode(0o444)).unwrap();
+            assert!(
+                svc.handle_invoke(
+                    "fs:write-document",
+                    &[
+                        json!(root_id),
+                        json!("readonly.txt"),
+                        json!("mutated"),
+                        json!(ro_hash)
+                    ]
+                )
+                .unwrap()
+                .is_err()
+            );
+            fs::set_permissions(&ro, fs::Permissions::from_mode(0o644)).unwrap();
+        }
 
         let _ = fs::remove_dir_all(&user_data);
         let _ = fs::remove_dir_all(&project);

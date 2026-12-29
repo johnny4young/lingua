@@ -11,6 +11,10 @@ import { isDirectInvocation } from './lib/isDirectInvocation.mjs';
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
 const SHIPPED_MANIFEST = path.join('rust', 'app', 'Cargo.toml');
+const NOTICED_MANIFESTS = new Set([
+  SHIPPED_MANIFEST,
+  path.join('rust', 'desktop', 'Cargo.toml'),
+]);
 
 const APPROVED_LICENSE_IDS = new Set([
   '0BSD',
@@ -113,10 +117,14 @@ export function auditRustLicenses({
 
   const errors = [];
   const seen = new Map();
-  let noticesChecked = false;
+  const noticesChecked = new Set();
+  const discoveredNoticed = new Set();
 
   for (const manifestPath of manifests) {
     const rel = path.relative(root, manifestPath);
+    if (NOTICED_MANIFESTS.has(rel)) {
+      discoveredNoticed.add(rel);
+    }
     const manifestText = readFileSyncImpl(manifestPath, 'utf8');
     if (!/license-file\s*=\s*"\.\.\/\.\.\/LICENSE"/u.test(manifestText)) {
       errors.push(`${rel}: missing license-file = "../../LICENSE" (FSL-1.1-MIT)`);
@@ -135,12 +143,14 @@ export function auditRustLicenses({
     }
 
     const meta = JSON.parse(raw);
-    if (rel === SHIPPED_MANIFEST) {
+    if (NOTICED_MANIFESTS.has(rel)) {
       const notices = readFileSyncImpl(path.join(root, 'THIRD_PARTY_NOTICES.md'), 'utf8');
       const missing = findCratesWithoutNotice(meta, notices);
-      noticesChecked = missing !== null;
+      if (missing !== null) {
+        noticesChecked.add(rel);
+      }
       for (const name of missing ?? []) {
-        errors.push(`${name}: missing from THIRD_PARTY_NOTICES.md`);
+        errors.push(`${name}: missing from THIRD_PARTY_NOTICES.md (${rel})`);
       }
     }
     for (const pkg of meta.packages ?? []) {
@@ -156,8 +166,13 @@ export function auditRustLicenses({
     }
   }
 
-  if (!noticesChecked && errors.length === 0) {
-    errors.push(`${SHIPPED_MANIFEST}: third-party notices were not checked`);
+  const requiredNotices = new Set([SHIPPED_MANIFEST, ...discoveredNoticed]);
+  if (errors.length === 0) {
+    for (const rel of requiredNotices) {
+      if (!noticesChecked.has(rel)) {
+        errors.push(`${rel}: third-party notices were not checked`);
+      }
+    }
   }
   if (seen.size === 0 && errors.length === 0) {
     errors.push('No third-party Cargo packages were resolved across discovered manifests');

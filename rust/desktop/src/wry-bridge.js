@@ -351,7 +351,12 @@
       const out = {};
       for (const [k, v] of Object.entries(value)) {
         if (v !== void 0) {
-          out[k] = encodeWireValue(v);
+          Object.defineProperty(out, k, {
+            value: encodeWireValue(v),
+            enumerable: true,
+            writable: true,
+            configurable: true
+          });
         }
       }
       return out;
@@ -369,7 +374,12 @@
       }
       const out = {};
       for (const [k, v] of Object.entries(value)) {
-        out[k] = decodeWireValue(v);
+        Object.defineProperty(out, k, {
+          value: decodeWireValue(v),
+          enumerable: true,
+          writable: true,
+          configurable: true
+        });
       }
       return out;
     }
@@ -431,7 +441,14 @@
         if (!entry) return;
         pending.delete(message.id);
         if (message.ok) {
-          entry.resolve(decodeWireValue(message.value));
+          let decoded;
+          try {
+            decoded = decodeWireValue(message.value);
+          } catch (error) {
+            entry.reject(error instanceof Error ? error : new Error(String(error)));
+            return;
+          }
+          entry.resolve(decoded);
         } else {
           entry.reject(new Error(message.error));
         }
@@ -440,15 +457,30 @@
       if (message.kind === "push") {
         const bucket = listeners.get(message.channel);
         if (!bucket) return;
-        const decoded = decodeWireValue(message.payload);
+        let decoded;
+        try {
+          decoded = decodeWireValue(message.payload);
+        } catch {
+          return;
+        }
         for (const listener of [...bucket]) {
-          listener(decoded);
+          try {
+            listener(decoded);
+          } catch {
+          }
         }
       }
     }
     return { transport, receive };
   }
+  var ALLOWED_DESKTOP_ORIGINS = /* @__PURE__ */ new Set(["app://lingua", "http://app.localhost"]);
+  function isAllowedWryDesktopOrigin(origin) {
+    return typeof origin === "string" && ALLOWED_DESKTOP_ORIGINS.has(origin.toLowerCase());
+  }
   function installWryDesktopBridge(target, options) {
+    if (target.location?.origin !== void 0 && !isAllowedWryDesktopOrigin(target.location.origin)) {
+      return null;
+    }
     const postMessage = (serialized) => {
       if (!target.ipc || typeof target.ipc.postMessage !== "function") {
         throw new Error("Wry native IPC bridge (window.ipc.postMessage) is unavailable");

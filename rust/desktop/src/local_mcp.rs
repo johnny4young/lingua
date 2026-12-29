@@ -1,16 +1,23 @@
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, SystemTime};
 
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 
 use crate::fs_ops::{FsService, PushSender, system_time_to_iso};
 use crate::fs_permissions::FsSandbox;
+
+const MAX_MCP_BODY_BYTES: usize = 1_048_576;
+const MAX_MCP_HEADER_LINE_BYTES: usize = 8 * 1024;
+const MAX_MCP_HEADERS: usize = 64;
+const MAX_MCP_CONCURRENT_CONNECTIONS: usize = 32;
+const MAX_MCP_READ_BYTES: usize = 256 * 1024;
 
 const MCP_TOOLS: &[&str] = &[
     "lingua_project_info",
@@ -21,6 +28,7 @@ const MCP_TOOLS: &[&str] = &[
 
 struct RunningServer {
     root_id: String,
+    port: u16,
     endpoint: String,
     access_token: String,
     project_name: String,
@@ -72,14 +80,26 @@ impl LocalMcpService {
     }
 
     pub fn stop_for_root(&self, root_id: &str) {
-        let should_stop = self
-            .running
-            .lock()
-            .expect("local_mcp running mutex")
-            .as_ref()
-            .is_some_and(|s| s.root_id == root_id);
-        if should_stop {
-            let _ = self.stop_with_reason("project-revoked");
+        let stopped = {
+            let mut guard = self.running.lock().expect("local_mcp running mutex");
+            if guard.as_ref().is_some_and(|s| s.root_id == root_id) {
+                if let Some(server) = guard.take() {
+                    server.stop_flag.store(true, Ordering::SeqCst);
+                }
+                true
+            } else {
+                false
+            }
+        };
+        if stopped {
+            let state = json!({ "status": "stopped", "reason": "project-revoked" });
+            (self.push)("local-mcp:state-changed", state);
+        }
+    }
+
+    pub fn stop_all(&self) {
+        if let Some(server) = self.running.lock().expect("local_mcp running mutex").take() {
+            server.stop_flag.store(true, Ordering::SeqCst);
         }
     }
 
@@ -139,10 +159,9 @@ impl LocalMcpService {
             return json!({ "ok": false, "reason": "listen-failed" });
         };
 
-        // Stop any previous server cleanly before replacing.
-        if let Some(prev) = self.running.lock().expect("local_mcp running mutex").take() {
-            prev.stop_flag.store(true, Ordering::SeqCst);
-        }
+        let Ok(access_token) = generate_hex_token(32) else {
+            return json!({ "ok": false, "reason": "listen-failed" });
+        };
 
         let project_name = resolved
             .absolute_path
@@ -151,8 +170,9 @@ impl LocalMcpService {
             .unwrap_or_else(|| "project".to_string());
         let server = Arc::new(RunningServer {
             root_id: root_id.to_string(),
+            port: addr.port(),
             endpoint: format!("http://127.0.0.1:{}/mcp", addr.port()),
-            access_token: generate_hex_token(32),
+            access_token,
             project_name,
             started_at: system_time_to_iso(Some(SystemTime::now())),
             request_count: Arc::new(AtomicU64::new(0)),
@@ -160,21 +180,44 @@ impl LocalMcpService {
             stop_flag: Arc::new(AtomicBool::new(false)),
         });
 
-        *self.running.lock().expect("local_mcp running mutex") = Some(Arc::clone(&server));
+        // Swap under a single lock acquisition so concurrent `start` calls cannot orphan servers.
+        {
+            let mut guard = self.running.lock().expect("local_mcp running mutex");
+            if let Some(prev) = guard.replace(Arc::clone(&server)) {
+                prev.stop_flag.store(true, Ordering::SeqCst);
+            }
+        }
         let state = server.to_state_json();
         (self.push)("local-mcp:state-changed", state.clone());
 
         let srv_ref = Arc::clone(&server);
         let fs_ref = Arc::clone(&self.fs_service);
+        let sandbox_ref = Arc::clone(&self.sandbox);
         let root_path = resolved.absolute_path;
+        let active_conns = Arc::new(AtomicUsize::new(0));
         thread::spawn(move || {
             while !srv_ref.stop_flag.load(Ordering::SeqCst) {
                 match listener.accept() {
-                    Ok((stream, _)) => {
+                    Ok((mut stream, _)) => {
+                        if active_conns.load(Ordering::SeqCst) >= MAX_MCP_CONCURRENT_CONNECTIONS {
+                            write_http_json(
+                                &mut stream,
+                                503,
+                                "Service Unavailable",
+                                &json!({ "error": "too-many-connections" }),
+                            );
+                            continue;
+                        }
                         let s = Arc::clone(&srv_ref);
                         let fs_svc = Arc::clone(&fs_ref);
+                        let sb = Arc::clone(&sandbox_ref);
                         let rp = root_path.clone();
-                        thread::spawn(move || handle_http_connection(stream, &s, &fs_svc, &rp));
+                        let conns = Arc::clone(&active_conns);
+                        conns.fetch_add(1, Ordering::SeqCst);
+                        thread::spawn(move || {
+                            handle_http_connection(stream, &s, &sb, &fs_svc, &rp);
+                            conns.fetch_sub(1, Ordering::SeqCst);
+                        });
                     }
                     Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
                         thread::sleep(Duration::from_millis(25));
@@ -188,11 +231,72 @@ impl LocalMcpService {
     }
 }
 
+fn read_bounded_line(
+    reader: &mut BufReader<TcpStream>,
+    max_len: usize,
+) -> Result<Option<String>, ()> {
+    let mut buf = Vec::new();
+    loop {
+        let available = reader.fill_buf().map_err(|_| ())?;
+        if available.is_empty() {
+            if buf.is_empty() {
+                return Ok(None);
+            }
+            return String::from_utf8(buf).map(Some).map_err(|_| ());
+        }
+        if let Some(pos) = available.iter().position(|&b| b == b'\n') {
+            if buf.len() + pos + 1 > max_len {
+                return Err(());
+            }
+            buf.extend_from_slice(&available[..=pos]);
+            reader.consume(pos + 1);
+            return String::from_utf8(buf).map(Some).map_err(|_| ());
+        }
+        if buf.len() + available.len() > max_len {
+            return Err(());
+        }
+        buf.extend_from_slice(available);
+        let len = available.len();
+        reader.consume(len);
+    }
+}
+
+fn is_allowed_loopback_host(host: &str, port: u16) -> bool {
+    let lower = host.trim().to_ascii_lowercase();
+    lower == format!("127.0.0.1:{port}")
+        || lower == format!("localhost:{port}")
+        || lower == format!("[::1]:{port}")
+}
+
+fn is_allowed_loopback_origin(origin: &str) -> bool {
+    let Ok(parsed) = url::Url::parse(origin) else {
+        return false;
+    };
+    if parsed.scheme() != "http" && parsed.scheme() != "https" {
+        return false;
+    }
+    matches!(
+        parsed.host_str().map(str::to_ascii_lowercase).as_deref(),
+        Some("127.0.0.1" | "localhost" | "[::1]")
+    )
+}
+
+fn constant_time_token_eq(expected: &str, actual: &str) -> bool {
+    let expected_hash = Sha256::digest(expected.as_bytes());
+    let actual_hash = Sha256::digest(actual.as_bytes());
+    let mut diff = 0u8;
+    for (a, b) in expected_hash.iter().zip(actual_hash.iter()) {
+        diff |= a ^ b;
+    }
+    diff == 0
+}
+
 fn handle_http_connection(
     mut stream: TcpStream,
     server: &RunningServer,
+    sandbox: &FsSandbox,
     fs_service: &FsService,
-    root_path: &PathBuf,
+    root_path: &Path,
 ) {
     let _ = stream.set_nonblocking(false);
     let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
@@ -201,41 +305,143 @@ fn handle_http_connection(
         Err(_) => return,
     });
 
-    let mut request_line = String::new();
-    if reader.read_line(&mut request_line).is_err() || request_line.is_empty() {
-        return;
-    }
+    let request_line = match read_bounded_line(&mut reader, MAX_MCP_HEADER_LINE_BYTES) {
+        Ok(Some(line)) if !line.trim().is_empty() => line,
+        Ok(_) => return,
+        Err(()) => {
+            write_http_json(
+                &mut stream,
+                431,
+                "Request Header Fields Too Large",
+                &json!({ "error": "header-too-large" }),
+            );
+            return;
+        }
+    };
     let parts: Vec<&str> = request_line.split_whitespace().collect();
     if parts.len() < 2 {
+        write_http_json(
+            &mut stream,
+            400,
+            "Bad Request",
+            &json!({ "error": "invalid-request-line" }),
+        );
         return;
     }
     let method = parts[0];
     let path = parts[1];
 
-    let mut content_length = 0usize;
+    let mut content_length: Option<usize> = None;
     let mut auth_header: Option<String> = None;
+    let mut host_header: Option<String> = None;
+    let mut origin_header: Option<String> = None;
+    let mut header_count = 0usize;
     loop {
-        let mut line = String::new();
-        if reader.read_line(&mut line).is_err() {
-            return;
-        }
+        let line = match read_bounded_line(&mut reader, MAX_MCP_HEADER_LINE_BYTES) {
+            Ok(Some(l)) => l,
+            Ok(None) => break,
+            Err(()) => {
+                write_http_json(
+                    &mut stream,
+                    431,
+                    "Request Header Fields Too Large",
+                    &json!({ "error": "header-too-large" }),
+                );
+                return;
+            }
+        };
         let trimmed = line.trim();
         if trimmed.is_empty() {
             break;
         }
+        header_count += 1;
+        if header_count > MAX_MCP_HEADERS {
+            write_http_json(
+                &mut stream,
+                431,
+                "Request Header Fields Too Large",
+                &json!({ "error": "too-many-headers" }),
+            );
+            return;
+        }
         if let Some((k, v)) = trimmed.split_once(':') {
             let key = k.trim().to_ascii_lowercase();
             let val = v.trim();
-            if key == "content-length" {
-                content_length = val.parse::<usize>().unwrap_or(0).min(1_048_576);
-            } else if key == "authorization" {
-                auth_header = Some(val.to_string());
+            match key.as_str() {
+                "content-length" => {
+                    if content_length.is_some() {
+                        write_http_json(
+                            &mut stream,
+                            400,
+                            "Bad Request",
+                            &json!({ "error": "duplicate-content-length" }),
+                        );
+                        return;
+                    }
+                    let Ok(parsed_len) = val.parse::<usize>() else {
+                        write_http_json(
+                            &mut stream,
+                            400,
+                            "Bad Request",
+                            &json!({ "error": "invalid-content-length" }),
+                        );
+                        return;
+                    };
+                    if parsed_len > MAX_MCP_BODY_BYTES {
+                        write_http_json(
+                            &mut stream,
+                            413,
+                            "Payload Too Large",
+                            &json!({ "error": "payload-too-large" }),
+                        );
+                        return;
+                    }
+                    content_length = Some(parsed_len);
+                }
+                "authorization" => auth_header = Some(val.to_string()),
+                "host" => host_header = Some(val.to_string()),
+                "origin" => origin_header = Some(val.to_string()),
+                _ => {}
             }
         }
     }
 
+    // Reject DNS-rebinding Host headers and cross-origin browser requests before auth.
+    let Some(host_val) = host_header.as_deref() else {
+        write_http_json(
+            &mut stream,
+            403,
+            "Forbidden",
+            &json!({ "error": "forbidden-host" }),
+        );
+        return;
+    };
+    if !is_allowed_loopback_host(host_val, server.port) {
+        write_http_json(
+            &mut stream,
+            403,
+            "Forbidden",
+            &json!({ "error": "forbidden-host" }),
+        );
+        return;
+    }
+    if let Some(origin_val) = origin_header.as_deref()
+        && !is_allowed_loopback_origin(origin_val)
+    {
+        write_http_json(
+            &mut stream,
+            403,
+            "Forbidden",
+            &json!({ "error": "forbidden-origin" }),
+        );
+        return;
+    }
+
     let expected_auth = format!("Bearer {}", server.access_token);
-    if auth_header.as_deref() != Some(expected_auth.as_str()) {
+    let auth_ok = auth_header
+        .as_deref()
+        .is_some_and(|supplied| constant_time_token_eq(&expected_auth, supplied));
+    if !auth_ok {
         write_http_json(
             &mut stream,
             401,
@@ -255,8 +461,9 @@ fn handle_http_connection(
         return;
     }
 
-    let mut body = vec![0u8; content_length];
-    if content_length > 0 && reader.read_exact(&mut body).is_err() {
+    let body_len = content_length.unwrap_or(0);
+    let mut body = vec![0u8; body_len];
+    if body_len > 0 && reader.read_exact(&mut body).is_err() {
         write_http_json(
             &mut stream,
             400,
@@ -307,7 +514,9 @@ fn handle_http_connection(
             server.tool_call_count.fetch_add(1, Ordering::Relaxed);
             let tool_name = params.get("name").and_then(Value::as_str).unwrap_or("");
             let tool_args = params.get("arguments").cloned().unwrap_or(json!({}));
-            dispatch_mcp_tool(id, tool_name, &tool_args, server, fs_service, root_path)
+            dispatch_mcp_tool(
+                id, tool_name, &tool_args, server, sandbox, fs_service, root_path,
+            )
         }
         _ => json!({
             "jsonrpc": "2.0",
@@ -319,13 +528,60 @@ fn handle_http_connection(
     write_http_json(&mut stream, 200, "OK", &reply);
 }
 
+/// Mirror `isLocalMcpSensitivePath` (`src/main/localMcpTools.ts`) so secret files
+/// are never listed, read, or searched over local MCP.
+fn is_local_mcp_sensitive_path(rel_path: &str) -> bool {
+    let normalized = rel_path.replace('\\', "/");
+    for raw_seg in normalized.split('/').filter(|s| !s.is_empty()) {
+        let seg = raw_seg.to_ascii_lowercase();
+        if matches!(
+            seg.as_str(),
+            ".env"
+                | ".npmrc"
+                | ".pypirc"
+                | ".netrc"
+                | ".yarnrc"
+                | ".yarnrc.yml"
+                | ".git-credentials"
+                | ".ssh"
+                | ".aws"
+                | ".gnupg"
+                | ".git"
+                | "credentials.json"
+                | "secrets.json"
+                | "service-account.json"
+                | "id_rsa"
+                | "id_dsa"
+                | "id_ecdsa"
+                | "id_ed25519"
+        ) {
+            return true;
+        }
+        if seg.starts_with(".env.")
+            || seg.starts_with("service-account-")
+            || seg.starts_with("id_rsa.")
+            || seg.starts_with("id_ed25519.")
+            || seg.ends_with(".pem")
+            || seg.ends_with(".key")
+            || seg.ends_with(".p12")
+            || seg.ends_with(".pfx")
+            || seg.ends_with(".jks")
+            || seg.ends_with(".kdbx")
+        {
+            return true;
+        }
+    }
+    false
+}
+
 fn dispatch_mcp_tool(
     id: Value,
     tool_name: &str,
     args: &Value,
     server: &RunningServer,
+    sandbox: &FsSandbox,
     fs_service: &FsService,
-    root_path: &PathBuf,
+    root_path: &Path,
 ) -> Value {
     let outcome: Result<String, String> = match tool_name {
         "lingua_project_info" => Ok(json!({
@@ -336,27 +592,90 @@ fn dispatch_mcp_tool(
         .to_string()),
         "lingua_list_files" => {
             let rel = args
-                .get("relativePath")
+                .get("path")
+                .or_else(|| args.get("relativePath"))
                 .and_then(Value::as_str)
                 .unwrap_or("");
-            fs_service
-                .handle_invoke("fs:listAllFiles", &[json!(server.root_id), json!(rel)])
-                .unwrap_or_else(|| Err("unavailable".to_string()))
-                .map(|v| v.to_string())
+            if is_local_mcp_sensitive_path(rel) {
+                Err("Access to sensitive path is blocked by local MCP policy.".to_string())
+            } else {
+                fs_service
+                    .handle_invoke("fs:listAllFiles", &[json!(server.root_id), json!(rel)])
+                    .unwrap_or_else(|| Err("unavailable".to_string()))
+                    .map(|mut v| {
+                        if let Some(arr) = v.get_mut("files").and_then(Value::as_array_mut) {
+                            arr.retain(|item| {
+                                item.as_str()
+                                    .is_none_or(|p| !is_local_mcp_sensitive_path(p))
+                            });
+                        } else if let Some(arr) = v.as_array_mut() {
+                            arr.retain(|item| {
+                                item.as_str()
+                                    .is_none_or(|p| !is_local_mcp_sensitive_path(p))
+                            });
+                        }
+                        v.to_string()
+                    })
+            }
         }
         "lingua_read_file" => {
             let rel = args
-                .get("relativePath")
+                .get("path")
+                .or_else(|| args.get("relativePath"))
                 .and_then(Value::as_str)
                 .unwrap_or("");
-            fs_service
-                .handle_invoke("fs:read", &[json!(server.root_id), json!(rel)])
-                .unwrap_or_else(|| Err("unavailable".to_string()))
-                .and_then(|v| {
-                    v.as_str()
-                        .map(str::to_string)
-                        .ok_or_else(|| "non-string result".to_string())
-                })
+            if rel.is_empty() || is_local_mcp_sensitive_path(rel) {
+                Err("Access to sensitive path is blocked by local MCP policy.".to_string())
+            } else {
+                match sandbox.resolve_capability_path(&server.root_id, rel) {
+                    Err(code) => Err(code.message()),
+                    Ok(resolved) => {
+                        let canonical_root =
+                            fs::canonicalize(root_path).unwrap_or_else(|_| root_path.to_path_buf());
+                        let canonical_rel = resolved
+                            .absolute_path
+                            .strip_prefix(&canonical_root)
+                            .ok()
+                            .map(|p| p.to_string_lossy().replace('\\', "/"))
+                            .unwrap_or_else(|| rel.to_string());
+                        if is_local_mcp_sensitive_path(&canonical_rel) {
+                            Err("Access to sensitive path is blocked by local MCP policy."
+                                .to_string())
+                        } else {
+                            let max_bytes = args
+                                .get("maxBytes")
+                                .and_then(Value::as_u64)
+                                .map(|n| (n as usize).clamp(1, MAX_MCP_READ_BYTES))
+                                .unwrap_or(MAX_MCP_READ_BYTES);
+                            let offset = args.get("offset").and_then(Value::as_u64).unwrap_or(0);
+                            match fs::File::open(&resolved.absolute_path) {
+                                Ok(mut file) => {
+                                    use std::io::{Seek, SeekFrom};
+                                    if offset > 0 && file.seek(SeekFrom::Start(offset)).is_err() {
+                                        Err("Failed to seek file.".to_string())
+                                    } else {
+                                        let mut buf = Vec::new();
+                                        if file
+                                            .take(max_bytes as u64)
+                                            .read_to_end(&mut buf)
+                                            .is_err()
+                                        {
+                                            Err("Failed to read file.".to_string())
+                                        } else if buf[..buf.len().min(8192)].contains(&0) {
+                                            Err("Binary files cannot be read over local MCP."
+                                                .to_string())
+                                        } else {
+                                            String::from_utf8(buf)
+                                                .map_err(|_| "File is not valid UTF-8.".to_string())
+                                        }
+                                    }
+                                }
+                                Err(err) => Err(err.to_string()),
+                            }
+                        }
+                    }
+                }
+            }
         }
         "lingua_search_project" => {
             let query = args.get("query").and_then(Value::as_str).unwrap_or("");
@@ -366,7 +685,17 @@ fn dispatch_mcp_tool(
                     &[json!(server.root_id), json!(""), json!(query)],
                 )
                 .unwrap_or_else(|| Err("unavailable".to_string()))
-                .map(|v| v.to_string())
+                .map(|mut v| {
+                    if let Some(arr) = v.as_array_mut() {
+                        arr.retain(|entry| {
+                            entry
+                                .get("relativePath")
+                                .and_then(Value::as_str)
+                                .is_none_or(|p| !is_local_mcp_sensitive_path(p))
+                        });
+                    }
+                    v.to_string()
+                })
         }
         _ => Err(format!("Unknown tool: {tool_name}")),
     };
@@ -401,15 +730,15 @@ fn write_http_json(stream: &mut TcpStream, status: u16, reason: &str, body: &Val
     let _ = stream.write_all(response.as_bytes());
 }
 
-fn generate_hex_token(num_bytes: usize) -> String {
+fn generate_hex_token(num_bytes: usize) -> Result<String, ()> {
     let mut bytes = vec![0u8; num_bytes];
-    let _ = getrandom::getrandom(&mut bytes);
+    getrandom::getrandom(&mut bytes).map_err(|_| ())?;
     let mut out = String::with_capacity(num_bytes * 2);
     for b in bytes {
         use std::fmt::Write as _;
         let _ = write!(&mut out, "{b:02x}");
     }
-    out
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -496,6 +825,60 @@ mod tests {
         assert_eq!(resp.status().as_u16(), 200);
         let body: Value = serde_json::from_str(&resp.body_mut().read_to_string().unwrap()).unwrap();
         assert_eq!(body["result"]["content"][0]["text"], "hello-mcp");
+
+        // Sensitive files (.env, *.pem) are blocked across read/list/search.
+        fs::write(proj.join(".env"), "API_KEY=super-secret\n").unwrap();
+        fs::write(proj.join("tls.pem"), "PRIVATE KEY").unwrap();
+        let mut env_resp = agent
+            .post(&endpoint)
+            .header("Authorization", format!("Bearer {token}"))
+            .send(
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": 3,
+                    "method": "tools/call",
+                    "params": { "name": "lingua_read_file", "arguments": { "path": ".env" } }
+                })
+                .to_string(),
+            )
+            .unwrap();
+        let env_body: Value =
+            serde_json::from_str(&env_resp.body_mut().read_to_string().unwrap()).unwrap();
+        assert_eq!(env_body["result"]["isError"], true);
+
+        // Non-loopback Origin header and evil Host header return 403.
+        let bad_origin = agent
+            .post(&endpoint)
+            .header("Origin", "https://evil.example")
+            .header("Authorization", format!("Bearer {token}"))
+            .send(r#"{"jsonrpc":"2.0","id":4,"method":"tools/list"}"#)
+            .unwrap();
+        assert_eq!(bad_origin.status().as_u16(), 403);
+
+        let port: u16 = url::Url::parse(&endpoint).unwrap().port().unwrap();
+        {
+            let mut raw = TcpStream::connect(("127.0.0.1", port)).unwrap();
+            raw.write_all(
+                b"POST /mcp HTTP/1.1\r\nHost: evil.example:1234\r\nContent-Length: 2\r\n\r\n{}",
+            )
+            .unwrap();
+            let mut reply = String::new();
+            raw.read_to_string(&mut reply).unwrap();
+            assert!(reply.starts_with("HTTP/1.1 403"));
+        }
+        {
+            let mut raw = TcpStream::connect(("127.0.0.1", port)).unwrap();
+            raw.write_all(
+                format!(
+                    "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAuthorization: Bearer {token}\r\nContent-Length: 99999999\r\n\r\n"
+                )
+                .as_bytes(),
+            )
+            .unwrap();
+            let mut reply = String::new();
+            raw.read_to_string(&mut reply).unwrap();
+            assert!(reply.starts_with("HTTP/1.1 413"));
+        }
 
         let stopped = mcp.handle_invoke("local-mcp:stop", &[]).unwrap().unwrap();
         assert_eq!(stopped["status"], "stopped");

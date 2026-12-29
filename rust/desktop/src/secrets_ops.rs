@@ -1,7 +1,27 @@
 use std::collections::BTreeMap;
 use std::sync::Mutex;
+use std::sync::atomic::{Ordering, compiler_fence};
 
 use serde_json::{Value, json};
+
+struct SecretString(String);
+
+impl SecretString {
+    fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl Drop for SecretString {
+    fn drop(&mut self) {
+        // Zeroize plaintext secret bytes before releasing heap allocation.
+        let bytes = unsafe { self.0.as_bytes_mut() };
+        for b in bytes.iter_mut() {
+            unsafe { std::ptr::write_volatile(b, 0) };
+        }
+        compiler_fence(Ordering::SeqCst);
+    }
+}
 
 const MAX_SECRET_VALUE_LENGTH: usize = 64 * 1024;
 const MAIN_ONLY_PREFIX: &str = "db.";
@@ -49,7 +69,7 @@ fn is_renderer_secret_prefix(prefix: &str) -> bool {
 
 #[derive(Default)]
 pub struct SecretVault {
-    entries: Mutex<BTreeMap<String, String>>,
+    entries: Mutex<BTreeMap<String, SecretString>>,
 }
 
 impl SecretVault {
@@ -84,7 +104,7 @@ impl SecretVault {
         self.entries
             .lock()
             .expect("secrets mutex")
-            .insert(id.to_string(), val.to_string());
+            .insert(id.to_string(), SecretString(val.to_string()));
         json!({ "ok": true, "mode": "session" })
     }
 
@@ -96,7 +116,7 @@ impl SecretVault {
             return Value::Null;
         }
         match self.entries.lock().expect("secrets mutex").get(id) {
-            Some(v) => Value::String(v.clone()),
+            Some(v) => Value::String(v.as_str().to_string()),
             None => Value::Null,
         }
     }

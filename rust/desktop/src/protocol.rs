@@ -94,13 +94,17 @@ pub fn resolve_renderer_asset_path(
     request_url: &str,
 ) -> Option<(PathBuf, String)> {
     let pathname = extract_request_pathname(request_url)?;
-    if pathname.contains('\0') || pathname.starts_with(INTERNAL_PREFIX) {
+    if pathname.contains('\0') || pathname.contains('\\') || pathname.starts_with(INTERNAL_PREFIX) {
         return None;
     }
 
     // Windows opens `x.js.`, `x.js `, and `x.js::$DATA` as `x.js`, which would dodge worker CSP.
-    for segment in pathname.split(['/', '\\']) {
-        if segment.ends_with('.') || segment.ends_with(' ') || segment.contains(':') {
+    for segment in pathname.split('/') {
+        if segment == ".."
+            || segment.ends_with('.')
+            || segment.ends_with(' ')
+            || segment.contains(':')
+        {
             return None;
         }
     }
@@ -117,6 +121,9 @@ pub fn resolve_renderer_asset_path(
 
     let canonical_root = fs::canonicalize(renderer_root).ok()?;
     let candidate = canonical_root.join(&rel_str);
+    if !candidate.starts_with(&canonical_root) {
+        return None;
+    }
     let canonical_candidate = fs::canonicalize(&candidate).ok()?;
 
     if canonical_candidate == canonical_root || !canonical_candidate.starts_with(&canonical_root) {
@@ -143,19 +150,16 @@ pub fn worker_script_csp(relative_path: &str) -> Option<&'static str> {
         return None;
     }
 
-    if let Some(rest) = relative_path.strip_prefix("assets/")
+    if let Some(rest) = lower.strip_prefix("assets/")
         && !rest.contains('/')
-        && let Some(stem) = rest
-            .strip_suffix(".js")
-            .or_else(|| rest.strip_suffix(".JS"))
+        && let Some(stem) = rest.strip_suffix(".js")
         && let Some((entry_name, hash)) = stem.rsplit_once('-')
         && hash.len() == 8
         && hash
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
     {
-        let normalized = entry_name.to_ascii_lowercase();
-        let policy = match normalized.as_str() {
+        let policy = match entry_name {
             "js-worker" | "python-worker" | "ruby-worker" | "go-worker" => RUNTIME_WORKER_CSP,
             "duckdb-browser-eh.worker" => SQL_WORKER_CSP,
             "editor.worker"
@@ -358,10 +362,22 @@ mod tests {
             "app://other-host/index.html",
             "app://lingua/assets",
             "app://lingua/index.html%00.js",
+            "http://app.localhost/%5c%5cattacker.com%5cshare%5cx",
+            "app://lingua/%5cWindows%5cwin.ini",
         ] {
             let resp = handle_protocol_request(&root, "GET", bad_url);
             assert_eq!(resp.status, 404, "expected 404 for {bad_url}");
         }
+
+        // Mixed-case worker paths must still resolve to their exact narrow CSP.
+        assert_eq!(
+            worker_script_csp("Assets/editor.worker-Aa11Bb22.Js"),
+            Some(TOOLING_WORKER_CSP)
+        );
+        assert_eq!(
+            worker_script_csp("ASSETS/duckdb-browser-eh.worker-Zx98Yv76.JS"),
+            Some(SQL_WORKER_CSP)
+        );
 
         // Windows WebView2 localhost mapping works too.
         let win_resp = handle_protocol_request(&root, "GET", "http://app.localhost/index.html");

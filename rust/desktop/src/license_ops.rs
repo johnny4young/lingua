@@ -28,11 +28,15 @@ pub struct LicenseService {
 
 impl LicenseService {
     pub fn new(user_data_dir: PathBuf, device_id: String) -> Self {
+        let server_url = std::env::var("LINGUA_LICENSE_SERVER_URL")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| env!("LINGUA_DESKTOP_LICENSE_SERVER_URL").to_string());
         Self::with_config(
             user_data_dir,
             device_id,
             env!("LINGUA_DESKTOP_LICENSE_PUBLIC_KEY_JWK").to_string(),
-            env!("LINGUA_DESKTOP_LICENSE_SERVER_URL").to_string(),
+            server_url,
         )
     }
 
@@ -84,7 +88,7 @@ impl LicenseService {
         let server_sync = if self.server_url.trim().is_empty() {
             "disabled"
         } else {
-            "offline"
+            "unreachable"
         };
         json!({
             "token": stored.token,
@@ -105,7 +109,7 @@ impl LicenseService {
     fn apply_token(&self, args: &[Value]) -> Value {
         let raw = args.first().and_then(Value::as_str).unwrap_or("").trim();
         if raw.is_empty() {
-            return json!({ "ok": false, "error": "License token is empty." });
+            return json!({ "ok": false, "reason": "malformed" });
         }
         let keys = self.current_keys();
         let status = verify_license_token(raw, &keys, now_millis());
@@ -118,14 +122,19 @@ impl LicenseService {
                 .get("reason")
                 .and_then(Value::as_str)
                 .unwrap_or("invalid");
-            return json!({ "ok": false, "error": reason });
+            return json!({ "ok": false, "reason": reason });
         }
 
         let now = now_millis();
         let mut guard = self.state.lock().expect("license mutex");
-        guard.token = Some(raw.to_string());
-        guard.last_verified_at = Some(now);
-        persist_stored_license(&self.user_data_dir, &guard);
+        let next = StoredLicense {
+            token: Some(raw.to_string()),
+            last_verified_at: Some(now),
+        };
+        if persist_stored_license(&self.user_data_dir, &next).is_err() {
+            return json!({ "ok": false, "reason": "persist-failed" });
+        }
+        *guard = next;
         let snapshot = self.build_snapshot(&guard);
         json!({
             "ok": true,
@@ -155,7 +164,7 @@ impl LicenseService {
         let status = self.verify_status(guard.token.as_deref());
         if guard.token.is_some() {
             guard.last_verified_at = Some(now_millis());
-            persist_stored_license(&self.user_data_dir, &guard);
+            let _ = persist_stored_license(&self.user_data_dir, &guard);
         }
         let snapshot = self.build_snapshot(&guard);
         json!({
@@ -168,14 +177,18 @@ impl LicenseService {
     }
 
     fn remove_device(&self, _args: &[Value]) -> Value {
-        json!({ "ok": false, "error": "License server sync is not configured." })
+        json!({ "ok": false, "reason": "server-unavailable" })
     }
 
     fn server_flow_unavailable(&self) -> Value {
-        json!({ "ok": false, "error": "License server is not configured in this build." })
+        json!({ "ok": false, "reason": "server-unavailable" })
     }
 }
 
+const MAX_PUBLIC_KEYRING_KEYS: usize = 3;
+
+/// Fail-closed Ed25519 JWK keyring parser matching `src/shared/licensePublicKeyring.ts`:
+/// rejects private keys (`"d"`), >3 keys, duplicates, or any malformed entry.
 fn parse_public_keyring(raw: &str) -> Vec<VerifyingKey> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -189,22 +202,40 @@ fn parse_public_keyring(raw: &str) -> Vec<VerifyingKey> {
         Value::Object(_) => vec![&val],
         _ => return Vec::new(),
     };
-    let mut keys = Vec::new();
+    if entries.is_empty() || entries.len() > MAX_PUBLIC_KEYRING_KEYS {
+        return Vec::new();
+    }
+    let mut keys: Vec<VerifyingKey> = Vec::with_capacity(entries.len());
+    let mut seen = std::collections::HashSet::<[u8; 32]>::new();
     for entry in entries {
-        if entry.get("kty").and_then(Value::as_str) != Some("OKP")
-            || entry.get("crv").and_then(Value::as_str) != Some("Ed25519")
-        {
-            continue;
+        let Some(obj) = entry.as_object() else {
+            return Vec::new();
+        };
+        // Reject any JWK carrying private key material.
+        if obj.contains_key("d") {
+            return Vec::new();
         }
-        if let Some(x) = entry.get("x").and_then(Value::as_str)
-            && let Some(bytes) = base64url_decode(x)
-            && bytes.len() == 32
+        if obj.get("kty").and_then(Value::as_str) != Some("OKP")
+            || obj.get("crv").and_then(Value::as_str) != Some("Ed25519")
         {
-            let arr: [u8; 32] = bytes.try_into().expect("32 bytes");
-            if let Ok(vk) = VerifyingKey::from_bytes(&arr) {
-                keys.push(vk);
-            }
+            return Vec::new();
         }
+        let Some(x) = obj.get("x").and_then(Value::as_str) else {
+            return Vec::new();
+        };
+        let Some(bytes) = base64url_decode(x) else {
+            return Vec::new();
+        };
+        let Ok(arr): Result<[u8; 32], _> = bytes.try_into() else {
+            return Vec::new();
+        };
+        if !seen.insert(arr) {
+            return Vec::new();
+        }
+        let Ok(vk) = VerifyingKey::from_bytes(&arr) else {
+            return Vec::new();
+        };
+        keys.push(vk);
     }
     keys
 }
@@ -310,6 +341,8 @@ pub fn verify_license_token(token: &str, keyring: &[VerifyingKey], now_ms: i64) 
     }
 
     if tier == "pro_lifetime" {
+        let updates_lapsed = parse_iso_millis(env!("LINGUA_DESKTOP_BUILD_DATE"))
+            .is_some_and(|build_ms| build_ms > support_ends_ms);
         return json!({
             "kind": "active",
             "verification": {
@@ -318,7 +351,7 @@ pub fn verify_license_token(token: &str, keyring: &[VerifyingKey], now_ms: i64) 
                 "state": "active",
                 "supportWindowEndsAt": support_ends_ms,
                 "updatesIncludedUntil": support_ends_ms,
-                "updatesLapsed": false,
+                "updatesLapsed": updates_lapsed,
             }
         });
     }
@@ -365,24 +398,14 @@ fn load_stored_license(user_data_dir: &Path) -> StoredLicense {
     }
 }
 
-fn persist_stored_license(user_data_dir: &Path, stored: &StoredLicense) {
-    let _ = fs::create_dir_all(user_data_dir);
+fn persist_stored_license(user_data_dir: &Path, stored: &StoredLicense) -> Result<(), String> {
     let target = user_data_dir.join(LICENSE_FILE_NAME);
-    let tmp = user_data_dir.join(format!(".license.{}.tmp", std::process::id()));
     let payload = json!({
         "token": stored.token,
         "lastVerifiedAt": stored.last_verified_at,
     });
-    if let Ok(text) = serde_json::to_string_pretty(&payload)
-        && fs::write(&tmp, format!("{text}\n")).is_ok()
-    {
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600));
-        }
-        let _ = fs::rename(&tmp, &target);
-    }
+    let text = serde_json::to_string_pretty(&payload).map_err(|e| e.to_string())?;
+    crate::ipc::write_private_file_atomic(&target, format!("{text}\n").as_bytes())
 }
 
 fn now_millis() -> i64 {
@@ -447,9 +470,17 @@ pub fn base64url_decode(input: &str) -> Option<Vec<u8>> {
     let mut out = Vec::with_capacity(input.len() * 3 / 4);
     let mut buf: u32 = 0;
     let mut bits: u8 = 0;
+    let mut padding = 0u8;
     for b in input.bytes() {
         if b == b'=' {
-            break;
+            padding += 1;
+            if padding > 2 {
+                return None;
+            }
+            continue;
+        }
+        if padding > 0 {
+            return None;
         }
         let val: u32 = match b {
             b'A'..=b'Z' => (b - b'A') as u32,
@@ -526,14 +557,14 @@ mod tests {
         assert_eq!(applied["ok"], true);
         assert_eq!(applied["data"]["status"]["kind"], "active");
 
-        // Tampered token fails signature verification.
+        // Tampered token fails signature verification with `reason`.
         let tampered = format!("{}x", valid_token);
         let bad_sig = svc
             .handle_invoke("license:apply-token", &[json!(tampered)])
             .unwrap()
             .unwrap();
         assert_eq!(bad_sig["ok"], false);
-        assert_eq!(bad_sig["error"], "invalid-signature");
+        assert_eq!(bad_sig["reason"], "invalid-signature");
 
         // Foreign productId fails validation even with valid signature.
         let foreign_payload = json!({
@@ -550,7 +581,43 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(foreign["ok"], false);
-        assert_eq!(foreign["error"], "malformed");
+        assert_eq!(foreign["reason"], "malformed");
+
+        // Fail-closed keyring rejects private JWK (`"d"`), duplicates, and mixed malformed entries.
+        let private_jwk = json!({
+            "kty": "OKP",
+            "crv": "Ed25519",
+            "x": base64url_encode(verifying.as_bytes()),
+            "d": base64url_encode(&[7u8; 32]),
+        })
+        .to_string();
+        assert!(parse_public_keyring(&private_jwk).is_empty());
+
+        let mixed_keyring = json!([
+            {
+                "kty": "OKP",
+                "crv": "Ed25519",
+                "x": base64url_encode(verifying.as_bytes()),
+            },
+            { "kty": "RSA" }
+        ])
+        .to_string();
+        assert!(parse_public_keyring(&mixed_keyring).is_empty());
+
+        // Trailing garbage after base64url padding is rejected.
+        assert!(base64url_decode("YWJj=garbage").is_none());
+
+        // Stored license file is written with 0o600 permissions on Unix.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(dir.join(LICENSE_FILE_NAME))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(mode, 0o600);
+        }
 
         // Clear resets back to free.
         let cleared = svc.handle_invoke("license:clear", &[]).unwrap().unwrap();

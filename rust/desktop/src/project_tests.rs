@@ -11,8 +11,8 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 
 use crate::fs_ops::PushSender;
-use crate::fs_permissions::FsSandbox;
-use crate::runners::find_executable;
+use crate::fs_permissions::{FsSandbox, normalize_lexical_path};
+use crate::runners::{build_runner_env, find_executable, kill_process_tree};
 
 const DEFAULT_TEST_TIMEOUT_MS: u64 = 60_000;
 const MAX_OUTPUT_BYTES: usize = 512 * 1024;
@@ -29,13 +29,15 @@ struct DetectedCandidate {
 }
 
 struct ActiveTestRun {
+    run_id: String,
     cancelled: Arc<AtomicBool>,
     child_pid: Arc<Mutex<Option<u32>>>,
 }
 
 impl ActiveTestRun {
-    fn new() -> Self {
+    fn new(run_id: &str) -> Self {
         Self {
+            run_id: run_id.to_string(),
             cancelled: Arc::new(AtomicBool::new(false)),
             child_pid: Arc::new(Mutex::new(None)),
         }
@@ -43,8 +45,8 @@ impl ActiveTestRun {
 
     fn stop(&self) {
         self.cancelled.store(true, Ordering::SeqCst);
-        if let Some(pid) = *self.child_pid.lock().expect("test child_pid mutex") {
-            kill_pid(pid);
+        if let Some(pid) = self.child_pid.lock().expect("test child_pid mutex").take() {
+            kill_process_tree(pid);
         }
     }
 }
@@ -52,6 +54,7 @@ impl ActiveTestRun {
 pub struct ProjectTestsService {
     sandbox: Arc<FsSandbox>,
     push: PushSender,
+    // Keyed by `root_id` so only one test run executes per approved project root.
     active_runs: Mutex<HashMap<String, Arc<ActiveTestRun>>>,
 }
 
@@ -61,6 +64,27 @@ impl ProjectTestsService {
             sandbox,
             push,
             active_runs: Mutex::new(HashMap::new()),
+        }
+    }
+
+    pub fn stop_for_root(&self, root_id: &str) {
+        let entry = self
+            .active_runs
+            .lock()
+            .expect("project_tests active_runs mutex")
+            .remove(root_id);
+        if let Some(handle) = entry {
+            handle.stop();
+        }
+    }
+
+    pub fn stop_all(&self) {
+        let mut guard = self
+            .active_runs
+            .lock()
+            .expect("project_tests active_runs mutex");
+        for (_, handle) in guard.drain() {
+            handle.stop();
         }
     }
 
@@ -112,12 +136,17 @@ impl ProjectTestsService {
         if root_id.is_empty() || run_id.is_empty() {
             return Ok(json!({ "stopped": false }));
         }
-        let key = format!("{root_id}:{run_id}");
-        let entry = self
-            .active_runs
-            .lock()
-            .expect("project_tests active_runs mutex")
-            .remove(&key);
+        let entry = {
+            let mut guard = self
+                .active_runs
+                .lock()
+                .expect("project_tests active_runs mutex");
+            if guard.get(root_id).is_some_and(|h| h.run_id == run_id) {
+                guard.remove(root_id)
+            } else {
+                None
+            }
+        };
         if let Some(handle) = entry {
             handle.stop();
             Ok(json!({ "stopped": true }))
@@ -140,7 +169,7 @@ impl ProjectTestsService {
         {
             return Ok(invalid_run_result(None, scope_val.cloned()));
         }
-        let Some(scope) = parse_scope(scope_val) else {
+        let Some(scope) = parse_scope(framework, scope_val) else {
             return Ok(invalid_run_result(Some(framework), None));
         };
 
@@ -199,8 +228,8 @@ impl ProjectTestsService {
         let mut argv = candidate.base_args;
         append_scope_args(framework, &scope, &mut argv);
 
-        let key = format!("{root_id}:{run_id}");
-        let handle = Arc::new(ActiveTestRun::new());
+        let key = root_id.to_string();
+        let handle = Arc::new(ActiveTestRun::new(run_id));
         {
             let mut guard = self
                 .active_runs
@@ -223,12 +252,21 @@ impl ProjectTestsService {
         }
 
         let started = Instant::now();
+        let env_map = build_runner_env(None, true);
+        let cwd = normalize_lexical_path(&resolved.absolute_path);
         let mut cmd = Command::new(&program);
         cmd.args(&argv)
-            .current_dir(&resolved.absolute_path)
+            .current_dir(&cwd)
+            .env_clear()
+            .envs(&env_map)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            cmd.process_group(0);
+        }
 
         let mut child = match cmd.spawn() {
             Ok(c) => c,
@@ -251,7 +289,8 @@ impl ProjectTestsService {
             }
         };
 
-        *handle.child_pid.lock().expect("test child_pid mutex") = Some(child.id());
+        let child_pid = child.id();
+        *handle.child_pid.lock().expect("test child_pid mutex") = Some(child_pid);
 
         let ordered = Arc::new(Mutex::new(String::new()));
         let stdout_pipe = child.stdout.take();
@@ -276,16 +315,23 @@ impl ProjectTestsService {
         let mut stopped = false;
         let exit_code = loop {
             match child.try_wait() {
-                Ok(Some(status)) => break status.code().unwrap_or(-1),
+                Ok(Some(status)) => {
+                    *handle.child_pid.lock().expect("test child_pid mutex") = None;
+                    break status.code().unwrap_or(-1);
+                }
                 Ok(None) => {
                     if handle.cancelled.load(Ordering::SeqCst) {
                         stopped = true;
+                        *handle.child_pid.lock().expect("test child_pid mutex") = None;
+                        kill_process_tree(child_pid);
                         let _ = child.kill();
                         let _ = child.wait();
                         break -1;
                     }
                     if Instant::now() >= deadline {
                         timed_out = true;
+                        *handle.child_pid.lock().expect("test child_pid mutex") = None;
+                        kill_process_tree(child_pid);
                         let _ = child.kill();
                         let _ = child.wait();
                         break -1;
@@ -293,16 +339,24 @@ impl ProjectTestsService {
                     thread::sleep(Duration::from_millis(20));
                 }
                 Err(_) => {
+                    *handle.child_pid.lock().expect("test child_pid mutex") = None;
+                    kill_process_tree(child_pid);
                     let _ = child.kill();
+                    let _ = child.wait();
                     break -1;
                 }
             }
         };
 
-        self.active_runs
-            .lock()
-            .expect("project_tests active_runs mutex")
-            .remove(&key);
+        {
+            let mut guard = self
+                .active_runs
+                .lock()
+                .expect("project_tests active_runs mutex");
+            if guard.get(&key).is_some_and(|cur| Arc::ptr_eq(cur, &handle)) {
+                guard.remove(&key);
+            }
+        }
 
         let stdout = out_thread.join().unwrap_or_default();
         let stderr = err_thread.join().unwrap_or_default();
@@ -405,11 +459,16 @@ fn detect_candidates(root: &Path) -> Vec<DetectedCandidate> {
         if has_dep("vitest") {
             evidence.push("package.json".to_string());
         }
-        let local_bin = local_node_bin(root, "vitest");
+        let local_entry = local_node_entrypoint(root, "vitest");
         let node_bin = find_executable("node");
-        let (available, reason, program, args) = if let Some(vbin) = local_bin {
-            if node_bin.is_some() {
-                (true, None, Some(vbin), vec!["run".to_string()])
+        let (available, reason, program, args) = if let Some(entry) = local_entry {
+            if let Some(node) = node_bin {
+                (
+                    true,
+                    None,
+                    Some(node),
+                    vec![entry.to_string_lossy().into_owned(), "run".to_string()],
+                )
             } else {
                 (false, Some("node-not-found"), None, Vec::new())
             }
@@ -443,10 +502,15 @@ fn detect_candidates(root: &Path) -> Vec<DetectedCandidate> {
         if has_dep("jest") {
             evidence.push("package.json".to_string());
         }
-        let local_bin = local_node_bin(root, "jest");
-        let (available, reason, program, args) = if let Some(jbin) = local_bin {
-            if find_executable("node").is_some() {
-                (true, None, Some(jbin), vec!["--ci".to_string()])
+        let local_entry = local_node_entrypoint(root, "jest");
+        let (available, reason, program, args) = if let Some(entry) = local_entry {
+            if let Some(node) = find_executable("node") {
+                (
+                    true,
+                    None,
+                    Some(node),
+                    vec![entry.to_string_lossy().into_owned(), "--ci".to_string()],
+                )
             } else {
                 (false, Some("node-not-found"), None, Vec::new())
             }
@@ -524,14 +588,26 @@ fn detect_candidates(root: &Path) -> Vec<DetectedCandidate> {
     out
 }
 
-fn local_node_bin(root: &Path, name: &str) -> Option<PathBuf> {
-    let bin_dir = root.join("node_modules").join(".bin");
-    let candidate = if cfg!(target_os = "windows") {
-        bin_dir.join(format!("{name}.cmd"))
-    } else {
-        bin_dir.join(name)
+/// Invoke JS test runners directly through `node` (avoiding Windows `.cmd` / `cmd.exe`).
+fn local_node_entrypoint(root: &Path, name: &str) -> Option<PathBuf> {
+    let candidates: &[&[&str]] = match name {
+        "vitest" => &[&["node_modules", "vitest", "vitest.mjs"]],
+        "jest" => &[
+            &["node_modules", "jest", "bin", "jest.js"],
+            &["node_modules", "jest-cli", "bin", "jest.js"],
+        ],
+        _ => &[],
     };
-    candidate.is_file().then_some(candidate)
+    for parts in candidates {
+        let mut full = root.to_path_buf();
+        for part in *parts {
+            full.push(part);
+        }
+        if full.is_file() {
+            return Some(full);
+        }
+    }
+    None
 }
 
 #[derive(Debug, Clone)]
@@ -551,7 +627,16 @@ impl ParsedScope {
     }
 }
 
-fn parse_scope(value: Option<&Value>) -> Option<ParsedScope> {
+fn is_valid_cargo_ident(s: &str) -> bool {
+    let mut chars = s.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    (first.is_ascii_alphabetic() || first == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+fn parse_scope(framework: &str, value: Option<&Value>) -> Option<ParsedScope> {
     let Some(val) = value else {
         return Some(ParsedScope::All);
     };
@@ -581,6 +666,9 @@ fn parse_scope(value: Option<&Value>) -> Option<ParsedScope> {
             for item in arr {
                 let s = item.as_str()?;
                 if !is_safe_scope_text(s) {
+                    return None;
+                }
+                if framework == "cargo" && !is_valid_cargo_ident(s) {
                     return None;
                 }
                 path.push(s.to_string());
@@ -636,7 +724,7 @@ fn append_scope_args(framework: &str, scope: &ParsedScope, argv: &mut Vec<String
         ("vitest", ParsedScope::Test { file, path }) => {
             argv.push(file.clone());
             argv.push("-t".to_string());
-            argv.push(path.join(" "));
+            argv.push(regex::escape(&path.join(" ")));
         }
         ("jest", ParsedScope::File(file)) => {
             argv.push("--runTestsByPath".to_string());
@@ -646,7 +734,7 @@ fn append_scope_args(framework: &str, scope: &ParsedScope, argv: &mut Vec<String
             argv.push("--runTestsByPath".to_string());
             argv.push(file.clone());
             argv.push("-t".to_string());
-            argv.push(path.join(" "));
+            argv.push(regex::escape(&path.join(" ")));
         }
         ("pytest", ParsedScope::File(file)) => argv.push(file.clone()),
         ("pytest", ParsedScope::Test { file, path }) => {
@@ -670,10 +758,16 @@ fn append_scope_args(framework: &str, scope: &ParsedScope, argv: &mut Vec<String
             };
             argv.push(pkg);
             argv.push("-run".to_string());
-            argv.push(format!("^{}$", path.join("/")));
+            let escaped_parts: Vec<String> = path
+                .iter()
+                .map(|part| format!("^{}$", regex::escape(part)))
+                .collect();
+            argv.push(escaped_parts.join("/"));
         }
         ("cargo", ParsedScope::File(_)) => {}
         ("cargo", ParsedScope::Test { path, .. }) => {
+            argv.push("--".to_string());
+            argv.push("--exact".to_string());
             argv.push(path.join("::"));
         }
         _ => {}
@@ -695,25 +789,6 @@ fn invalid_run_result(framework: Option<&str>, scope: Option<Value>) -> Value {
         res["scope"] = s;
     }
     res
-}
-
-fn kill_pid(pid: u32) {
-    #[cfg(unix)]
-    {
-        let _ = Command::new("kill")
-            .args(["-9", &pid.to_string()])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
-    }
-    #[cfg(windows)]
-    {
-        let _ = Command::new("taskkill")
-            .args(["/PID", &pid.to_string(), "/T", "/F"])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
-    }
 }
 
 #[cfg(test)]
@@ -778,6 +853,25 @@ mod tests {
                 .contains("test adds ... ok")
         );
         assert!(!chunks.lock().expect("chunks").is_empty());
+
+        // Cargo CLI flag injection in scope.path is rejected as invalid-request.
+        let injected = svc
+            .handle_invoke(
+                "project-tests:run",
+                &[
+                    json!(root_id),
+                    json!("cargo"),
+                    json!("run-2"),
+                    json!({
+                        "kind": "test",
+                        "file": "src/lib.rs",
+                        "path": ["--manifest-path=/etc/Cargo.toml"]
+                    }),
+                ],
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(injected["kind"], "invalid-request");
 
         let _ = fs::remove_dir_all(&user_data);
         let _ = fs::remove_dir_all(&proj);

@@ -13,8 +13,11 @@ use serde_json::{Value, json};
 use crate::fs_ops::PushSender;
 use crate::fs_permissions::FsSandbox;
 use crate::ipc::generate_uuid_v4;
+use crate::runners::{build_runner_env, kill_process_tree};
 
 const MAX_TERMINAL_SESSIONS: usize = 8;
+const MAX_TERMINAL_WRITE_BYTES: usize = 64 * 1024;
+const MAX_TERMINAL_ACK_CHARS: u64 = 4 * 1024 * 1024;
 const FLOW_HIGH_WATERMARK_CHARS: usize = 256 * 1024;
 const FLOW_LOW_WATERMARK_CHARS: usize = 64 * 1024;
 
@@ -37,6 +40,9 @@ impl TerminalSession {
         }
         self.stopped.store(true, Ordering::SeqCst);
         if let Ok(mut child) = self.child.lock() {
+            if let Some(pid) = child.process_id() {
+                kill_process_tree(pid);
+            }
             let _ = child.kill();
         }
     }
@@ -46,6 +52,7 @@ pub struct ProjectTerminalService {
     sandbox: Arc<FsSandbox>,
     push: PushSender,
     sessions: Arc<Mutex<HashMap<String, Arc<TerminalSession>>>>,
+    pending_starts: Arc<AtomicUsize>,
 }
 
 impl ProjectTerminalService {
@@ -54,6 +61,17 @@ impl ProjectTerminalService {
             sandbox,
             push,
             sessions: Arc::new(Mutex::new(HashMap::new())),
+            pending_starts: Arc::new(AtomicUsize::new(0)),
+        }
+    }
+
+    pub fn stop_all(&self) {
+        let all: Vec<Arc<TerminalSession>> = {
+            let mut guard = self.sessions.lock().expect("terminal sessions mutex");
+            guard.drain().map(|(_, s)| s).collect()
+        };
+        for session in all {
+            session.kill_with_reason("stopped");
         }
     }
 
@@ -115,9 +133,22 @@ impl ProjectTerminalService {
             return json!({ "ok": false, "reason": "spawn-failed" });
         }
 
-        if self.sessions.lock().expect("terminal sessions mutex").len() >= MAX_TERMINAL_SESSIONS {
-            return json!({ "ok": false, "reason": "session-limit" });
+        // Atomically reserve a session slot so concurrent `start` calls cannot exceed the cap.
+        {
+            let guard = self.sessions.lock().expect("terminal sessions mutex");
+            let in_flight = self.pending_starts.load(Ordering::SeqCst);
+            if guard.len() + in_flight >= MAX_TERMINAL_SESSIONS {
+                return json!({ "ok": false, "reason": "session-limit" });
+            }
+            self.pending_starts.fetch_add(1, Ordering::SeqCst);
         }
+        struct PendingGuard(Arc<AtomicUsize>);
+        impl Drop for PendingGuard {
+            fn drop(&mut self) {
+                self.0.fetch_sub(1, Ordering::SeqCst);
+            }
+        }
+        let _pending_guard = PendingGuard(Arc::clone(&self.pending_starts));
 
         let Some((shell_path, shell_name)) = resolve_default_shell() else {
             return json!({ "ok": false, "reason": "shell-not-found" });
@@ -134,17 +165,25 @@ impl ProjectTerminalService {
         };
 
         let mut cmd = CommandBuilder::new(&shell_path);
+        cmd.env_clear();
+        for (k, v) in build_runner_env(None, false) {
+            cmd.env(k, v);
+        }
         cmd.cwd(&resolved.absolute_path);
         cmd.env("TERM", "xterm-256color");
-        let Ok(child) = pair.slave.spawn_command(cmd) else {
+        let Ok(mut child) = pair.slave.spawn_command(cmd) else {
             return json!({ "ok": false, "reason": "spawn-failed" });
         };
         drop(pair.slave);
 
         let Ok(mut reader) = pair.master.try_clone_reader() else {
+            let _ = child.kill();
+            let _ = child.wait();
             return json!({ "ok": false, "reason": "spawn-failed" });
         };
         let Ok(writer) = pair.master.take_writer() else {
+            let _ = child.kill();
+            let _ = child.wait();
             return json!({ "ok": false, "reason": "spawn-failed" });
         };
 
@@ -167,6 +206,7 @@ impl ProjectTerminalService {
             .lock()
             .expect("terminal sessions mutex")
             .insert(session_id.clone(), Arc::clone(&session));
+        drop(_pending_guard);
 
         let push = Arc::clone(&self.push);
         let sessions_ref = Arc::clone(&self.sessions);
@@ -174,15 +214,18 @@ impl ProjectTerminalService {
         let session_for_exit = Arc::clone(&session);
         thread::spawn(move || {
             let mut buf = [0u8; 4096];
+            let mut paused = false;
             loop {
-                // Cooperative flow-control backpressure while renderer catches up.
-                while unacked_chars.load(Ordering::Relaxed) >= FLOW_HIGH_WATERMARK_CHARS
-                    && !stopped.load(Ordering::SeqCst)
-                {
-                    thread::sleep(Duration::from_millis(10));
+                // Cooperative flow-control hysteresis: pause at high watermark, resume at low.
+                if !paused && unacked_chars.load(Ordering::Relaxed) >= FLOW_HIGH_WATERMARK_CHARS {
+                    paused = true;
+                }
+                while paused && !stopped.load(Ordering::SeqCst) {
                     if unacked_chars.load(Ordering::Relaxed) <= FLOW_LOW_WATERMARK_CHARS {
+                        paused = false;
                         break;
                     }
+                    thread::sleep(Duration::from_millis(10));
                 }
 
                 match reader.read(&mut buf) {
@@ -235,6 +278,9 @@ impl ProjectTerminalService {
         ) else {
             return json!({ "written": false });
         };
+        if data.is_empty() || data.len() > MAX_TERMINAL_WRITE_BYTES {
+            return json!({ "written": false });
+        }
         let session = self
             .sessions
             .lock()
@@ -308,6 +354,9 @@ impl ProjectTerminalService {
         ) else {
             return;
         };
+        if chars == 0 || chars > MAX_TERMINAL_ACK_CHARS {
+            return;
+        }
         if let Some(session) = self
             .sessions
             .lock()
@@ -332,8 +381,13 @@ impl ProjectTerminalService {
 fn resolve_default_shell() -> Option<(String, String)> {
     #[cfg(target_os = "windows")]
     {
-        let comspec = env::var("COMSPEC").unwrap_or_else(|_| "cmd.exe".to_string());
-        let name = Path::new(&comspec)
+        let comspec =
+            env::var("COMSPEC").unwrap_or_else(|_| r"C:\Windows\System32\cmd.exe".to_string());
+        let path = Path::new(&comspec);
+        if !path.is_absolute() || !path.is_file() {
+            return None;
+        }
+        let name = path
             .file_name()
             .and_then(|n| n.to_str())
             .unwrap_or("cmd.exe")
@@ -342,6 +396,7 @@ fn resolve_default_shell() -> Option<(String, String)> {
     }
     #[cfg(not(target_os = "windows"))]
     {
+        use std::os::unix::fs::PermissionsExt;
         for candidate in [
             env::var("SHELL").ok(),
             Some("/bin/zsh".to_string()),
@@ -351,8 +406,13 @@ fn resolve_default_shell() -> Option<(String, String)> {
         .into_iter()
         .flatten()
         {
-            if Path::new(&candidate).is_file() {
-                let name = Path::new(&candidate)
+            let path = Path::new(&candidate);
+            if path.is_absolute()
+                && let Ok(meta) = std::fs::metadata(path)
+                && meta.is_file()
+                && (meta.permissions().mode() & 0o111) != 0
+            {
+                let name = path
                     .file_name()
                     .and_then(|n| n.to_str())
                     .unwrap_or("sh")
@@ -423,6 +483,16 @@ mod tests {
             .unwrap()
             .unwrap()["resized"],
             true
+        );
+
+        assert_eq!(
+            svc.handle_invoke(
+                "project-terminal:write",
+                &[json!(sid), json!("x".repeat(MAX_TERMINAL_WRITE_BYTES + 1))]
+            )
+            .unwrap()
+            .unwrap()["written"],
+            false
         );
 
         let cmd = if cfg!(target_os = "windows") {

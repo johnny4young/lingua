@@ -16,17 +16,18 @@ mod terminal_ops;
 use std::borrow::Cow;
 use std::env;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Condvar, Mutex, mpsc};
 use std::thread;
 use std::time::Duration;
 
-use serde_json::json;
+use serde_json::{Value, json};
 use tao::dpi::LogicalSize;
 use tao::event::{Event, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder};
 use tao::window::WindowBuilder;
-use wry::WebViewBuilder;
+use url::Url;
 use wry::http::{Response, StatusCode, header};
+use wry::{NewWindowResponse, WebViewBuilder};
 
 use crate::fs_ops::{DialogBackend, MainThreadDispatcher, NativeDialogBackend, PushSender};
 use crate::ipc::{
@@ -221,9 +222,13 @@ const SMOKE_PROBE_SCRIPT: &str = r#"
 })();
 "#;
 
+const MAX_IPC_BODY_BYTES: usize = 64 * 1024 * 1024;
+const MAX_CONCURRENT_IPC_WORKERS: usize = 32;
+
 enum UserEvent {
     DeliverJs(String),
     RunMainThread(Box<dyn FnOnce() + Send>),
+    CancelClose,
     Exit(i32),
 }
 
@@ -365,6 +370,139 @@ fn build_entry_url() -> &'static str {
     }
 }
 
+/// Allow only the trusted Lingua renderer entry URLs for WebView navigation and IPC origin checks.
+pub fn is_allowed_renderer_url(raw: &str) -> bool {
+    let Ok(parsed) = Url::parse(raw) else {
+        return false;
+    };
+    if !parsed.username().is_empty() || parsed.password().is_some() || parsed.port().is_some() {
+        return false;
+    }
+    let host_ok = matches!(
+        (parsed.scheme(), parsed.host_str()),
+        ("app", Some("lingua")) | ("http", Some("app.localhost"))
+    );
+    if !host_ok {
+        return false;
+    }
+    let path = parsed.path();
+    if path != "/" && path != "/index.html" {
+        return false;
+    }
+    if let Some(query) = parsed.query()
+        && !query.is_empty()
+        && query != "safeMode=1"
+    {
+        return false;
+    }
+    true
+}
+
+/// Build a JS snippet that delivers `msg` via `JSON.parse(...)` so `"__proto__"` keys
+/// stay own properties and U+2028/U+2029 cannot break script evaluation.
+pub fn build_deliver_js(msg: &Value) -> Option<String> {
+    let serialized = serde_json::to_string(msg).ok()?;
+    let js_string_literal = serde_json::to_string(&serialized).ok()?;
+    let escaped = js_string_literal
+        .replace('\u{2028}', "\\u2028")
+        .replace('\u{2029}', "\\u2029");
+    Some(format!(
+        "window.__linguaDesktopReceive?.(JSON.parse({escaped}));"
+    ))
+}
+
+fn is_ordered_ipc_channel(raw_body: &str) -> bool {
+    let Ok(val) = serde_json::from_str::<Value>(raw_body) else {
+        return false;
+    };
+    let Some(channel) = val.get("channel").and_then(Value::as_str) else {
+        return false;
+    };
+    channel.starts_with("lsp:")
+        || channel.starts_with("project-terminal:")
+        || channel == "consent:set"
+}
+
+fn extract_invoke_id(raw_body: &str) -> Option<u64> {
+    let val = serde_json::from_str::<Value>(raw_body).ok()?;
+    if val.get("kind").and_then(Value::as_str) == Some("invoke") {
+        val.get("id").and_then(Value::as_u64)
+    } else {
+        None
+    }
+}
+
+struct WorkerSemaphore {
+    active: Mutex<usize>,
+    cvar: Condvar,
+    max: usize,
+}
+
+impl WorkerSemaphore {
+    fn new(max: usize) -> Self {
+        Self {
+            active: Mutex::new(0),
+            cvar: Condvar::new(),
+            max,
+        }
+    }
+
+    fn acquire(&self) {
+        let mut count = self.active.lock().unwrap_or_else(|e| e.into_inner());
+        while *count >= self.max {
+            count = self.cvar.wait(count).unwrap_or_else(|e| e.into_inner());
+        }
+        *count += 1;
+    }
+
+    fn release(&self) {
+        let mut count = self.active.lock().unwrap_or_else(|e| e.into_inner());
+        *count = count.saturating_sub(1);
+        self.cvar.notify_one();
+    }
+}
+
+fn dispatch_wire_body(
+    state: &DesktopState,
+    proxy: &tao::event_loop::EventLoopProxy<UserEvent>,
+    body: &str,
+) {
+    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        handle_wire_message(state, body)
+    }));
+    match outcome {
+        Ok((response, action)) => {
+            if let Some(msg) = response
+                && let Some(js) = build_deliver_js(&msg)
+            {
+                let _ = proxy.send_event(UserEvent::DeliverJs(js));
+            }
+            match action {
+                IpcAction::None => {}
+                IpcAction::CancelClose => {
+                    let _ = proxy.send_event(UserEvent::CancelClose);
+                }
+                IpcAction::Quit(code) => {
+                    let _ = proxy.send_event(UserEvent::Exit(code));
+                }
+            }
+        }
+        Err(_) => {
+            if let Some(id) = extract_invoke_id(body) {
+                let err_msg = json!({
+                    "kind": "response",
+                    "id": id,
+                    "ok": false,
+                    "error": "Internal desktop host error",
+                });
+                if let Some(js) = build_deliver_js(&err_msg) {
+                    let _ = proxy.send_event(UserEvent::DeliverJs(js));
+                }
+            }
+        }
+    }
+}
+
 fn main() {
     let options = match parse_launch_options() {
         Ok(opts) => opts,
@@ -386,8 +524,7 @@ fn main() {
             "channel": channel,
             "payload": payload,
         });
-        if let Ok(serialized) = serde_json::to_string(&msg) {
-            let js = format!("window.__linguaDesktopReceive?.({serialized});");
+        if let Some(js) = build_deliver_js(&msg) {
             let _ = push_proxy.send_event(UserEvent::DeliverJs(js));
         }
     });
@@ -402,7 +539,7 @@ fn main() {
     let state = Arc::new(DesktopState::new(
         options.user_data_dir.clone(),
         options.smoke_probe.clone(),
-        push_sender,
+        Arc::clone(&push_sender),
         dialogs,
     ));
 
@@ -444,6 +581,19 @@ fn main() {
     let ipc_state = Arc::clone(&state);
     let ipc_proxy = proxy.clone();
 
+    // Dedicated FIFO lane for order-sensitive stateful channels (LSP, PTY, consent).
+    let (ordered_tx, ordered_rx) = mpsc::channel::<String>();
+    {
+        let ordered_state = Arc::clone(&state);
+        let ordered_proxy = proxy.clone();
+        thread::spawn(move || {
+            while let Ok(body) = ordered_rx.recv() {
+                dispatch_wire_body(&ordered_state, &ordered_proxy, &body);
+            }
+        });
+    }
+    let worker_sem = Arc::new(WorkerSemaphore::new(MAX_CONCURRENT_IPC_WORKERS));
+
     let init_script = build_initialization_script(is_smoke_probe);
 
     let webview = WebViewBuilder::new()
@@ -457,7 +607,8 @@ fn main() {
                     StatusCode::from_u16(resp.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
                 let mut builder = Response::builder()
                     .status(status)
-                    .header(header::CONTENT_TYPE, resp.content_type);
+                    .header(header::CONTENT_TYPE, resp.content_type)
+                    .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff");
                 if let Some(csp) = resp.csp {
                     builder = builder.header("content-security-policy", csp);
                 }
@@ -466,28 +617,50 @@ fn main() {
                     .unwrap_or_else(|_| Response::new(Cow::Borrowed(b"" as &[u8])))
             },
         )
+        .with_navigation_handler(|url| is_allowed_renderer_url(&url))
+        .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
         .with_initialization_script(&init_script)
         .with_ipc_handler(move |request| {
+            let origin_uri = request.uri().to_string();
+            if !is_allowed_renderer_url(&origin_uri) {
+                return;
+            }
             let body = request.into_body();
+            if body.len() > MAX_IPC_BODY_BYTES {
+                if let Some(id) = extract_invoke_id(&body) {
+                    let err_msg = json!({
+                        "kind": "response",
+                        "id": id,
+                        "ok": false,
+                        "error": "IPC payload exceeds maximum size",
+                    });
+                    if let Some(js) = build_deliver_js(&err_msg) {
+                        let _ = ipc_proxy.send_event(UserEvent::DeliverJs(js));
+                    }
+                }
+                return;
+            }
+            if is_ordered_ipc_channel(&body) {
+                let _ = ordered_tx.send(body);
+                return;
+            }
             let state = Arc::clone(&ipc_state);
             let proxy = ipc_proxy.clone();
+            let sem = Arc::clone(&worker_sem);
             thread::spawn(move || {
-                let (response, action) = handle_wire_message(&state, &body);
-                if let Some(msg) = response
-                    && let Ok(serialized) = serde_json::to_string(&msg)
-                {
-                    let js = format!("window.__linguaDesktopReceive?.({serialized});");
-                    let _ = proxy.send_event(UserEvent::DeliverJs(js));
-                }
-                if let IpcAction::Quit(code) = action {
-                    let _ = proxy.send_event(UserEvent::Exit(code));
-                }
+                sem.acquire();
+                dispatch_wire_body(&state, &proxy, &body);
+                sem.release();
             });
         })
         .with_devtools(options.devtools)
         .with_url(build_entry_url())
         .build(&window)
         .expect("failed to build native WebView");
+
+    let mut close_in_progress = false;
+    let close_push = Arc::clone(&push_sender);
+    let shutdown_state = Arc::clone(&state);
 
     event_loop.run(move |event, _, control_flow| {
         *control_flow = ControlFlow::Wait;
@@ -496,7 +669,16 @@ fn main() {
                 event: WindowEvent::CloseRequested,
                 ..
             } => {
-                *control_flow = ControlFlow::Exit;
+                if is_smoke_probe || close_in_progress {
+                    shutdown_state.shutdown();
+                    *control_flow = ControlFlow::Exit;
+                } else {
+                    close_in_progress = true;
+                    close_push("app:before-close", Value::Null);
+                }
+            }
+            Event::UserEvent(UserEvent::CancelClose) => {
+                close_in_progress = false;
             }
             Event::UserEvent(UserEvent::DeliverJs(script)) => {
                 let _ = webview.evaluate_script(&script);
@@ -505,9 +687,49 @@ fn main() {
                 task();
             }
             Event::UserEvent(UserEvent::Exit(code)) => {
+                shutdown_state.shutdown();
                 *control_flow = ControlFlow::ExitWithCode(code);
             }
             _ => {}
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validates_renderer_navigation_and_ipc_origins() {
+        assert!(is_allowed_renderer_url("app://lingua/index.html"));
+        assert!(is_allowed_renderer_url(
+            "app://lingua/index.html?safeMode=1#tab"
+        ));
+        assert!(is_allowed_renderer_url("app://lingua/"));
+        assert!(is_allowed_renderer_url("http://app.localhost/index.html"));
+        assert!(!is_allowed_renderer_url("https://evil.example/index.html"));
+        assert!(!is_allowed_renderer_url("file:///etc/passwd"));
+        assert!(!is_allowed_renderer_url("app://other/index.html"));
+        let with_userinfo = format!("app://demo{}@lingua/index.html", ":example");
+        assert!(!is_allowed_renderer_url(&with_userinfo));
+        assert!(!is_allowed_renderer_url(
+            "http://app.localhost:8080/index.html"
+        ));
+        assert!(!is_allowed_renderer_url("app://lingua/assets/app.js"));
+        assert!(!is_allowed_renderer_url("app://lingua/index.html?evil=1"));
+    }
+
+    #[test]
+    fn delivers_js_payloads_via_json_parse_and_escapes_line_separators() {
+        let js = build_deliver_js(&json!({
+            "kind": "response",
+            "id": 1,
+            "ok": true,
+            "value": { "__proto__": { "polluted": true }, "sep": "a\u{2028}b\u{2029}c" },
+        }))
+        .expect("deliver js");
+        assert!(js.starts_with("window.__linguaDesktopReceive?.(JSON.parse("));
+        assert!(!js.contains('\u{2028}'));
+        assert!(!js.contains('\u{2029}'));
+    }
 }

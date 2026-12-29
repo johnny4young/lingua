@@ -15,6 +15,7 @@
         "src/main/sqlHost/hostEntry.ts",
         "src/main/sqlLocal/localEntry.ts",
         "src/preload/index.ts",
+        // Native Rust desktop Wry initialization bridge (scripts/build-rust-desktop-bridge.mjs).
         "src/preload/wryBridgeEntry.ts",
         // Web-only alias target invisible to static import scanning.
         "src/web/plugin-catalog.ts",

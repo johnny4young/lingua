@@ -80,7 +80,12 @@ export function encodeWireValue(value: unknown): unknown {
     const out: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(value)) {
       if (v !== undefined) {
-        out[k] = encodeWireValue(v);
+        Object.defineProperty(out, k, {
+          value: encodeWireValue(v),
+          enumerable: true,
+          writable: true,
+          configurable: true,
+        });
       }
     }
     return out;
@@ -103,7 +108,12 @@ export function decodeWireValue(value: unknown): unknown {
     }
     const out: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(value)) {
-      out[k] = decodeWireValue(v);
+      Object.defineProperty(out, k, {
+        value: decodeWireValue(v),
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      });
     }
     return out;
   }
@@ -186,7 +196,14 @@ export function createWryDesktopTransport(
       if (!entry) return;
       pending.delete(message.id);
       if (message.ok) {
-        entry.resolve(decodeWireValue(message.value));
+        let decoded: unknown;
+        try {
+          decoded = decodeWireValue(message.value);
+        } catch (error) {
+          entry.reject(error instanceof Error ? error : new Error(String(error)));
+          return;
+        }
+        entry.resolve(decoded);
       } else {
         entry.reject(new Error(message.error));
       }
@@ -196,9 +213,18 @@ export function createWryDesktopTransport(
     if (message.kind === 'push') {
       const bucket = listeners.get(message.channel);
       if (!bucket) return;
-      const decoded = decodeWireValue(message.payload);
+      let decoded: unknown;
+      try {
+        decoded = decodeWireValue(message.payload);
+      } catch {
+        return;
+      }
       for (const listener of [...bucket]) {
-        listener(decoded);
+        try {
+          listener(decoded);
+        } catch {
+          // Isolate push listener errors so sibling listeners still receive updates.
+        }
       }
     }
   }
@@ -206,7 +232,14 @@ export function createWryDesktopTransport(
   return { transport, receive };
 }
 
+const ALLOWED_DESKTOP_ORIGINS = new Set(['app://lingua', 'http://app.localhost']);
+
+export function isAllowedWryDesktopOrigin(origin: string | undefined): boolean {
+  return typeof origin === 'string' && ALLOWED_DESKTOP_ORIGINS.has(origin.toLowerCase());
+}
+
 export interface WryWindowLike {
+  location?: { readonly origin?: string };
   ipc?: { postMessage: (message: string) => void };
   __linguaDesktopBootstrap?: {
     platform?: string;
@@ -219,7 +252,11 @@ export interface WryWindowLike {
 export function installWryDesktopBridge(
   target: WryWindowLike,
   options?: { platform?: string; desktopSmokeEnabled?: boolean }
-): WryTransportHandle {
+): WryTransportHandle | null {
+  if (target.location?.origin !== undefined && !isAllowedWryDesktopOrigin(target.location.origin)) {
+    return null;
+  }
+
   const postMessage = (serialized: string): void => {
     if (!target.ipc || typeof target.ipc.postMessage !== 'function') {
       throw new Error('Wry native IPC bridge (window.ipc.postMessage) is unavailable');

@@ -184,4 +184,14 @@ describe('env/define wiring across build configs (AGENTS.md landmine gate)', () 
     expect(configText).toContain('resolveBuildTimeEnvVar');
     expect(configText).toContain("from './build/resolveEnv.mts'");
   });
+
+  it('rust/desktop/build.rs resolves build-time license and metadata vars through the 4-source cascade', () => {
+    const buildRs = readFileSync(resolve(ROOT, 'rust/desktop/build.rs'), 'utf-8');
+    expect(buildRs).toContain('resolve_build_time_env_var');
+    expect(buildRs).toContain('VITE_{name}');
+    expect(buildRs).toContain('.env.production');
+    expect(buildRs).toContain('LINGUA_LICENSE_PUBLIC_KEY_JWK');
+    expect(buildRs).toContain('LINGUA_LICENSE_SERVER_URL');
+    expect(buildRs).toContain('LINGUA_DESKTOP_LICENSE_PUBLIC_KEY_JWK');
+  });
 });

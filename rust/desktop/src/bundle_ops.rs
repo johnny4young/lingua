@@ -113,10 +113,14 @@ impl BundleService {
         let Some(target_path) = self.dialogs.save_file(&default_name, None) else {
             return Ok(json!({ "canceled": true }));
         };
-        if let Some(family) = self.sandbox.blocked_path_family(&target_path) {
+        if self.sandbox.is_blocked_lexical_or_real(&target_path) {
+            let family = self
+                .sandbox
+                .blocked_path_family(&target_path)
+                .map(|f| f.as_str())
+                .unwrap_or("system");
             return Err(format!(
-                "Access denied: cannot save to protected {} path",
-                family.as_str()
+                "Access denied: cannot save to protected {family} path"
             ));
         }
         if fs::write(&target_path, &zip_bytes).is_err() {
@@ -131,8 +135,9 @@ impl BundleService {
     }
 
     fn import_bundle(&self, args: &[Value]) -> Result<Value, String> {
-        let Some(zip_bytes) = decode_wire_bytes(args.first()) else {
-            return Ok(json!({ "ok": false, "reason": "empty" }));
+        let zip_bytes = match decode_wire_bytes(args.first()) {
+            Ok(bytes) => bytes,
+            Err(reason) => return Ok(json!({ "ok": false, "reason": reason })),
         };
         if zip_bytes.is_empty() {
             return Ok(json!({ "ok": false, "reason": "empty" }));
@@ -149,10 +154,14 @@ impl BundleService {
         let Some(target_dir) = self.dialogs.pick_directory() else {
             return Ok(json!({ "canceled": true }));
         };
-        if let Some(family) = self.sandbox.blocked_path_family(&target_dir) {
+        if self.sandbox.is_blocked_lexical_or_real(&target_dir) {
+            let family = self
+                .sandbox
+                .blocked_path_family(&target_dir)
+                .map(|f| f.as_str())
+                .unwrap_or("system");
             return Err(format!(
-                "Access denied: cannot import into protected {} path",
-                family.as_str()
+                "Access denied: cannot import into protected {family} path"
             ));
         }
 
@@ -168,16 +177,31 @@ impl BundleService {
             }
         }
 
+        let canonical_target = fs::canonicalize(&target_dir).unwrap_or_else(|_| target_dir.clone());
+        let mut created_files: Vec<std::path::PathBuf> = Vec::new();
         for (rel_path, content) in &unpacked.files {
-            let dest = target_dir.join(rel_path);
+            let dest = canonical_target.join(rel_path);
+            if !dest.starts_with(&canonical_target) {
+                for f in &created_files {
+                    let _ = fs::remove_file(f);
+                }
+                return Ok(json!({ "ok": false, "reason": "path-traversal" }));
+            }
             if let Some(parent) = dest.parent()
                 && fs::create_dir_all(parent).is_err()
             {
+                for f in &created_files {
+                    let _ = fs::remove_file(f);
+                }
                 return Ok(json!({ "ok": false, "reason": "write-failed" }));
             }
             if fs::write(&dest, content).is_err() {
+                for f in &created_files {
+                    let _ = fs::remove_file(f);
+                }
                 return Ok(json!({ "ok": false, "reason": "write-failed" }));
             }
+            created_files.push(dest);
         }
 
         self.sandbox.remember_approved_root(&target_dir);
@@ -226,6 +250,9 @@ fn collect_export_files(
         if ft.is_dir() {
             collect_export_files(&entry.path(), &next_rel, files, total_bytes)?;
         } else if ft.is_file() {
+            if next_rel == MANIFEST_ENTRY_NAME {
+                continue;
+            }
             if files.len() >= MAX_BUNDLE_FILES {
                 return Err("too-many-files");
             }
@@ -237,7 +264,11 @@ fn collect_export_files(
             if *total_bytes + size > MAX_UNCOMPRESSED_BYTES {
                 return Err("too-large");
             }
-            let bytes = fs::read(entry.path()).map_err(|_| "read-failed")?;
+            let file = fs::File::open(entry.path()).map_err(|_| "read-failed")?;
+            let mut bytes = Vec::with_capacity(size.min(MAX_BUNDLE_ENTRY_BYTES));
+            file.take((MAX_BUNDLE_ENTRY_BYTES + 1) as u64)
+                .read_to_end(&mut bytes)
+                .map_err(|_| "read-failed")?;
             if bytes.len() > MAX_BUNDLE_ENTRY_BYTES {
                 return Err("entry-too-large");
             }
@@ -295,20 +326,42 @@ struct UnpackedBundle {
     entry_file: Option<String>,
 }
 
+const MAX_ARCHIVE_ENTRIES: usize = MAX_BUNDLE_FILES * 2 + 128;
+
 fn unpack_zip_bundle(zip_bytes: &[u8]) -> Result<UnpackedBundle, &'static str> {
     let mut archive = ZipArchive::new(Cursor::new(zip_bytes)).map_err(|_| "malformed-zip")?;
+    if archive.len() > MAX_ARCHIVE_ENTRIES {
+        return Err("too-many-files");
+    }
     let mut files = Vec::new();
+    let mut seen_paths = std::collections::HashSet::<String>::new();
+    let mut seen_dirs = std::collections::HashSet::<String>::new();
     let mut total_uncompressed = 0usize;
     let mut entry_file: Option<String> = None;
 
     for i in 0..archive.len() {
         let mut entry = archive.by_index(i).map_err(|_| "malformed-zip")?;
         let name = entry.name().to_string();
+        let trimmed = name.trim_end_matches('/');
         if entry.is_dir() || name.ends_with('/') {
+            if !trimmed.is_empty() {
+                if !is_valid_bundle_entry_path(trimmed) {
+                    return Err("path-traversal");
+                }
+                if contains_repository_metadata(trimmed) {
+                    return Err("repo-metadata");
+                }
+            }
             continue;
         }
         if !is_valid_bundle_entry_path(&name) {
             return Err("path-traversal");
+        }
+        if contains_repository_metadata(&name) {
+            return Err("repo-metadata");
+        }
+        if name != MANIFEST_ENTRY_NAME && files.len() >= MAX_BUNDLE_FILES {
+            return Err("too-many-files");
         }
 
         let mut content = Vec::new();
@@ -333,62 +386,155 @@ fn unpack_zip_bundle(zip_bytes: &[u8]) -> Result<UnpackedBundle, &'static str> {
                 entry_file = parsed
                     .get("entryFile")
                     .and_then(Value::as_str)
-                    .filter(|s| is_valid_bundle_entry_path(s))
+                    .filter(|s| is_valid_bundle_entry_path(s) && !contains_repository_metadata(s))
                     .map(str::to_string);
             }
             continue;
         }
 
-        if files.len() >= MAX_BUNDLE_FILES {
-            return Err("too-many-files");
+        let key = name.to_lowercase();
+        if !seen_paths.insert(key.clone()) || seen_dirs.contains(&key) {
+            return Err("duplicate-entry");
         }
+        let mut prefix = String::new();
+        let parts: Vec<&str> = key.split('/').collect();
+        for dir_seg in &parts[..parts.len().saturating_sub(1)] {
+            if !prefix.is_empty() {
+                prefix.push('/');
+            }
+            prefix.push_str(dir_seg);
+            if seen_paths.contains(&prefix) {
+                return Err("duplicate-entry");
+            }
+            seen_dirs.insert(prefix.clone());
+        }
+
         files.push((name, content));
     }
 
     if files.is_empty() {
         return Err("no-files");
     }
-    Ok(UnpackedBundle { files, entry_file })
+    let validated_entry_file = entry_file.filter(|ef| files.iter().any(|(path, _)| path == ef));
+    Ok(UnpackedBundle {
+        files,
+        entry_file: validated_entry_file,
+    })
+}
+
+fn contains_repository_metadata(raw: &str) -> bool {
+    for seg in raw.split('/') {
+        let stripped: String = seg
+            .chars()
+            .filter(|c| !matches!(*c, '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{FEFF}'))
+            .collect();
+        let trimmed = stripped.trim_end_matches(['.', ' ']);
+        let before_ads = trimmed.split(':').next().unwrap_or(trimmed);
+        let lower = before_ads.to_ascii_lowercase();
+        if lower == ".git" || lower == ".hg" || lower == ".svn" || lower.starts_with("git~") {
+            return true;
+        }
+    }
+    false
+}
+
+fn is_windows_reserved_device_name(segment: &str) -> bool {
+    let base = segment.split('.').next().unwrap_or(segment);
+    let upper = base.to_ascii_uppercase();
+    matches!(
+        upper.as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    )
 }
 
 fn is_valid_bundle_entry_path(raw: &str) -> bool {
-    if raw.is_empty() || raw.starts_with('/') || raw.contains('\\') || raw.contains('\0') {
+    if raw.is_empty()
+        || raw.starts_with('/')
+        || raw.contains('\\')
+        || raw.contains('\0')
+        || raw.contains(':')
+    {
         return false;
     }
-    let bytes = raw.as_bytes();
-    if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
-        return false;
-    }
-    raw.split('/')
-        .all(|seg| !seg.is_empty() && seg != "." && seg != "..")
+    raw.split('/').all(|seg| {
+        !seg.is_empty()
+            && seg != "."
+            && seg != ".."
+            && !seg.ends_with('.')
+            && !seg.ends_with(' ')
+            && !is_windows_reserved_device_name(seg)
+    })
 }
 
-fn decode_wire_bytes(val: Option<&Value>) -> Option<Vec<u8>> {
-    let v = val?;
+fn decode_wire_bytes(val: Option<&Value>) -> Result<Vec<u8>, &'static str> {
+    let Some(v) = val else {
+        return Err("empty");
+    };
     if let Some(b64) = v.get("__linguaBytes").and_then(Value::as_str) {
-        return decode_base64(b64);
+        let max_b64_len = (MAX_BUNDLE_BYTES + 1) * 4 / 3 + 32;
+        if b64.len() > max_b64_len {
+            return Err("too-large");
+        }
+        return decode_base64(b64).ok_or("malformed-zip");
     }
     if let Some(arr) = v.as_array() {
+        if arr.len() > MAX_BUNDLE_BYTES {
+            return Err("too-large");
+        }
         let mut out = Vec::with_capacity(arr.len());
         for item in arr {
-            let byte = item.as_u64()?;
+            let Some(byte) = item.as_u64() else {
+                return Err("malformed-zip");
+            };
             if byte > 255 {
-                return None;
+                return Err("malformed-zip");
             }
             out.push(byte as u8);
         }
-        return Some(out);
+        return Ok(out);
     }
-    None
+    Err("empty")
 }
 
 fn decode_base64(input: &str) -> Option<Vec<u8>> {
     let mut out = Vec::with_capacity(input.len() * 3 / 4);
     let mut buf: u32 = 0;
     let mut bits: u8 = 0;
+    let mut padding = 0u8;
     for b in input.bytes() {
+        if matches!(b, b'\n' | b'\r' | b' ' | b'\t') {
+            continue;
+        }
         if b == b'=' {
-            break;
+            padding += 1;
+            if padding > 2 {
+                return None;
+            }
+            continue;
+        }
+        if padding > 0 {
+            return None;
         }
         let val: u32 = match b {
             b'A'..=b'Z' => (b - b'A') as u32,
@@ -396,7 +542,6 @@ fn decode_base64(input: &str) -> Option<Vec<u8>> {
             b'0'..=b'9' => (b - b'0' + 52) as u32,
             b'+' | b'-' => 62,
             b'/' | b'_' => 63,
-            b'\n' | b'\r' | b' ' | b'\t' => continue,
             _ => return None,
         };
         buf = (buf << 6) | val;
@@ -511,6 +656,59 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(rejected, json!({ "ok": false, "reason": "path-traversal" }));
+
+        // Repository metadata (.git / git~1 / .GIT/), Windows ADS, and case-insensitive duplicates are blocked.
+        for (entry_name, expected_reason) in [
+            (".git/config", "repo-metadata"),
+            (".GIT/hooks/pre-commit", "repo-metadata"),
+            ("git~1/config", "repo-metadata"),
+            ("sub/file.txt:ads", "path-traversal"),
+            ("CON.txt", "path-traversal"),
+        ] {
+            let mut buf = Cursor::new(Vec::new());
+            {
+                let mut w = ZipWriter::new(&mut buf);
+                w.start_file(entry_name, SimpleFileOptions::default())
+                    .unwrap();
+                w.write_all(b"x").unwrap();
+                w.finish().unwrap();
+            }
+            let res = svc
+                .handle_invoke(
+                    "fs:importBundle",
+                    &[json!({ "__linguaBytes": base64_encode(&buf.into_inner()) })],
+                )
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                res,
+                json!({ "ok": false, "reason": expected_reason }),
+                "failed for {entry_name}"
+            );
+        }
+
+        let mut dup_buf = Cursor::new(Vec::new());
+        {
+            let mut w = ZipWriter::new(&mut dup_buf);
+            w.start_file("README.md", SimpleFileOptions::default())
+                .unwrap();
+            w.write_all(b"a").unwrap();
+            w.start_file("readme.md", SimpleFileOptions::default())
+                .unwrap();
+            w.write_all(b"b").unwrap();
+            w.finish().unwrap();
+        }
+        let dup_res = svc
+            .handle_invoke(
+                "fs:importBundle",
+                &[json!({ "__linguaBytes": base64_encode(&dup_buf.into_inner()) })],
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(dup_res, json!({ "ok": false, "reason": "duplicate-entry" }));
+
+        // Trailing garbage after base64 padding is rejected.
+        assert!(decode_base64("YWJj=garbage").is_none());
 
         let _ = fs::remove_file(&zip_file);
         let _ = fs::remove_dir_all(&user_data);

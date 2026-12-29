@@ -201,7 +201,7 @@ fn static_blocked_paths() -> Vec<BlockedPathEntry> {
     ]
 }
 
-fn strip_windows_device_prefix(raw: &str) -> &str {
+fn strip_windows_device_prefix(raw: &str) -> std::borrow::Cow<'_, str> {
     let bytes = raw.as_bytes();
     if bytes.len() >= 4
         && (bytes[0] == b'\\' || bytes[0] == b'/')
@@ -209,9 +209,16 @@ fn strip_windows_device_prefix(raw: &str) -> &str {
         && (bytes[2] == b'?' || bytes[2] == b'.')
         && (bytes[3] == b'\\' || bytes[3] == b'/')
     {
-        &raw[4..]
+        let rest = &raw[4..];
+        if rest.len() >= 4
+            && rest[..3].eq_ignore_ascii_case("UNC")
+            && (rest.as_bytes()[3] == b'\\' || rest.as_bytes()[3] == b'/')
+        {
+            return std::borrow::Cow::Owned(format!(r"\\{}", &rest[4..]));
+        }
+        std::borrow::Cow::Borrowed(rest)
     } else {
-        raw
+        std::borrow::Cow::Borrowed(raw)
     }
 }
 
@@ -221,9 +228,9 @@ pub fn normalize_lexical_path(input: &Path) -> PathBuf {
     let stripped = if cfg!(target_os = "windows") {
         strip_windows_device_prefix(&raw)
     } else {
-        raw.as_ref()
+        std::borrow::Cow::Borrowed(raw.as_ref())
     };
-    let candidate = Path::new(stripped);
+    let candidate = Path::new(stripped.as_ref());
     let absolute = if candidate.is_absolute() {
         candidate.to_path_buf()
     } else {
@@ -250,7 +257,7 @@ pub fn normalize_lexical_path(input: &Path) -> PathBuf {
 fn canonical_compare_key(path: &Path) -> String {
     let norm = normalize_lexical_path(path);
     let text = norm.to_string_lossy();
-    if cfg!(target_os = "windows") {
+    if cfg!(any(target_os = "windows", target_os = "macos")) {
         text.to_ascii_lowercase()
     } else {
         text.into_owned()
@@ -314,27 +321,49 @@ fn contains_unsafe_segment(relative_path: &str) -> bool {
 }
 
 /// Resolve `path` via `fs::canonicalize`, or resolve its nearest existing ancestor
-/// and re-append the non-existent tail. Returns `None` if no ancestor exists.
+/// and re-append the non-existent tail. Fails closed (`None`) on dangling symlinks
+/// or non-`NotFound` errors, mirroring `src/main/realPathOrAncestor.ts`.
 pub fn real_path_or_ancestor(path: &Path) -> Option<PathBuf> {
     let norm = normalize_lexical_path(path);
-    if let Ok(real) = fs::canonicalize(&norm) {
-        return Some(real);
+    match fs::canonicalize(&norm) {
+        Ok(real) => return Some(real),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            if !is_absent_entry(&norm) {
+                return None;
+            }
+        }
+        Err(_) => return None,
     }
     let mut tail: Vec<std::ffi::OsString> = Vec::new();
     let mut cursor = norm.as_path();
     while let Some(name) = cursor.file_name() {
         tail.push(name.to_os_string());
         let parent = cursor.parent()?;
-        if let Ok(real_parent) = fs::canonicalize(parent) {
-            let mut joined = real_parent;
-            for part in tail.into_iter().rev() {
-                joined.push(part);
+        match fs::canonicalize(parent) {
+            Ok(real_parent) => {
+                let mut joined = real_parent;
+                for part in tail.into_iter().rev() {
+                    joined.push(part);
+                }
+                return Some(joined);
             }
-            return Some(joined);
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                if !is_absent_entry(parent) {
+                    return None;
+                }
+            }
+            Err(_) => return None,
         }
         cursor = parent;
     }
     None
+}
+
+fn is_absent_entry(path: &Path) -> bool {
+    matches!(
+        fs::symlink_metadata(path),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound
+    )
 }
 
 /// Resolve the parent directory via `fs::canonicalize` while keeping the leaf name intact.
@@ -544,8 +573,8 @@ impl FsSandbox {
             return Err(CapabilityErrorCode::BlockedPath);
         }
 
-        // Resolve symlinks to defeat symlink-escape attacks.
-        let real_candidate = resolve_real_candidate(&root_path, &real_root, &candidate);
+        // Resolve symlinks to defeat symlink-escape and dangling-symlink attacks.
+        let real_candidate = resolve_real_candidate(&root_path, &real_root, &candidate)?;
         if !is_path_within_project(&real_candidate, &real_root) {
             return Err(CapabilityErrorCode::EscapesRoot);
         }
@@ -563,28 +592,30 @@ impl FsSandbox {
             return data;
         }
         data.loaded = true;
-        if let Ok(raw) = fs::read_to_string(&self.approvals_file)
-            && let Ok(parsed) = serde_json::from_str::<Value>(&raw)
-            && parsed.get("version").and_then(Value::as_u64) == Some(1)
-        {
-            if let Some(roots) = parsed.get("roots").and_then(Value::as_array) {
-                for entry in roots.iter().filter_map(Value::as_str) {
-                    data.roots.insert(normalize_lexical_path(Path::new(entry)));
+        if let Ok(raw) = fs::read_to_string(&self.approvals_file) {
+            if let Ok(parsed) = serde_json::from_str::<Value>(&raw)
+                && parsed.get("version").and_then(Value::as_u64) == Some(1)
+            {
+                if let Some(roots) = parsed.get("roots").and_then(Value::as_array) {
+                    for entry in roots.iter().filter_map(Value::as_str) {
+                        data.roots.insert(normalize_lexical_path(Path::new(entry)));
+                    }
                 }
-            }
-            if let Some(files) = parsed.get("files").and_then(Value::as_array) {
-                for entry in files.iter().filter_map(Value::as_str) {
-                    data.files.insert(normalize_lexical_path(Path::new(entry)));
+                if let Some(files) = parsed.get("files").and_then(Value::as_array) {
+                    for entry in files.iter().filter_map(Value::as_str) {
+                        data.files.insert(normalize_lexical_path(Path::new(entry)));
+                    }
                 }
+            } else {
+                // Preserve corrupt approvals file as backup instead of silently destroying it.
+                let backup = self.approvals_file.with_extension("json.corrupt");
+                let _ = fs::copy(&self.approvals_file, backup);
             }
         }
         data
     }
 
     fn persist_approvals(&self, data: &ApprovalsData) {
-        if let Some(parent) = self.approvals_file.parent() {
-            let _ = fs::create_dir_all(parent);
-        }
         let mut roots: Vec<String> = data
             .roots
             .iter()
@@ -603,36 +634,53 @@ impl FsSandbox {
             "files": files,
         });
         if let Ok(pretty) = serde_json::to_string_pretty(&payload) {
-            let _ = fs::write(&self.approvals_file, format!("{pretty}\n"));
+            let _ = crate::ipc::write_private_file_atomic(
+                &self.approvals_file,
+                format!("{pretty}\n").as_bytes(),
+            );
         }
     }
 
     pub fn remember_approved_root(&self, absolute_path: &Path) {
         let mut guard = self.approvals.lock().expect("approvals mutex");
         let data = self.ensure_approvals_loaded(&mut guard);
-        data.roots.insert(normalize_lexical_path(absolute_path));
+        let norm = normalize_lexical_path(absolute_path);
+        let key = canonical_compare_key(&norm);
+        if !data.roots.iter().any(|p| canonical_compare_key(p) == key) {
+            data.roots.insert(norm);
+        }
         self.persist_approvals(data);
     }
 
     pub fn remember_approved_file(&self, absolute_path: &Path) {
         let mut guard = self.approvals.lock().expect("approvals mutex");
         let data = self.ensure_approvals_loaded(&mut guard);
-        data.files.insert(normalize_lexical_path(absolute_path));
+        let norm = normalize_lexical_path(absolute_path);
+        let key = canonical_compare_key(&norm);
+        if !data.files.iter().any(|p| canonical_compare_key(p) == key) {
+            data.files.insert(norm);
+        }
         self.persist_approvals(data);
     }
 
     pub fn has_approved_root(&self, absolute_path: &Path) -> bool {
         let mut guard = self.approvals.lock().expect("approvals mutex");
         let data = self.ensure_approvals_loaded(&mut guard);
-        data.roots.contains(&normalize_lexical_path(absolute_path))
+        let key = canonical_compare_key(absolute_path);
+        data.roots.iter().any(|p| canonical_compare_key(p) == key)
     }
 
     pub fn has_approved_file(&self, absolute_path: &Path) -> bool {
         let normalized = normalize_lexical_path(absolute_path);
+        let target_key = canonical_compare_key(&normalized);
         let roots_snapshot: Vec<PathBuf> = {
             let mut guard = self.approvals.lock().expect("approvals mutex");
             let data = self.ensure_approvals_loaded(&mut guard);
-            if data.files.contains(&normalized) {
+            if data
+                .files
+                .iter()
+                .any(|p| canonical_compare_key(p) == target_key)
+            {
                 return true;
             }
             data.roots.iter().cloned().collect()
@@ -713,9 +761,11 @@ pub fn without_macos_temp_firmlink(real_path: &Path) -> PathBuf {
         for root in ["/var/folders", "/tmp"] {
             let private_root = format!("/private{root}");
             if is_path_within_project(real_path, Path::new(&private_root))
-                && let Some(stripped) = real_path.to_str().and_then(|s| s.strip_prefix("/private"))
+                && let Some(raw) = real_path.to_str()
+                && raw.len() >= "/private".len()
+                && raw[.."/private".len()].eq_ignore_ascii_case("/private")
             {
-                return PathBuf::from(stripped);
+                return PathBuf::from(&raw["/private".len()..]);
             }
         }
     }
@@ -768,19 +818,40 @@ fn matches_approved_scope(
     false
 }
 
-fn resolve_real_candidate(root_path: &Path, real_root: &Path, candidate: &Path) -> PathBuf {
-    if let Ok(real) = fs::canonicalize(candidate) {
-        return real;
+fn resolve_real_candidate(
+    root_path: &Path,
+    real_root: &Path,
+    candidate: &Path,
+) -> Result<PathBuf, CapabilityErrorCode> {
+    match fs::canonicalize(candidate) {
+        Ok(real) => return Ok(real),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            // Dangling symlink: `canonicalize` returns NotFound, but `symlink_metadata` succeeds.
+            if !is_absent_entry(candidate) {
+                return Err(CapabilityErrorCode::EscapesRoot);
+            }
+        }
+        Err(_) => return Err(CapabilityErrorCode::EscapesRoot),
     }
+
     let mut probe = candidate.parent();
     while let Some(dir) = probe {
         if !is_path_within_project(dir, root_path) {
             break;
         }
-        if let Ok(real_probe) = fs::canonicalize(dir)
-            && let Ok(rel) = candidate.strip_prefix(dir)
-        {
-            return real_probe.join(rel);
+        match fs::canonicalize(dir) {
+            Ok(real_probe) => {
+                if let Ok(rel) = candidate.strip_prefix(dir) {
+                    return Ok(real_probe.join(rel));
+                }
+                return Err(CapabilityErrorCode::EscapesRoot);
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                if !is_absent_entry(dir) {
+                    return Err(CapabilityErrorCode::EscapesRoot);
+                }
+            }
+            Err(_) => return Err(CapabilityErrorCode::EscapesRoot),
         }
         if dir == root_path {
             break;
@@ -788,9 +859,9 @@ fn resolve_real_candidate(root_path: &Path, real_root: &Path, candidate: &Path) 
         probe = dir.parent();
     }
     if let Ok(rel) = candidate.strip_prefix(root_path) {
-        real_root.join(rel)
+        Ok(real_root.join(rel))
     } else {
-        candidate.to_path_buf()
+        Err(CapabilityErrorCode::EscapesRoot)
     }
 }
 
@@ -833,7 +904,59 @@ mod tests {
             Some(BlockedPathFamily::LinguaData)
         );
 
+        // Windows UNC device prefix normalization must preserve `\\server\share`.
+        assert_eq!(
+            strip_windows_device_prefix(r"\\?\UNC\server\share\dir").as_ref(),
+            r"\\server\share\dir"
+        );
+        assert_eq!(
+            strip_windows_device_prefix(r"\\?\C:\Users\dev").as_ref(),
+            r"C:\Users\dev"
+        );
+
+        #[cfg(target_os = "macos")]
+        {
+            assert_eq!(
+                sandbox.blocked_path_family(Path::new("/ETC/passwd")),
+                Some(BlockedPathFamily::System)
+            );
+            assert_eq!(
+                sandbox.blocked_path_family(Path::new("/system/Library")),
+                Some(BlockedPathFamily::System)
+            );
+            assert_eq!(
+                sandbox.blocked_path_family(&user_home_dir().join(".SSH").join("id_rsa")),
+                Some(BlockedPathFamily::Credentials)
+            );
+        }
+
         let _ = fs::remove_dir_all(&user_data);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn blocks_dangling_symlink_sandbox_escape() {
+        let user_data = make_temp_dir("lingua-dangling-userdata");
+        let project = make_temp_dir("lingua-dangling-proj");
+        let outside = make_temp_dir("lingua-dangling-outside");
+        let dangling_target = outside.join("should-never-be-created.txt");
+        std::os::unix::fs::symlink(&dangling_target, project.join("dangling.txt"))
+            .expect("create dangling symlink");
+
+        let sandbox = FsSandbox::new(&user_data);
+        let (root_id, _) = sandbox.mint_root(&project);
+
+        assert_eq!(
+            sandbox
+                .resolve_capability_path(&root_id, "dangling.txt")
+                .unwrap_err(),
+            CapabilityErrorCode::EscapesRoot
+        );
+        assert!(real_path_or_ancestor(&project.join("dangling.txt")).is_none());
+
+        let _ = fs::remove_dir_all(&user_data);
+        let _ = fs::remove_dir_all(&project);
+        let _ = fs::remove_dir_all(&outside);
     }
 
     #[test]

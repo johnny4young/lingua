@@ -28,6 +28,7 @@ const ALLOWED_QUICK_LAUNCHER_PRESETS: &[&str] = &[
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum IpcAction {
     None,
+    CancelClose,
     Quit(i32),
 }
 
@@ -43,6 +44,7 @@ pub struct DesktopState {
     pub smoke_probe: Option<SmokeProbeConfig>,
     pub allow_external_open: bool,
     pub smoke_probe_written: Arc<Mutex<bool>>,
+    consent_lock: Mutex<()>,
     pub fs: Arc<FsService>,
     pub git: Arc<GitService>,
     pub runners: Arc<RunnerService>,
@@ -101,6 +103,7 @@ impl DesktopState {
             smoke_probe,
             allow_external_open: true,
             smoke_probe_written: Arc::new(Mutex::new(false)),
+            consent_lock: Mutex::new(()),
             fs,
             git,
             runners,
@@ -130,6 +133,17 @@ impl DesktopState {
     pub fn plugins_dir(&self) -> PathBuf {
         self.user_data_dir.join("plugins")
     }
+
+    pub fn shutdown(&self) {
+        self.fs.watchers.stop_all();
+        self.git.stop_all();
+        self.terminal.stop_all();
+        self.lsp.stop_all();
+        self.local_mcp.stop_all();
+        self.runners.stop_all();
+        self.project_tests.stop_all();
+        self.http.stop_all();
+    }
 }
 
 pub fn desktop_platform_name() -> &'static str {
@@ -151,10 +165,51 @@ fn load_or_create_device_id(user_data_dir: &Path) -> String {
         }
     }
     let id = generate_uuid_v4();
-    if fs::create_dir_all(user_data_dir).is_ok() {
-        let _ = fs::write(&path, format!("{id}\n"));
-    }
+    let _ = write_private_file_atomic(&path, format!("{id}\n").as_bytes());
     id
+}
+
+/// Atomically write sensitive state files with `0o600` permissions on Unix and a unique temp name.
+pub fn write_private_file_atomic(target: &Path, bytes: &[u8]) -> Result<(), String> {
+    if let Some(parent) = target.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    let parent = target.parent().unwrap_or_else(|| Path::new("."));
+    let file_name = target
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("state");
+    let tmp_path = parent.join(format!(".{file_name}.{}.tmp", generate_uuid_v4()));
+
+    let write_res = (|| -> Result<(), String> {
+        use std::io::Write;
+        let mut opts = fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        let mut file = opts.open(&tmp_path).map_err(|e| e.to_string())?;
+        file.write_all(bytes).map_err(|e| e.to_string())?;
+        file.sync_all().map_err(|e| e.to_string())?;
+        drop(file);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&tmp_path, fs::Permissions::from_mode(0o600))
+                .map_err(|e| e.to_string())?;
+        }
+        fs::rename(&tmp_path, target).map_err(|e| e.to_string())?;
+        Ok(())
+    })();
+
+    if write_res.is_err() {
+        let _ = fs::remove_file(&tmp_path);
+    }
+    write_res
 }
 
 pub fn generate_uuid_v4() -> String {
@@ -273,10 +328,6 @@ fn write_consent_mirror(mirror_path: &Path, value: &str) -> Result<(), String> {
     if !matches!(value, "granted" | "declined" | "unset") {
         return Err(format!("Refusing to write unknown consent value: {value}"));
     }
-    if let Some(parent) = mirror_path.parent() {
-        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-    }
-    let tmp_path = mirror_path.with_extension(format!("json.{}.tmp", std::process::id()));
     let written_at = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
@@ -285,15 +336,7 @@ fn write_consent_mirror(mirror_path: &Path, value: &str) -> Result<(), String> {
         "{}\n",
         json!({ "telemetryConsent": value, "writtenAt": written_at })
     );
-    fs::write(&tmp_path, payload).map_err(|e| e.to_string())?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&tmp_path, fs::Permissions::from_mode(0o600))
-            .map_err(|e| e.to_string())?;
-    }
-    fs::rename(&tmp_path, mirror_path).map_err(|e| e.to_string())?;
-    Ok(())
+    write_private_file_atomic(mirror_path, payload.as_bytes())
 }
 
 /// Handle a raw JSON message posted from `window.ipc.postMessage(...)`.
@@ -371,7 +414,8 @@ fn handle_smoke_probe_report(state: &DesktopState, obj: &Map<String, Value>) -> 
 fn dispatch_send(state: &DesktopState, channel: &str, args: &[Value]) -> IpcAction {
     match channel {
         "app:force-close" => IpcAction::Quit(0),
-        "app:cancel-close" | "app:deep-link-renderer-ready" => IpcAction::None,
+        "app:cancel-close" => IpcAction::CancelClose,
+        "app:deep-link-renderer-ready" => IpcAction::None,
         "desktop-smoke:finish" => {
             if state.smoke_probe.is_none() {
                 return IpcAction::None;
@@ -442,6 +486,7 @@ fn dispatch_invoke(
             let value = args.first().and_then(Value::as_str);
             match value {
                 Some(v @ ("granted" | "declined" | "unset")) => {
+                    let _guard = state.consent_lock.lock().expect("consent mutex");
                     match write_consent_mirror(&state.consent_mirror_path(), v) {
                         Ok(()) => Ok(json!({ "ok": true })),
                         Err(message) => Ok(json!({
@@ -474,6 +519,7 @@ fn dispatch_invoke(
                 state.terminal.stop_for_root(root_id);
                 state.lsp.stop_for_root(root_id);
                 state.local_mcp.stop_for_root(root_id);
+                state.project_tests.stop_for_root(root_id);
             }
             state
                 .fs
@@ -490,7 +536,7 @@ fn dispatch_invoke(
             if !state.allow_external_open || reveal_path_in_os(&state.user_data_dir) {
                 Ok(json!({ "ok": true, "data": Value::Null }))
             } else {
-                Ok(json!({ "ok": false, "error": "open-failed" }))
+                Ok(json!({ "ok": false, "reason": "open-failed" }))
             }
         }
         _ => {
@@ -555,7 +601,7 @@ mod tests {
     }
 
     #[test]
-    fn handles_wave_one_app_env_license_secrets_updates_and_plugins() {
+    fn handles_core_app_env_license_secrets_updates_and_plugins() {
         let (state, dir) = test_state();
 
         let info = invoke(&state, 1, "app:get-info", json!([]));
@@ -581,7 +627,10 @@ mod tests {
 
         let license = invoke(&state, 5, "license:get-state", json!([]));
         assert_eq!(license["value"]["status"]["kind"], "free");
-        assert_eq!(license["value"]["serverSync"], "disabled");
+        assert!(matches!(
+            license["value"]["serverSync"].as_str(),
+            Some("disabled" | "unreachable")
+        ));
         assert_eq!(license["value"]["deviceId"], state.device_id);
 
         let updates = invoke(&state, 6, "updates:get-state", json!([]));

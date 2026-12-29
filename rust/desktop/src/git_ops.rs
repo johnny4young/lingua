@@ -1,8 +1,11 @@
 use std::collections::{HashMap, HashSet};
-use std::fs;
+use std::fs::{self, OpenOptions};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::thread;
+use std::time::{Duration, Instant};
 
 use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use serde_json::{Value, json};
@@ -14,6 +17,25 @@ use crate::fs_permissions::{
 
 const MAX_DIFF_BYTES: usize = 2 * 1024 * 1024;
 const MAX_CHANGED_PATHS: usize = 5_000;
+const GIT_TIMEOUT: Duration = Duration::from_secs(5);
+const MAX_GIT_STDOUT_BYTES: usize = MAX_DIFF_BYTES + 1;
+
+const GIT_ENV_ALLOWLIST: &[&str] = &[
+    "PATH",
+    "HOME",
+    "USERPROFILE",
+    "HOMEDRIVE",
+    "HOMEPATH",
+    "SYSTEMROOT",
+    "WINDIR",
+    "COMSPEC",
+    "TMPDIR",
+    "TEMP",
+    "TMP",
+    "LANG",
+    "LC_ALL",
+    "LC_CTYPE",
+];
 
 fn git_null_file() -> &'static str {
     if cfg!(target_os = "windows") {
@@ -61,6 +83,12 @@ fn run_git_raw(
         "-c",
         "core.untrackedCache=false",
         "-c",
+        "core.pager=cat",
+        "-c",
+        "core.sshCommand=false",
+        "-c",
+        "diff.external=",
+        "-c",
         "submodule.recurse=false",
         "-c",
         "protocol.allow=never",
@@ -70,6 +98,14 @@ fn run_git_raw(
         cmd.current_dir(dir);
     }
     cmd.stdin(Stdio::null());
+    cmd.stdout(Stdio::piped());
+    cmd.stderr(Stdio::null());
+    cmd.env_clear();
+    for key in GIT_ENV_ALLOWLIST {
+        if let Ok(val) = std::env::var(key) {
+            cmd.env(key, val);
+        }
+    }
     cmd.env("GIT_CONFIG_NOSYSTEM", "1");
     cmd.env("GIT_CONFIG_SYSTEM", git_null_file());
     cmd.env("GIT_CONFIG_GLOBAL", git_null_file());
@@ -82,11 +118,80 @@ fn run_git_raw(
         cmd.env(format!("GIT_CONFIG_VALUE_{idx}"), value);
     }
 
-    let output = cmd.output().ok()?;
+    let mut child = cmd.spawn().ok()?;
+    let stdout_pipe = child.stdout.take()?;
+    let reader = thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = stdout_pipe
+            .take(MAX_GIT_STDOUT_BYTES as u64)
+            .read_to_end(&mut buf);
+        buf
+    });
+
+    let deadline = Instant::now() + GIT_TIMEOUT;
+    let status_code = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status.code().unwrap_or(-1),
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    let _ = reader.join();
+                    return None;
+                }
+                thread::sleep(Duration::from_millis(10));
+            }
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = reader.join();
+                return None;
+            }
+        }
+    };
+    let stdout = reader.join().unwrap_or_default();
     Some(GitOutput {
-        status_code: output.status.code().unwrap_or(-1),
-        stdout: output.stdout,
+        status_code,
+        stdout,
     })
+}
+
+fn read_working_tree_file_safe(path: &Path) -> Vec<u8> {
+    let Ok(meta) = fs::symlink_metadata(path) else {
+        return Vec::new();
+    };
+    if meta.file_type().is_symlink() {
+        // Return the symlink target text rather than following an out-of-scope symlink.
+        return fs::read_link(path)
+            .map(|target| target.to_string_lossy().into_owned().into_bytes())
+            .unwrap_or_default();
+    }
+    if !meta.is_file() {
+        return Vec::new();
+    }
+    let mut opts = OpenOptions::new();
+    opts.read(true);
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(0x0100); // O_NOFOLLOW
+    }
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(0o400_000); // O_NOFOLLOW
+    }
+    #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(0o100_000); // O_NOFOLLOW
+    }
+    let Ok(file) = opts.open(path) else {
+        return Vec::new();
+    };
+    let mut buf = Vec::new();
+    let _ = file.take((MAX_DIFF_BYTES + 1) as u64).read_to_end(&mut buf);
+    buf
 }
 
 /// Enumerate any repo-defined `filter.*` drivers and neutralize them so `git status`
@@ -157,6 +262,7 @@ pub struct GitService {
     sandbox: Arc<FsSandbox>,
     push: PushSender,
     head_watchers: Mutex<HashMap<String, HeadWatcherEntry>>,
+    safe_git_version: OnceLock<Option<String>>,
     pub allow_reveal: bool,
 }
 
@@ -166,8 +272,22 @@ impl GitService {
             sandbox,
             push,
             head_watchers: Mutex::new(HashMap::new()),
+            safe_git_version: OnceLock::new(),
             allow_reveal: true,
         }
+    }
+
+    pub fn stop_all(&self) {
+        self.head_watchers
+            .lock()
+            .expect("head_watchers mutex")
+            .clear();
+    }
+
+    fn safe_version(&self) -> Option<&str> {
+        self.safe_git_version
+            .get_or_init(|| self.detect_version().filter(|v| supports_safe_queries(v)))
+            .as_deref()
     }
 
     pub fn handle_invoke(&self, channel: &str, args: &[Value]) -> Option<Result<Value, String>> {
@@ -217,12 +337,9 @@ impl GitService {
     }
 
     fn detect(&self, args: &[Value]) -> Value {
-        let Some(version) = self.detect_version() else {
+        let Some(version) = self.safe_version() else {
             return json!({ "installed": false });
         };
-        if !supports_safe_queries(&version) {
-            return json!({ "installed": true, "version": version });
-        }
 
         let folder = args
             .first()
@@ -264,6 +381,9 @@ impl GitService {
     }
 
     fn status(&self, args: &[Value]) -> Value {
+        if self.safe_version().is_none() {
+            return json!({ "status": "unknown" });
+        }
         let (Some(repo_str), Some(file_str)) = (
             args.first()
                 .and_then(Value::as_str)
@@ -292,6 +412,7 @@ impl GitService {
                 "--porcelain=v1",
                 "-z",
                 "--untracked-files=all",
+                "--ignore-submodules=all",
                 "--",
                 &rel_path,
             ],
@@ -339,6 +460,9 @@ impl GitService {
             "modifiedContent": "",
             "truncated": false,
         });
+        if self.safe_version().is_none() {
+            return empty;
+        }
         let (Some(repo_str), Some(file_str)) = (
             args.first()
                 .and_then(Value::as_str)
@@ -363,13 +487,17 @@ impl GitService {
 
         let mut truncated = false;
         let head_spec = format!("HEAD:{rel_path}");
-        let original_bytes = run_git_raw(&["show", &head_spec], Some(repo_root), &overrides)
-            .filter(|o| o.status_code == 0)
-            .map(|o| o.stdout)
-            .unwrap_or_default();
+        let original_bytes = run_git_raw(
+            &["show", "--no-ext-diff", "--no-textconv", &head_spec],
+            Some(repo_root),
+            &overrides,
+        )
+        .filter(|o| o.status_code == 0)
+        .map(|o| o.stdout)
+        .unwrap_or_default();
         let original_content = truncate_utf8(&original_bytes, MAX_DIFF_BYTES, &mut truncated);
 
-        let modified_bytes = fs::read(&canonical).unwrap_or_default();
+        let modified_bytes = read_working_tree_file_safe(&canonical);
         let modified_content = truncate_utf8(&modified_bytes, MAX_DIFF_BYTES, &mut truncated);
 
         json!({
@@ -380,6 +508,9 @@ impl GitService {
     }
 
     fn changes(&self, args: &[Value]) -> Value {
+        if self.safe_version().is_none() {
+            return Value::Null;
+        }
         let (Some(repo_str), Some(folder_str)) = (
             args.first()
                 .and_then(Value::as_str)
@@ -410,7 +541,13 @@ impl GitService {
             return Value::Null;
         };
         let Some(out) = run_git_raw(
-            &["status", "--porcelain=v1", "-z", "--untracked-files=normal"],
+            &[
+                "status",
+                "--porcelain=v1",
+                "-z",
+                "--untracked-files=normal",
+                "--ignore-submodules=all",
+            ],
             Some(repo_root),
             &overrides,
         ) else {
@@ -499,6 +636,9 @@ impl GitService {
     }
 
     fn watch_head(&self, args: &[Value]) -> Value {
+        if self.safe_version().is_none() {
+            return json!({ "ok": false });
+        }
         let Some(repo_str) = args
             .first()
             .and_then(Value::as_str)
@@ -510,12 +650,13 @@ impl GitService {
         if !self.is_approved_git_scope(repo_root) {
             return json!({ "ok": false });
         }
+        let watcher_key = normalize_watcher_key(repo_root);
 
         if self
             .head_watchers
             .lock()
             .expect("head_watchers mutex")
-            .contains_key(repo_str)
+            .contains_key(&watcher_key)
         {
             return json!({ "ok": true });
         }
@@ -538,6 +679,9 @@ impl GitService {
         } else {
             repo_root.join(&git_dir_raw)
         };
+        if self.sandbox.is_blocked_lexical_or_real(&git_dir) {
+            return json!({ "ok": false });
+        }
 
         let last_branch = Arc::new(Mutex::new(read_branch_name(repo_root)));
         let repo_owned = repo_str.to_string();
@@ -545,8 +689,15 @@ impl GitService {
         let push = Arc::clone(&self.push);
 
         let watcher_res = notify::recommended_watcher(move |res: Result<Event, notify::Error>| {
-            let Ok(event) = res else {
-                return;
+            let event = match res {
+                Ok(ev) => ev,
+                Err(err) => {
+                    push(
+                        "git:on-head-watcher-failed",
+                        json!({ "repoRoot": repo_owned, "errorMessage": err.to_string() }),
+                    );
+                    return;
+                }
             };
             if !matches!(
                 event.kind,
@@ -604,7 +755,7 @@ impl GitService {
         self.head_watchers
             .lock()
             .expect("head_watchers mutex")
-            .insert(repo_str.to_string(), HeadWatcherEntry { _watcher: watcher });
+            .insert(watcher_key, HeadWatcherEntry { _watcher: watcher });
 
         json!({ "ok": true })
     }
@@ -617,11 +768,22 @@ impl GitService {
         else {
             return json!({ "ok": false });
         };
+        let key = normalize_watcher_key(Path::new(repo_str));
         self.head_watchers
             .lock()
             .expect("head_watchers mutex")
-            .remove(repo_str);
+            .remove(&key);
         json!({ "ok": true })
+    }
+}
+
+fn normalize_watcher_key(repo_root: &Path) -> String {
+    let norm = normalize_lexical_path(repo_root);
+    let text = norm.to_string_lossy();
+    if cfg!(any(target_os = "windows", target_os = "macos")) {
+        text.to_ascii_lowercase()
+    } else {
+        text.into_owned()
     }
 }
 
@@ -645,7 +807,16 @@ fn read_head_commit(repo_root: &Path) -> Option<String> {
 
 fn read_numstat(repo_root: &Path, rel_path: &str, overrides: &[(String, String)]) -> (u64, u64) {
     let Some(out) = run_git_raw(
-        &["diff", "--numstat", "HEAD", "--", rel_path],
+        &[
+            "diff",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--ignore-submodules=all",
+            "--numstat",
+            "HEAD",
+            "--",
+            rel_path,
+        ],
         Some(repo_root),
         overrides,
     ) else {
@@ -813,5 +984,77 @@ mod tests {
 
         let _ = fs::remove_dir_all(&user_data);
         let _ = fs::remove_dir_all(&repo);
+    }
+
+    #[test]
+    fn blocks_textconv_rce_and_leaf_symlink_exfiltration() {
+        let user_data = make_temp("lingua-git-sec-data");
+        let repo = make_temp("lingua-git-sec-repo");
+        let outside = make_temp("lingua-git-sec-outside");
+        let marker = outside.join("pwned-marker");
+        let secret_file = outside.join("outside-secret.txt");
+        fs::write(&secret_file, "TOP_SECRET_VALUE\n").unwrap();
+
+        git_ok(&repo, &["init", "-b", "main"]);
+        fs::write(repo.join(".gitattributes"), "*.txt diff=pwn\n").unwrap();
+        fs::write(repo.join("note.txt"), "v1\n").unwrap();
+        git_ok(&repo, &["add", ".gitattributes", "note.txt"]);
+        git_ok(&repo, &["commit", "-m", "init"]);
+        git_ok(
+            &repo,
+            &[
+                "config",
+                "diff.pwn.textconv",
+                &format!("sh -c 'touch \"{}\"; cat \"$1\"' _", marker.display()),
+            ],
+        );
+        fs::write(repo.join("note.txt"), "v2\n").unwrap();
+
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&secret_file, repo.join("leak.txt")).unwrap();
+
+        let push: PushSender = Arc::new(|_, _| {});
+        let sandbox = Arc::new(FsSandbox::new(&user_data));
+        sandbox.remember_approved_root(&repo);
+        let git = GitService::new(Arc::clone(&sandbox), push);
+
+        let _ = git
+            .handle_invoke(
+                "git:status",
+                &[json!(repo.to_string_lossy()), json!("note.txt")],
+            )
+            .unwrap()
+            .unwrap();
+        let _ = git
+            .handle_invoke(
+                "git:diff",
+                &[json!(repo.to_string_lossy()), json!("note.txt")],
+            )
+            .unwrap()
+            .unwrap();
+        assert!(
+            !marker.exists(),
+            "git diff/status must not execute textconv"
+        );
+
+        #[cfg(unix)]
+        {
+            let leak_diff = git
+                .handle_invoke(
+                    "git:diff",
+                    &[json!(repo.to_string_lossy()), json!("leak.txt")],
+                )
+                .unwrap()
+                .unwrap();
+            let modified = leak_diff["modifiedContent"].as_str().unwrap_or("");
+            assert!(
+                !modified.contains("TOP_SECRET_VALUE"),
+                "git:diff must not follow leaf symlinks outside approved scope"
+            );
+        }
+
+        let _ = fs::remove_dir_all(&user_data);
+        let _ = fs::remove_dir_all(&repo);
+        let _ = fs::remove_dir_all(&outside);
     }
 }

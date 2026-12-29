@@ -1,11 +1,13 @@
 use std::collections::{HashMap, HashSet};
 use std::io::Read;
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, ToSocketAddrs};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
 use serde_json::{Value, json};
+use ureq::unversioned::resolver::{DefaultResolver, ResolvedSocketAddrs, Resolver};
+use ureq::unversioned::transport::{DefaultConnector, NextTimeout};
 use url::Url;
 
 use crate::fs_ops::{PushSender, base64_encode, system_time_to_iso};
@@ -15,6 +17,7 @@ const MAX_RESPONSE_BODY_BYTES: usize = 4 * 1_048_576;
 const DEFAULT_REQUEST_TIMEOUT_MS: u64 = 30_000;
 const MAX_REQUEST_TIMEOUT_MS: u64 = 5 * 60 * 1_000;
 const MAX_REDIRECTS: u32 = 10;
+const STREAM_POLL_TIMEOUT: Duration = Duration::from_millis(250);
 
 const ALLOWED_METHODS: &[&str] = &["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"];
 
@@ -29,6 +32,48 @@ const BASELINE_SENSITIVE_HEADERS: &[&str] = &[
     "x-xsrf-token",
 ];
 
+#[derive(Debug)]
+struct PinnedSafeResolver {
+    allow_private_hosts: bool,
+    blocked: Arc<AtomicBool>,
+}
+
+impl Resolver for PinnedSafeResolver {
+    fn resolve(
+        &self,
+        uri: &ureq::http::Uri,
+        config: &ureq::config::Config,
+        timeout: NextTimeout,
+    ) -> Result<ResolvedSocketAddrs, ureq::Error> {
+        if !self.allow_private_hosts
+            && let Some(host) = uri.host()
+            && is_blocked_hostname(host)
+        {
+            self.blocked.store(true, Ordering::SeqCst);
+            return Err(ureq::Error::Io(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "Private or loopback host blocked by policy.",
+            )));
+        }
+        let addrs = DefaultResolver::default().resolve(uri, config, timeout)?;
+        if !self.allow_private_hosts {
+            if addrs.is_empty() {
+                return Err(ureq::Error::HostNotFound);
+            }
+            for addr in addrs.iter() {
+                if is_private_ip(addr.ip()) {
+                    self.blocked.store(true, Ordering::SeqCst);
+                    return Err(ureq::Error::Io(std::io::Error::new(
+                        std::io::ErrorKind::PermissionDenied,
+                        "Host resolves to a private or loopback IP blocked by policy.",
+                    )));
+                }
+            }
+        }
+        Ok(addrs)
+    }
+}
+
 pub struct HttpService {
     push: PushSender,
     active_runs: Mutex<HashMap<String, Arc<AtomicBool>>>,
@@ -39,6 +84,13 @@ impl HttpService {
         Self {
             push,
             active_runs: Mutex::new(HashMap::new()),
+        }
+    }
+
+    pub fn stop_all(&self) {
+        let mut guard = self.active_runs.lock().expect("http active_runs mutex");
+        for (_, flag) in guard.drain() {
+            flag.store(true, Ordering::SeqCst);
         }
     }
 
@@ -93,6 +145,10 @@ impl HttpService {
             .and_then(Value::as_u64)
             .map(|v| (v as usize).clamp(1, MAX_RESPONSE_BODY_BYTES))
             .unwrap_or(MAX_RESPONSE_BODY_BYTES);
+        let max_stream_messages = opts_obj
+            .get("maxStreamMessages")
+            .and_then(Value::as_u64)
+            .map(|v| (v as usize).clamp(1, 100_000));
         let delta_progress = opts_obj.get("progress").and_then(Value::as_str) == Some("delta");
 
         let request_id = req_obj
@@ -154,6 +210,7 @@ impl HttpService {
             allow_private_hosts,
             &user_sensitive_headers,
             max_response_bytes,
+            max_stream_messages,
             delta_progress,
             Duration::from_millis(timeout_ms),
             &cancel_flag,
@@ -182,6 +239,7 @@ impl HttpService {
         allow_private_hosts: bool,
         user_sensitive_headers: &[String],
         max_response_bytes: usize,
+        max_stream_messages: Option<usize>,
         delta_progress: bool,
         timeout: Duration,
         cancel_flag: &AtomicBool,
@@ -192,7 +250,7 @@ impl HttpService {
             Err(msg) => return error_response(transport, "network-error", raw_url, 0, &msg),
         };
 
-        let mut headers = collect_request_headers(req_obj);
+        let (mut headers, api_key_header) = collect_request_headers(req_obj);
         let (body_bytes, default_content_type) = match extract_request_body(req_obj) {
             Ok(pair) => pair,
             Err(msg) => {
@@ -213,13 +271,16 @@ impl HttpService {
             headers.push(("Content-Type".to_string(), ct.to_string()));
         }
 
-        let agent = ureq::Agent::config_builder()
-            .timeout_global(Some(timeout))
-            .max_redirects(0)
-            .http_status_as_error(false)
-            .build()
-            .new_agent();
+        let mut cross_origin_strip: HashSet<String> = BASELINE_SENSITIVE_HEADERS
+            .iter()
+            .map(|s| (*s).to_string())
+            .chain(user_sensitive_headers.iter().cloned())
+            .collect();
+        if let Some(ref key_header) = api_key_header {
+            cross_origin_strip.insert(key_header.to_ascii_lowercase());
+        }
 
+        let deadline = started + timeout;
         let mut current_method = method.to_string();
         let mut current_body = body_bytes;
         let mut redirects = 0u32;
@@ -235,15 +296,34 @@ impl HttpService {
                     "Request cancelled.",
                 );
             }
-            if !allow_private_hosts && let Err(reason) = validate_public_host(&current_url) {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
                 return error_response(
                     transport,
-                    "network-error",
+                    "timeout",
                     raw_url,
                     started.elapsed().as_millis() as u64,
-                    &reason,
+                    "Request timed out.",
                 );
             }
+
+            let blocked_flag = Arc::new(AtomicBool::new(false));
+            let config = ureq::Agent::config_builder()
+                .timeout_connect(Some(remaining))
+                .timeout_send_request(Some(remaining))
+                .timeout_recv_response(Some(remaining))
+                .timeout_recv_body(Some(STREAM_POLL_TIMEOUT.min(remaining)))
+                .max_redirects(0)
+                .http_status_as_error(false)
+                .build();
+            let agent = ureq::Agent::with_parts(
+                config,
+                DefaultConnector::default(),
+                PinnedSafeResolver {
+                    allow_private_hosts,
+                    blocked: Arc::clone(&blocked_flag),
+                },
+            );
 
             let resp_res = send_single_hop(
                 &agent,
@@ -264,12 +344,17 @@ impl HttpService {
                     );
                 }
                 Err(err) => {
+                    let msg = if blocked_flag.load(Ordering::SeqCst) {
+                        "Private or loopback host blocked by policy.".to_string()
+                    } else {
+                        err.to_string()
+                    };
                     return error_response(
                         transport,
                         "network-error",
                         raw_url,
                         started.elapsed().as_millis() as u64,
-                        &err.to_string(),
+                        &msg,
                     );
                 }
             };
@@ -300,16 +385,17 @@ impl HttpService {
                     }
                 };
                 if next_url.origin() != current_url.origin() {
-                    headers.retain(|(k, _)| {
-                        !k.eq_ignore_ascii_case("authorization")
-                            && !k.eq_ignore_ascii_case("cookie")
-                    });
+                    headers.retain(|(k, _)| !cross_origin_strip.contains(&k.to_ascii_lowercase()));
                 }
-                if status_code == 303
-                    || ((status_code == 301 || status_code == 302) && current_method == "POST")
-                {
+                let drop_body = (status_code == 303 && current_method != "HEAD")
+                    || ((status_code == 301 || status_code == 302) && current_method == "POST");
+                if drop_body {
                     current_method = "GET".to_string();
                     current_body = None;
+                    headers.retain(|(k, _)| {
+                        !k.eq_ignore_ascii_case("content-type")
+                            && !k.eq_ignore_ascii_case("content-length")
+                    });
                 }
                 current_url = next_url;
                 redirects += 1;
@@ -352,7 +438,7 @@ impl HttpService {
                 if !redacted_headers.contains(&lower) {
                     redacted_headers.push(lower.clone());
                 }
-                "[REDACTED]".to_string()
+                "<redacted>".to_string()
             } else {
                 val.to_str().unwrap_or("").to_string()
             };
@@ -369,6 +455,7 @@ impl HttpService {
         let mut size_bytes = 0usize;
         let mut too_large = false;
         let mut message_count = 0usize;
+        let mut sse_tail: Vec<u8> = Vec::new();
         let mut chunk = [0u8; 8192];
 
         loop {
@@ -379,6 +466,15 @@ impl HttpService {
                     raw_url,
                     started.elapsed().as_millis() as u64,
                     "Request cancelled.",
+                );
+            }
+            if Instant::now() >= deadline {
+                return error_response(
+                    transport,
+                    "timeout",
+                    raw_url,
+                    started.elapsed().as_millis() as u64,
+                    "Request timed out.",
                 );
             }
             match reader.read(&mut chunk) {
@@ -393,8 +489,17 @@ impl HttpService {
                     }
                     body_buf.extend_from_slice(&chunk[..n]);
                     if transport == "sse" {
+                        let mut combined = sse_tail;
+                        combined.extend_from_slice(&chunk[..n]);
+                        let combined_str = String::from_utf8_lossy(&combined);
+                        let normalized = combined_str.replace("\r\n", "\n");
+                        let added = normalized.matches("\n\n").count();
+                        message_count += added;
+                        sse_tail = combined
+                            .get(combined.len().saturating_sub(3)..)
+                            .unwrap_or(&[])
+                            .to_vec();
                         let text_chunk = String::from_utf8_lossy(&chunk[..n]).into_owned();
-                        message_count += text_chunk.matches("\n\n").count();
                         let progress_body = if delta_progress {
                             text_chunk
                         } else {
@@ -414,9 +519,31 @@ impl HttpService {
                                 "contentType": content_type,
                             }),
                         );
+                        if let Some(cap) = max_stream_messages
+                            && message_count >= cap
+                        {
+                            too_large = true;
+                            break;
+                        }
                     }
                 }
-                Err(_) => break,
+                Err(err)
+                    if matches!(
+                        err.kind(),
+                        std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
+                    ) =>
+                {
+                    continue;
+                }
+                Err(err) => {
+                    return error_response(
+                        transport,
+                        "network-error",
+                        raw_url,
+                        started.elapsed().as_millis() as u64,
+                        &err.to_string(),
+                    );
+                }
             }
         }
 
@@ -542,8 +669,11 @@ fn parse_http_url(raw: &str) -> Result<Url, String> {
     Ok(parsed)
 }
 
-fn collect_request_headers(req_obj: &serde_json::Map<String, Value>) -> Vec<(String, String)> {
+fn collect_request_headers(
+    req_obj: &serde_json::Map<String, Value>,
+) -> (Vec<(String, String)>, Option<String>) {
     let mut headers = Vec::new();
+    let mut api_key_header = None;
     if let Some(arr) = req_obj.get("headers").and_then(Value::as_array) {
         for item in arr {
             let enabled = item.get("enabled").and_then(Value::as_bool).unwrap_or(true);
@@ -589,14 +719,16 @@ fn collect_request_headers(req_obj: &serde_json::Map<String, Value>) -> Vec<(Str
                 if let Some(val) = auth.get("apiKeyValue").and_then(Value::as_str)
                     && !val.is_empty()
                 {
-                    headers.push((header_name.trim().to_string(), val.to_string()));
+                    let trimmed = header_name.trim().to_string();
+                    api_key_header = Some(trimmed.clone());
+                    headers.push((trimmed, val.to_string()));
                 }
             }
             _ => {}
         }
     }
 
-    headers
+    (headers, api_key_header)
 }
 
 fn extract_request_body(
@@ -622,35 +754,13 @@ fn extract_request_body(
     Ok((Some(content.as_bytes().to_vec()), default_ct))
 }
 
-fn validate_public_host(url: &Url) -> Result<(), String> {
-    let host = url
-        .host_str()
-        .ok_or_else(|| "URL is missing host.".to_string())?;
-    let lower = host.to_ascii_lowercase();
-    if lower == "localhost" || lower.ends_with(".localhost") || lower.ends_with(".local") {
-        return Err("Private or loopback host blocked by policy.".to_string());
-    }
-    let port = url.port_or_known_default().unwrap_or(80);
-    if let Ok(ip) = host.trim_matches(['[', ']']).parse::<IpAddr>() {
-        if is_private_ip(ip) {
-            return Err("Private or loopback IP blocked by policy.".to_string());
-        }
-        return Ok(());
-    }
-    let addrs = (host, port)
-        .to_socket_addrs()
-        .map_err(|e| format!("DNS resolution failed: {e}"))?;
-    let mut saw_any = false;
-    for addr in addrs {
-        saw_any = true;
-        if is_private_ip(addr.ip()) {
-            return Err("Host resolves to a private or loopback IP blocked by policy.".to_string());
-        }
-    }
-    if !saw_any {
-        return Err("Host resolved to no addresses.".to_string());
-    }
-    Ok(())
+fn is_blocked_hostname(host: &str) -> bool {
+    let trimmed = host.trim_end_matches('.').to_ascii_lowercase();
+    trimmed == "localhost"
+        || trimmed.ends_with(".localhost")
+        || trimmed.ends_with(".local")
+        || trimmed == "ip6-localhost"
+        || trimmed == "ip6-loopback"
 }
 
 fn is_private_ip(ip: IpAddr) -> bool {
@@ -661,26 +771,45 @@ fn is_private_ip(ip: IpAddr) -> bool {
 }
 
 fn is_private_ipv4(ip: Ipv4Addr) -> bool {
-    let [a, b, _, _] = ip.octets();
-    ip.is_loopback()
-        || ip.is_private()
-        || ip.is_link_local()
-        || ip.is_unspecified()
-        || ip.is_broadcast()
-        || ip.is_multicast()
-        || (a == 100 && (64..=127).contains(&b))
+    let [a, b, c, _] = ip.octets();
+    a == 0 // 0.0.0.0/8 "this network"
+        || ip.is_loopback() // 127.0.0.0/8
+        || ip.is_private() // 10/8, 172.16/12, 192.168/16
+        || ip.is_link_local() // 169.254.0.0/16
+        || (a == 100 && (64..=127).contains(&b)) // 100.64.0.0/10 CGNAT
+        || (a == 192 && b == 0 && c == 0) // 192.0.0.0/24 IETF protocol assignments
+        || (a == 192 && b == 0 && c == 2) // 192.0.2.0/24 TEST-NET-1
+        || (a == 198 && (18..=19).contains(&b)) // 198.18.0.0/15 benchmarking
+        || (a == 198 && b == 51 && c == 100) // 198.51.100.0/24 TEST-NET-2
+        || (a == 203 && b == 0 && c == 113) // 203.0.113.0/24 TEST-NET-3
+        || a >= 224 // multicast (224/4), reserved (240/4), broadcast
 }
 
 fn is_private_ipv6(ip: Ipv6Addr) -> bool {
     if let Some(mapped) = ip.to_ipv4_mapped() {
         return is_private_ipv4(mapped);
     }
-    let seg0 = ip.segments()[0];
-    ip.is_loopback()
-        || ip.is_unspecified()
-        || ip.is_multicast()
-        || (seg0 & 0xfe00) == 0xfc00
-        || (seg0 & 0xffc0) == 0xfe80
+    let seg = ip.segments();
+    // Only allow global unicast `2000::/3`, excluding Teredo (`2001::/32`),
+    // ORCHID (`2001:10::/28`, `2001:20::/28`), documentation (`2001:db8::/32`),
+    // and 6to4 (`2002::/16`). Everything outside `2000::/3` (loopback `::1`,
+    // IPv4-compatible `::a.b.c.d`, NAT64 `64:ff9b::/96`, ULA `fc00::/7`,
+    // link-local `fe80::/10`, site-local `fec0::/10`, multicast `ff00::/8`) is blocked.
+    if (seg[0] & 0xe000) != 0x2000 {
+        return true;
+    }
+    if seg[0] == 0x2001
+        && (seg[1] == 0x0000
+            || seg[1] == 0x0db8
+            || (seg[1] & 0xfff0) == 0x0010
+            || (seg[1] & 0xfff0) == 0x0020)
+    {
+        return true;
+    }
+    if seg[0] == 0x2002 {
+        return true;
+    }
+    false
 }
 
 fn error_response(
@@ -790,7 +919,7 @@ mod tests {
                 .as_str()
                 .unwrap()
                 .eq_ignore_ascii_case("set-cookie")
-                && h["value"] == "[REDACTED]"
+                && h["value"] == "<redacted>"
                 && h["redacted"] == true
         }));
         assert!(headers.iter().any(
@@ -800,5 +929,123 @@ mod tests {
         ));
 
         server.join().expect("server thread");
+    }
+
+    #[test]
+    fn blocks_special_ipv4_ipv6_ranges_strips_cross_origin_secrets_and_cancels_sse() {
+        for addr in [
+            "0.0.0.1",
+            "100.64.0.1",
+            "169.254.169.254",
+            "240.0.0.1",
+            "::127.0.0.1",
+            "::ffff:127.0.0.1",
+            "64:ff9b::169.254.169.254",
+            "2002:a9fe:a9fe::1",
+            "2001::1",
+            "2001:db8::1",
+            "fec0::1",
+        ] {
+            let ip: IpAddr = addr.parse().unwrap();
+            assert!(is_private_ip(ip), "expected private/blocked for {addr}");
+        }
+        assert!(!is_private_ip("93.184.216.34".parse().unwrap()));
+        assert!(!is_private_ip("2606:2800:220:1::248".parse().unwrap()));
+        assert!(is_blocked_hostname("localhost."));
+
+        // Cross-origin redirect strips custom API key + userSensitiveHeaders.
+        let target_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let target_addr = target_listener.local_addr().unwrap();
+        let redir_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let redir_addr = redir_listener.local_addr().unwrap();
+
+        let t1 = thread::spawn(move || {
+            let (mut s, _) = redir_listener.accept().unwrap();
+            let mut buf = [0u8; 2048];
+            let _ = s.read(&mut buf);
+            let reply = format!(
+                "HTTP/1.1 302 Found\r\nLocation: http://{target_addr}/final\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            );
+            s.write_all(reply.as_bytes()).unwrap();
+        });
+        let t2 = thread::spawn(move || {
+            let (mut s, _) = target_listener.accept().unwrap();
+            let mut buf = [0u8; 2048];
+            let n = s.read(&mut buf).unwrap();
+            let req = String::from_utf8_lossy(&buf[..n]).to_ascii_lowercase();
+            assert!(!req.contains("x-my-api-key"));
+            assert!(!req.contains("x-secret-user"));
+            assert!(!req.contains("proxy-authorization"));
+            let reply = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok";
+            s.write_all(reply.as_bytes()).unwrap();
+        });
+
+        let push: PushSender = Arc::new(|_, _| {});
+        let svc = Arc::new(HttpService::new(push));
+        let res = svc
+            .handle_invoke(
+                "http:execute",
+                &[
+                    json!("redir-1"),
+                    json!({
+                        "version": 1,
+                        "id": "r-redir",
+                        "method": "GET",
+                        "url": format!("http://{redir_addr}/start"),
+                        "headers": [
+                            { "name": "X-Secret-User", "value": "topsecret", "enabled": true },
+                            { "name": "Proxy-Authorization", "value": "Basic abc", "enabled": true }
+                        ],
+                        "auth": { "kind": "apiKey", "apiKeyHeader": "X-My-API-Key", "apiKeyValue": "k123" }
+                    }),
+                    json!({ "allowPrivateHosts": true, "userSensitiveHeaders": ["x-secret-user"] }),
+                ],
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(res["status"], 200);
+        t1.join().unwrap();
+        t2.join().unwrap();
+
+        // Cancelling a silent SSE stream returns promptly (<1.5s).
+        let sse_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let sse_addr = sse_listener.local_addr().unwrap();
+        let sse_server = thread::spawn(move || {
+            if let Ok((mut s, _)) = sse_listener.accept() {
+                let mut buf = [0u8; 1024];
+                let _ = s.read(&mut buf);
+                let _ = s.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n");
+                thread::sleep(Duration::from_secs(3));
+            }
+        });
+        let svc_cancel = Arc::clone(&svc);
+        let cancel_handle = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(120));
+            let _ = svc_cancel.handle_invoke("http:cancel", &[json!("sse-1")]);
+        });
+        let t0 = Instant::now();
+        let sse_res = svc
+            .handle_invoke(
+                "http:execute",
+                &[
+                    json!("sse-1"),
+                    json!({
+                        "version": 1,
+                        "id": "r-sse",
+                        "transport": "sse",
+                        "method": "GET",
+                        "url": format!("http://{sse_addr}/events"),
+                        "headers": [],
+                        "timeoutMs": 10000
+                    }),
+                    json!({ "allowPrivateHosts": true, "userSensitiveHeaders": [] }),
+                ],
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(sse_res["kind"], "network-error");
+        assert!(t0.elapsed() < Duration::from_millis(1500));
+        cancel_handle.join().unwrap();
+        drop(sse_server);
     }
 }

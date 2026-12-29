@@ -290,7 +290,11 @@ This project uses Electron's secure preload + IPC model:
 - `ipcRenderer.invoke(...)` / `ipcMain.handle(...)`
 - `ipcRenderer.on(...)` for push-style change events
 
-The bridge is defined in [`src/preload/index.ts`](../src/preload/index.ts).
+The shared `window.lingua` bridge is defined in
+[`src/shared/desktopBridge.ts`](../src/shared/desktopBridge.ts). Electron binds
+it through [`src/preload/index.ts`](../src/preload/index.ts), while the native
+Rust desktop shell bundles [`src/preload/wryBridgeEntry.ts`](../src/preload/wryBridgeEntry.ts)
+into `rust/desktop/src/wry-bridge.js` via `scripts/build-rust-desktop-bridge.mjs`.
 
 The handlers are registered from [`src/main/index.ts`](../src/main/index.ts)
 through the thin [`src/main/ipc/fileSystem.ts`](../src/main/ipc/fileSystem.ts)
@@ -3183,8 +3187,10 @@ Follow this path:
    [`src/shared/ipcContract.ts`](../src/shared/ipcContract.ts); preload and
    main both type-check against it (see
    [Typed IPC contract](#typed-ipc-contract-single-source-of-truth)).
-2. Expose it in [`src/preload/index.ts`](../src/preload/index.ts) and mirror the
-   method in [`src/types.d.ts`](../src/types.d.ts).
+2. Expose it in [`src/shared/desktopBridge.ts`](../src/shared/desktopBridge.ts)
+   (regenerating `rust/desktop/src/wry-bridge.js` via
+   `node scripts/build-rust-desktop-bridge.mjs`) and mirror the method in
+   [`src/types.d.ts`](../src/types.d.ts).
 3. Parse its arguments in
    [`src/main/ipc/fs/fsArgs.ts`](../src/main/ipc/fs/fsArgs.ts) and implement the handler in the closest focused group under
    [`src/main/ipc/fs/`](../src/main/ipc/fs/) (`fsOperations` for ordinary

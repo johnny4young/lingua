@@ -1,3 +1,6 @@
+import { execFileSync } from 'node:child_process';
+import path from 'node:path';
+
 import { describe, expect, it, vi } from 'vitest';
 
 import {
@@ -5,9 +8,12 @@ import {
   decodeWireValue,
   encodeWireValue,
   installWryDesktopBridge,
+  isAllowedWryDesktopOrigin,
   type WryHostMessage,
   type WryWindowLike,
 } from '../../src/shared/wryDesktopTransport';
+
+const repoRoot = path.resolve(__dirname, '../..');
 
 describe('wryDesktopTransport', () => {
   it('round-trips invoke responses, errors, fire-and-forget sends, and push subscriptions', async () => {
@@ -91,5 +97,69 @@ describe('wryDesktopTransport', () => {
 
     fakeWindow.__linguaDesktopReceive!({ kind: 'response', id: req.id, ok: true, value: {} });
     await expect(pending).resolves.toEqual({});
+  });
+
+  it('rejects invoke promises instead of hanging on malformed __linguaBytes payloads and preserves __proto__ as an own property', async () => {
+    const { transport, receive } = createWryDesktopTransport(() => {});
+
+    const badBytesPromise = transport.invoke('app:get-info');
+    receive({ kind: 'response', id: 1, ok: true, value: { __linguaBytes: '!!!not-base64!!!' } });
+    await expect(badBytesPromise).rejects.toThrow();
+
+    const parsedProto = JSON.parse('{"__proto__":{"polluted":true},"safe":1}') as unknown;
+    const decoded = decodeWireValue(parsedProto) as Record<string, unknown>;
+    expect(Object.getPrototypeOf(decoded)).toBe(Object.prototype);
+    expect(Object.prototype.hasOwnProperty.call(decoded, '__proto__')).toBe(true);
+    expect((decoded as { polluted?: unknown }).polluted).toBeUndefined();
+
+    const encoded = encodeWireValue(parsedProto) as Record<string, unknown>;
+    expect(Object.getPrototypeOf(encoded)).toBe(Object.prototype);
+    expect(Object.prototype.hasOwnProperty.call(encoded, '__proto__')).toBe(true);
+
+    const large = new Uint8Array(40_000);
+    for (let i = 0; i < large.length; i += 1) large[i] = i & 0xff;
+    const roundTripped = decodeWireValue(
+      JSON.parse(JSON.stringify(encodeWireValue({ empty: new Uint8Array(0), large })))
+    ) as { empty: Uint8Array; large: Uint8Array };
+    expect(roundTripped.empty.length).toBe(0);
+    expect(roundTripped.large.length).toBe(large.length);
+    expect(roundTripped.large[39_999]).toBe(large[39_999]);
+  });
+
+  it('isolates throwing push listeners and rejects bridge installation on untrusted origins', () => {
+    const { transport, receive } = createWryDesktopTransport(() => {});
+    const seen: unknown[] = [];
+    transport.on('updates:state-changed', () => {
+      throw new Error('listener boom');
+    });
+    transport.on('updates:state-changed', (payload) => seen.push(payload));
+
+    receive({
+      kind: 'push',
+      channel: 'updates:state-changed',
+      payload: { status: 'idle', supported: false, enabled: false, message: '' },
+    });
+    expect(seen).toHaveLength(1);
+
+    expect(isAllowedWryDesktopOrigin('app://lingua')).toBe(true);
+    expect(isAllowedWryDesktopOrigin('http://app.localhost')).toBe(true);
+    expect(isAllowedWryDesktopOrigin('https://evil.example')).toBe(false);
+
+    const untrustedWindow: WryWindowLike = {
+      location: { origin: 'https://evil.example' },
+      ipc: { postMessage: vi.fn() },
+    };
+    expect(installWryDesktopBridge(untrustedWindow)).toBeNull();
+    expect(untrustedWindow.lingua).toBeUndefined();
+  });
+
+  it('keeps rust/desktop/src/wry-bridge.js in sync with the TypeScript bridge sources', () => {
+    expect(() =>
+      execFileSync(
+        process.execPath,
+        [path.join(repoRoot, 'scripts/build-rust-desktop-bridge.mjs'), '--check'],
+        { cwd: repoRoot, stdio: 'pipe' }
+      )
+    ).not.toThrow();
   });
 });
