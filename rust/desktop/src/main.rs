@@ -16,6 +16,7 @@ mod terminal_ops;
 use std::borrow::Cow;
 use std::env;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, mpsc};
 use std::thread;
 use std::time::Duration;
@@ -228,7 +229,6 @@ const MAX_CONCURRENT_IPC_WORKERS: usize = 32;
 enum UserEvent {
     DeliverJs(String),
     RunMainThread(Box<dyn FnOnce() + Send>),
-    CancelClose,
     Exit(i32),
 }
 
@@ -305,10 +305,8 @@ fn parse_launch_options() -> Result<LaunchOptions, String> {
 }
 
 fn discover_renderer_dir() -> Result<PathBuf, String> {
-    let cwd = env::current_dir().map_err(|e| e.to_string())?;
+    // Never the current directory: whatever loads here gets the full native bridge.
     let candidates = [
-        cwd.join(".vite/renderer/main_window"),
-        cwd.join("dist"),
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.vite/renderer/main_window"),
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../dist"),
     ];
@@ -323,26 +321,33 @@ fn discover_renderer_dir() -> Result<PathBuf, String> {
     )
 }
 
+/// Separate from every Electron profile, so this shell cannot rewrite the installed app's data.
+const USER_DATA_FOLDER: &str = "Lingua Rust";
+
 fn default_user_data_dir() -> PathBuf {
     #[cfg(target_os = "macos")]
     {
         if let Some(home) = env::var_os("HOME") {
-            return PathBuf::from(home).join("Library/Application Support/Lingua");
+            return PathBuf::from(home)
+                .join("Library/Application Support")
+                .join(USER_DATA_FOLDER);
         }
     }
     #[cfg(target_os = "windows")]
     {
         if let Some(appdata) = env::var_os("APPDATA") {
-            return PathBuf::from(appdata).join("Lingua");
+            return PathBuf::from(appdata).join(USER_DATA_FOLDER);
         }
     }
     #[cfg(all(unix, not(target_os = "macos")))]
     {
         if let Some(xdg) = env::var_os("XDG_DATA_HOME") {
-            return PathBuf::from(xdg).join("lingua");
+            return PathBuf::from(xdg).join(USER_DATA_FOLDER);
         }
         if let Some(home) = env::var_os("HOME") {
-            return PathBuf::from(home).join(".local/share/lingua");
+            return PathBuf::from(home)
+                .join(".local/share")
+                .join(USER_DATA_FOLDER);
         }
     }
     env::temp_dir().join("lingua-desktop-data")
@@ -396,6 +401,49 @@ pub fn is_allowed_renderer_url(raw: &str) -> bool {
         return false;
     }
     true
+}
+
+/// Whether the WebView may load `raw` in some frame. Never use this to trust an IPC sender.
+fn is_allowed_navigation(raw: &str) -> bool {
+    // Only wry's macOS backend asks about subframes and still reports the calling frame to
+    // the IPC handler. Linux reports the top page instead, so a sandbox frame there would
+    // pass the IPC origin check; Windows never asks about subframes.
+    is_allowed_renderer_url(raw) || (cfg!(target_os = "macos") && is_sandbox_frame_url(raw))
+}
+
+/// The bundled preview document, or the blank page the renderer resets its frame to.
+fn is_sandbox_frame_url(raw: &str) -> bool {
+    if raw == "about:blank" {
+        return true;
+    }
+    let Ok(parsed) = Url::parse(raw) else {
+        return false;
+    };
+    let is_document = parsed
+        .path()
+        .strip_prefix("/assets/lingua-sandbox-")
+        .and_then(|rest| rest.strip_suffix(".htm"))
+        .is_some_and(|hash| {
+            !hash.is_empty()
+                && hash
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        });
+    let mut query = parsed.query_pairs();
+    is_document
+        && parsed.scheme() == "app"
+        && parsed.host_str() == Some("lingua")
+        && parsed.username().is_empty()
+        && parsed.password().is_none()
+        && parsed.port().is_none()
+        && query.next().is_some_and(|(key, _)| key == "load")
+        && query.next().is_none()
+}
+
+/// A page that never loaded or crashed cannot answer the unsaved-changes prompt. A live
+/// one is asked again on every request, however many arrive before it answers.
+fn closes_without_asking(is_smoke_probe: bool, renderer_alive: bool) -> bool {
+    is_smoke_probe || !renderer_alive
 }
 
 /// Build a JS snippet that delivers `msg` via `JSON.parse(...)` so `"__proto__"` keys
@@ -479,9 +527,6 @@ fn dispatch_wire_body(
             }
             match action {
                 IpcAction::None => {}
-                IpcAction::CancelClose => {
-                    let _ = proxy.send_event(UserEvent::CancelClose);
-                }
                 IpcAction::Quit(code) => {
                     let _ = proxy.send_event(UserEvent::Exit(code));
                 }
@@ -596,7 +641,11 @@ fn main() {
 
     let init_script = build_initialization_script(is_smoke_probe);
 
-    let webview = WebViewBuilder::new()
+    // Set by the first message from the page, so it also covers a page that failed to load.
+    let renderer_alive = Arc::new(AtomicBool::new(false));
+    let ipc_alive = Arc::clone(&renderer_alive);
+
+    let builder = WebViewBuilder::new()
         .with_custom_protocol(
             DESKTOP_RENDERER_SCHEME.into(),
             move |_webview_id, request| {
@@ -617,7 +666,7 @@ fn main() {
                     .unwrap_or_else(|_| Response::new(Cow::Borrowed(b"" as &[u8])))
             },
         )
-        .with_navigation_handler(|url| is_allowed_renderer_url(&url))
+        .with_navigation_handler(|url| is_allowed_navigation(&url))
         .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
         .with_initialization_script(&init_script)
         .with_ipc_handler(move |request| {
@@ -625,6 +674,7 @@ fn main() {
             if !is_allowed_renderer_url(&origin_uri) {
                 return;
             }
+            ipc_alive.store(true, Ordering::SeqCst);
             let body = request.into_body();
             if body.len() > MAX_IPC_BODY_BYTES {
                 if let Some(id) = extract_invoke_id(&body) {
@@ -654,11 +704,19 @@ fn main() {
             });
         })
         .with_devtools(options.devtools)
-        .with_url(build_entry_url())
+        .with_url(build_entry_url());
+    #[cfg(target_os = "macos")]
+    let builder = {
+        use wry::WebViewBuilderExtDarwin;
+        let alive = Arc::clone(&renderer_alive);
+        builder.with_on_web_content_process_terminate_handler(move || {
+            alive.store(false, Ordering::SeqCst);
+        })
+    };
+    let webview = builder
         .build(&window)
         .expect("failed to build native WebView");
 
-    let mut close_in_progress = false;
     let close_push = Arc::clone(&push_sender);
     let shutdown_state = Arc::clone(&state);
 
@@ -669,16 +727,12 @@ fn main() {
                 event: WindowEvent::CloseRequested,
                 ..
             } => {
-                if is_smoke_probe || close_in_progress {
+                if closes_without_asking(is_smoke_probe, renderer_alive.load(Ordering::SeqCst)) {
                     shutdown_state.shutdown();
                     *control_flow = ControlFlow::Exit;
                 } else {
-                    close_in_progress = true;
                     close_push("app:before-close", Value::Null);
                 }
-            }
-            Event::UserEvent(UserEvent::CancelClose) => {
-                close_in_progress = false;
             }
             Event::UserEvent(UserEvent::DeliverJs(script)) => {
                 let _ = webview.evaluate_script(&script);
@@ -731,5 +785,48 @@ mod tests {
         assert!(js.starts_with("window.__linguaDesktopReceive?.(JSON.parse("));
         assert!(!js.contains('\u{2028}'));
         assert!(!js.contains('\u{2029}'));
+    }
+
+    #[test]
+    fn sandbox_frames_may_load_but_never_count_as_the_renderer() {
+        let frames = [
+            "app://lingua/assets/lingua-sandbox-NCvUt9nY.htm?load=5f0c",
+            "about:blank",
+        ];
+        for url in frames {
+            assert!(!is_allowed_renderer_url(url), "{url} must not reach IPC");
+            assert_eq!(
+                is_allowed_navigation(url),
+                cfg!(target_os = "macos"),
+                "{url}"
+            );
+        }
+        for url in [
+            "app://lingua/assets/lingua-sandbox-NCvUt9nY.htm",
+            "app://lingua/assets/lingua-sandbox-NCvUt9nY.htm?load=1&next=2",
+            "app://lingua/assets/lingua-sandbox-x/../evil.htm?load=1",
+            "app://other/assets/lingua-sandbox-NCvUt9nY.htm?load=1",
+            "https://evil.example/assets/lingua-sandbox-NCvUt9nY.htm?load=1",
+            "about:srcdoc",
+            "data:text/html,hi",
+        ] {
+            assert!(!is_allowed_navigation(url), "{url}");
+        }
+    }
+
+    #[test]
+    fn repeated_close_requests_keep_asking_a_live_renderer() {
+        assert!(!closes_without_asking(false, true));
+        assert!(closes_without_asking(false, false));
+        assert!(closes_without_asking(true, true));
+    }
+
+    #[test]
+    fn default_user_data_is_not_an_electron_profile() {
+        let folder = default_user_data_dir();
+        let name = folder.file_name().unwrap().to_string_lossy();
+        for electron in ["Lingua", "Lingua Dev", "Lingua Local"] {
+            assert!(!name.eq_ignore_ascii_case(electron), "{name}");
+        }
     }
 }

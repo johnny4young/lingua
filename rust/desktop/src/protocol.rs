@@ -32,7 +32,10 @@ fn extract_request_pathname(request_url: &str) -> Option<String> {
 
     let raw_path = match parsed.scheme() {
         DESKTOP_RENDERER_SCHEME => {
-            if parsed.host_str()? != DESKTOP_RENDERER_HOST {
+            // wry turns `http://app.localhost/` back into `app://localhost/` on Windows.
+            let host = parsed.host_str()?;
+            let is_webview2_host = cfg!(any(windows, test)) && host == "localhost";
+            if host != DESKTOP_RENDERER_HOST && !is_webview2_host {
                 return None;
             }
             parsed.path().to_string()
@@ -383,6 +386,16 @@ mod tests {
         let win_resp = handle_protocol_request(&root, "GET", "http://app.localhost/index.html");
         assert_eq!(win_resp.status, 200);
 
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn serves_the_url_webview2_hands_back_to_the_handler() {
+        let root = make_temp_renderer();
+        let resp = handle_protocol_request(&root, "GET", "app://localhost/index.html");
+        assert_eq!(resp.status, 200);
+        let resp = handle_protocol_request(&root, "GET", "app://elsewhere/index.html");
+        assert_eq!(resp.status, 404);
         let _ = fs::remove_dir_all(&root);
     }
 }

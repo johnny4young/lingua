@@ -28,7 +28,6 @@ const ALLOWED_QUICK_LAUNCHER_PRESETS: &[&str] = &[
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum IpcAction {
     None,
-    CancelClose,
     Quit(i32),
 }
 
@@ -414,8 +413,8 @@ fn handle_smoke_probe_report(state: &DesktopState, obj: &Map<String, Value>) -> 
 fn dispatch_send(state: &DesktopState, channel: &str, args: &[Value]) -> IpcAction {
     match channel {
         "app:force-close" => IpcAction::Quit(0),
-        "app:cancel-close" => IpcAction::CancelClose,
-        "app:deep-link-renderer-ready" => IpcAction::None,
+        // The window stays open unless the renderer forces it, so cancelling needs no action.
+        "app:cancel-close" | "app:deep-link-renderer-ready" => IpcAction::None,
         "desktop-smoke:finish" => {
             if state.smoke_probe.is_none() {
                 return IpcAction::None;
