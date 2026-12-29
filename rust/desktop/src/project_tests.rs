@@ -1,0 +1,1052 @@
+use std::collections::HashMap;
+use std::fs;
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use serde_json::{Value, json};
+
+use crate::fs_ops::PushSender;
+use crate::fs_permissions::{FsSandbox, normalize_lexical_path};
+use crate::runners::{build_runner_env, find_executable, kill_process_tree, supervise_child};
+use crate::utf8_stream::Utf8Stream;
+
+const DEFAULT_TEST_TIMEOUT_MS: u64 = 5 * 60 * 1000;
+const CONFIG_READ_LIMIT_BYTES: u64 = 512 * 1024;
+const MAX_TEST_FOLDER_ENTRIES: usize = 1_000;
+const MAX_OUTPUT_BYTES: usize = 512 * 1024;
+
+#[derive(Debug, Clone)]
+struct DetectedCandidate {
+    framework: &'static str,
+    command: String,
+    evidence: Vec<String>,
+    available: bool,
+    unavailable_reason: Option<&'static str>,
+    program: Option<PathBuf>,
+    base_args: Vec<String>,
+}
+
+struct ActiveTestRun {
+    run_id: String,
+    cancelled: Arc<AtomicBool>,
+    child_pid: Arc<Mutex<Option<u32>>>,
+}
+
+impl ActiveTestRun {
+    fn new(run_id: &str) -> Self {
+        Self {
+            run_id: run_id.to_string(),
+            cancelled: Arc::new(AtomicBool::new(false)),
+            child_pid: Arc::new(Mutex::new(None)),
+        }
+    }
+
+    fn stop(&self) {
+        self.cancelled.store(true, Ordering::SeqCst);
+        if let Some(pid) = self.child_pid.lock().expect("test child_pid mutex").take() {
+            kill_process_tree(pid);
+        }
+    }
+}
+
+pub struct ProjectTestsService {
+    sandbox: Arc<FsSandbox>,
+    push: PushSender,
+    // Keyed by `root_id` so only one test run executes per approved project root.
+    active_runs: Mutex<HashMap<String, Arc<ActiveTestRun>>>,
+}
+
+impl ProjectTestsService {
+    pub fn new(sandbox: Arc<FsSandbox>, push: PushSender) -> Self {
+        Self {
+            sandbox,
+            push,
+            active_runs: Mutex::new(HashMap::new()),
+        }
+    }
+
+    pub fn stop_for_root(&self, root_id: &str) {
+        let entry = self
+            .active_runs
+            .lock()
+            .expect("project_tests active_runs mutex")
+            .remove(root_id);
+        if let Some(handle) = entry {
+            handle.stop();
+        }
+    }
+
+    pub fn stop_all(&self) {
+        let mut guard = self
+            .active_runs
+            .lock()
+            .expect("project_tests active_runs mutex");
+        for (_, handle) in guard.drain() {
+            handle.stop();
+        }
+    }
+
+    pub fn handle_invoke(&self, channel: &str, args: &[Value]) -> Option<Result<Value, String>> {
+        match channel {
+            "project-tests:detect" => Some(self.detect(args)),
+            "project-tests:run" => Some(self.run(args)),
+            "project-tests:stop" => Some(self.stop(args)),
+            _ => None,
+        }
+    }
+
+    fn detect(&self, args: &[Value]) -> Result<Value, String> {
+        let root_id = args
+            .first()
+            .and_then(Value::as_str)
+            .ok_or_else(|| "project-tests:detect requires rootId".to_string())?;
+        let resolved = self
+            .sandbox
+            .resolve_capability_path(root_id, "")
+            .map_err(|c| c.message())?;
+        let candidates = detect_candidates(&resolved.absolute_path);
+        let kind = if candidates.is_empty() {
+            "none"
+        } else {
+            "ready"
+        };
+        let items: Vec<Value> = candidates
+            .into_iter()
+            .map(|c| {
+                let mut obj = json!({
+                    "framework": c.framework,
+                    "command": c.command,
+                    "evidence": c.evidence,
+                    "available": c.available,
+                });
+                if let Some(reason) = c.unavailable_reason {
+                    obj["unavailableReason"] = Value::String(reason.to_string());
+                }
+                obj
+            })
+            .collect();
+        Ok(json!({ "kind": kind, "candidates": items }))
+    }
+
+    fn stop(&self, args: &[Value]) -> Result<Value, String> {
+        let root_id = args.first().and_then(Value::as_str).unwrap_or("");
+        let run_id = args.get(1).and_then(Value::as_str).unwrap_or("");
+        if root_id.is_empty() || run_id.is_empty() {
+            return Ok(json!({ "stopped": false }));
+        }
+        let entry = {
+            let mut guard = self
+                .active_runs
+                .lock()
+                .expect("project_tests active_runs mutex");
+            if guard.get(root_id).is_some_and(|h| h.run_id == run_id) {
+                guard.remove(root_id)
+            } else {
+                None
+            }
+        };
+        if let Some(handle) = entry {
+            handle.stop();
+            Ok(json!({ "stopped": true }))
+        } else {
+            Ok(json!({ "stopped": false }))
+        }
+    }
+
+    fn run(&self, args: &[Value]) -> Result<Value, String> {
+        let root_id = args
+            .first()
+            .and_then(Value::as_str)
+            .ok_or_else(|| "project-tests:run requires rootId".to_string())?;
+        let framework = args.get(1).and_then(Value::as_str).unwrap_or("");
+        let run_id = args.get(2).and_then(Value::as_str).unwrap_or("");
+        let scope_val = args.get(3);
+
+        if !is_valid_run_id(run_id)
+            || !matches!(framework, "vitest" | "jest" | "pytest" | "go" | "cargo")
+        {
+            return Ok(invalid_run_result(None, scope_val.cloned()));
+        }
+        let Some(scope) = parse_scope(framework, scope_val) else {
+            return Ok(invalid_run_result(Some(framework), None));
+        };
+
+        let resolved = self
+            .sandbox
+            .resolve_capability_path(root_id, "")
+            .map_err(|c| c.message())?;
+        let candidates = detect_candidates(&resolved.absolute_path);
+        let Some(candidate) = candidates.into_iter().find(|c| c.framework == framework) else {
+            return Ok(json!({
+                "kind": "not-detected",
+                "framework": framework,
+                "command": "",
+                "stdout": "",
+                "stderr": "",
+                "exitCode": -1,
+                "executionTime": 0,
+                "timeoutMs": DEFAULT_TEST_TIMEOUT_MS,
+                "scope": scope.to_json(),
+            }));
+        };
+
+        if !candidate.available {
+            let mut res = json!({
+                "kind": "unavailable",
+                "framework": framework,
+                "command": candidate.command,
+                "stdout": "",
+                "stderr": "",
+                "exitCode": -1,
+                "executionTime": 0,
+                "timeoutMs": DEFAULT_TEST_TIMEOUT_MS,
+                "scope": scope.to_json(),
+            });
+            if let Some(reason) = candidate.unavailable_reason {
+                res["unavailableReason"] = Value::String(reason.to_string());
+            }
+            return Ok(res);
+        }
+
+        let Some(program) = candidate.program else {
+            return Ok(json!({
+                "kind": "unavailable",
+                "framework": framework,
+                "command": candidate.command,
+                "stdout": "",
+                "stderr": "",
+                "exitCode": -1,
+                "executionTime": 0,
+                "timeoutMs": DEFAULT_TEST_TIMEOUT_MS,
+                "unavailableReason": "toolchain-not-found",
+                "scope": scope.to_json(),
+            }));
+        };
+
+        let mut argv = candidate.base_args;
+        append_scope_args(framework, &scope, &mut argv);
+
+        let key = root_id.to_string();
+        let handle = Arc::new(ActiveTestRun::new(run_id));
+        {
+            let mut guard = self
+                .active_runs
+                .lock()
+                .expect("project_tests active_runs mutex");
+            if guard.contains_key(&key) {
+                return Ok(json!({
+                    "kind": "busy",
+                    "framework": framework,
+                    "command": candidate.command,
+                    "stdout": "",
+                    "stderr": "",
+                    "exitCode": -1,
+                    "executionTime": 0,
+                    "timeoutMs": DEFAULT_TEST_TIMEOUT_MS,
+                    "scope": scope.to_json(),
+                }));
+            }
+            guard.insert(key.clone(), Arc::clone(&handle));
+        }
+        // A project revoked before the insert found no run to stop.
+        if let Err(code) = self.sandbox.resolve_capability_path(root_id, "") {
+            self.stop_for_root(root_id);
+            return Err(code.message());
+        }
+
+        let started = Instant::now();
+        let mut env_map = build_runner_env(None, true);
+        if framework == "pytest" {
+            env_map.insert("PYTHONUNBUFFERED".to_string(), "1".to_string());
+        }
+        let cwd = normalize_lexical_path(&resolved.absolute_path);
+        let mut cmd = Command::new(&program);
+        cmd.args(&argv)
+            .current_dir(&cwd)
+            .env_clear()
+            .envs(&env_map)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            cmd.process_group(0);
+        }
+
+        let mut child = match cmd.spawn() {
+            Ok(c) => c,
+            Err(err) => {
+                self.active_runs
+                    .lock()
+                    .expect("project_tests active_runs mutex")
+                    .remove(&key);
+                return Ok(json!({
+                    "kind": "failed",
+                    "framework": framework,
+                    "command": candidate.command,
+                    "stdout": "",
+                    "stderr": err.to_string(),
+                    "exitCode": -1,
+                    "executionTime": started.elapsed().as_millis() as u64,
+                    "timeoutMs": DEFAULT_TEST_TIMEOUT_MS,
+                    "scope": scope.to_json(),
+                }));
+            }
+        };
+
+        let child_pid = child.id();
+        *handle.child_pid.lock().expect("test child_pid mutex") = Some(child_pid);
+
+        let ordered = Arc::new(Mutex::new(String::new()));
+        let stdout_pipe = child.stdout.take();
+        let stderr_pipe = child.stderr.take();
+
+        // Closed with the run, so a leftover process cannot write into the next one.
+        let is_open = Arc::new(AtomicBool::new(true));
+        let push: PushSender = {
+            let (push, is_open) = (Arc::clone(&self.push), Arc::clone(&is_open));
+            Arc::new(move |channel, payload| {
+                if is_open.load(Ordering::SeqCst) {
+                    push(channel, payload);
+                }
+            })
+        };
+        let stdout = Arc::new(Mutex::new(String::new()));
+        let stderr = Arc::new(Mutex::new(String::new()));
+        let out_thread = {
+            let (push, ordered) = (Arc::clone(&push), Arc::clone(&ordered));
+            let (run_id, sink) = (run_id.to_string(), Arc::clone(&stdout));
+            thread::spawn(move || {
+                stream_pipe(stdout_pipe, "stdout", &run_id, push, ordered, &sink);
+            })
+        };
+        let err_thread = {
+            let (push, ordered) = (push, Arc::clone(&ordered));
+            let (run_id, sink) = (run_id.to_string(), Arc::clone(&stderr));
+            thread::spawn(move || {
+                stream_pipe(stderr_pipe, "stderr", &run_id, push, ordered, &sink);
+            })
+        };
+
+        let end = supervise_child(
+            &mut child,
+            Some((&handle.cancelled, &handle.child_pid)),
+            Instant::now() + Duration::from_millis(DEFAULT_TEST_TIMEOUT_MS),
+            &[&out_thread, &err_thread],
+        );
+        is_open.store(false, Ordering::SeqCst);
+
+        {
+            let mut guard = self
+                .active_runs
+                .lock()
+                .expect("project_tests active_runs mutex");
+            if guard.get(&key).is_some_and(|cur| Arc::ptr_eq(cur, &handle)) {
+                guard.remove(&key);
+            }
+        }
+
+        let stdout = stdout.lock().expect("stdout mutex").clone();
+        let stderr = stderr.lock().expect("stderr mutex").clone();
+        let ordered_output = ordered.lock().expect("ordered mutex").clone();
+        let elapsed = started.elapsed().as_millis() as u64;
+
+        let kind = if end.stopped {
+            "stopped"
+        } else if end.timed_out {
+            "timed-out"
+        } else if end.exit_code == 0 {
+            "success"
+        } else {
+            "failed"
+        };
+
+        Ok(json!({
+            "kind": kind,
+            "framework": framework,
+            "command": candidate.command,
+            "orderedOutput": ordered_output,
+            "stdout": stdout,
+            "stderr": stderr,
+            "exitCode": end.exit_code,
+            "executionTime": elapsed,
+            "timeoutMs": DEFAULT_TEST_TIMEOUT_MS,
+            "scope": scope.to_json(),
+        }))
+    }
+}
+
+fn stream_pipe<R: Read>(
+    pipe: Option<R>,
+    stream_name: &'static str,
+    run_id: &str,
+    push: PushSender,
+    ordered: Arc<Mutex<String>>,
+    collected: &Mutex<String>,
+) {
+    let Some(mut reader) = pipe else {
+        return;
+    };
+    let mut decoder = Utf8Stream::default();
+    let mut chunk = [0u8; 4096];
+    loop {
+        let read = reader.read(&mut chunk).unwrap_or(0);
+        let text = if read == 0 {
+            decoder.finish()
+        } else {
+            decoder.push(&chunk[..read])
+        };
+        if !text.is_empty() {
+            append_bounded(&ordered, &text);
+            append_bounded(collected, &text);
+            push(
+                "project-tests:output",
+                json!({
+                    "runId": run_id,
+                    "stream": stream_name,
+                    "chunk": text,
+                }),
+            );
+        }
+        if read == 0 {
+            break;
+        }
+    }
+}
+
+fn append_bounded(sink: &Mutex<String>, text: &str) {
+    let mut sink = sink.lock().expect("output mutex");
+    let mut end = text.len().min(MAX_OUTPUT_BYTES.saturating_sub(sink.len()));
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    sink.push_str(&text[..end]);
+}
+
+fn detect_candidates(root: &Path) -> Vec<DetectedCandidate> {
+    let mut out = Vec::new();
+
+    // Package.json -> Vitest / Jest
+    let pkg_path = root.join("package.json");
+    let pkg_json: Option<Value> = fs::read_to_string(&pkg_path)
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok());
+    let has_dep = |name: &str| -> bool {
+        pkg_json.as_ref().is_some_and(|v| {
+            v.get("devDependencies").and_then(|d| d.get(name)).is_some()
+                || v.get("dependencies").and_then(|d| d.get(name)).is_some()
+        })
+    };
+
+    let vitest_config = ["vitest.config.ts", "vitest.config.mts", "vitest.config.js"]
+        .into_iter()
+        .find(|f| root.join(f).is_file());
+    if vitest_config.is_some() || has_dep("vitest") {
+        let mut evidence = Vec::new();
+        if let Some(cfg) = vitest_config {
+            evidence.push(cfg.to_string());
+        }
+        if has_dep("vitest") {
+            evidence.push("package.json".to_string());
+        }
+        let local_entry = local_node_entrypoint(root, "vitest");
+        let node_bin = find_executable("node");
+        let (available, reason, program, args) = if let Some(entry) = local_entry {
+            if let Some(node) = node_bin {
+                (
+                    true,
+                    None,
+                    Some(node),
+                    vec![entry.to_string_lossy().into_owned(), "run".to_string()],
+                )
+            } else {
+                (false, Some("node-not-found"), None, Vec::new())
+            }
+        } else {
+            (false, Some("dependencies-not-installed"), None, Vec::new())
+        };
+        out.push(DetectedCandidate {
+            framework: "vitest",
+            command: "vitest run".to_string(),
+            evidence,
+            available,
+            unavailable_reason: reason,
+            program,
+            base_args: args,
+        });
+    }
+
+    let jest_config = [
+        "jest.config.ts",
+        "jest.config.js",
+        "jest.config.cjs",
+        "jest.config.json",
+    ]
+    .into_iter()
+    .find(|f| root.join(f).is_file());
+    if jest_config.is_some() || has_dep("jest") {
+        let mut evidence = Vec::new();
+        if let Some(cfg) = jest_config {
+            evidence.push(cfg.to_string());
+        }
+        if has_dep("jest") {
+            evidence.push("package.json".to_string());
+        }
+        let local_entry = local_node_entrypoint(root, "jest");
+        let (available, reason, program, args) = if let Some(entry) = local_entry {
+            if let Some(node) = find_executable("node") {
+                (
+                    true,
+                    None,
+                    Some(node),
+                    vec![entry.to_string_lossy().into_owned(), "--ci".to_string()],
+                )
+            } else {
+                (false, Some("node-not-found"), None, Vec::new())
+            }
+        } else {
+            (false, Some("dependencies-not-installed"), None, Vec::new())
+        };
+        out.push(DetectedCandidate {
+            framework: "jest",
+            command: "jest --ci".to_string(),
+            evidence,
+            available,
+            unavailable_reason: reason,
+            program,
+            base_args: args,
+        });
+    }
+
+    // Cargo
+    if root.join("Cargo.toml").is_file() {
+        let cargo = find_executable("cargo");
+        out.push(DetectedCandidate {
+            framework: "cargo",
+            command: "cargo test".to_string(),
+            evidence: vec!["Cargo.toml".to_string()],
+            available: cargo.is_some(),
+            unavailable_reason: if cargo.is_some() {
+                None
+            } else {
+                Some("toolchain-not-found")
+            },
+            program: cargo,
+            base_args: vec!["test".to_string()],
+        });
+    }
+
+    // Go
+    if root.join("go.mod").is_file() {
+        let go_bin = find_executable("go");
+        out.push(DetectedCandidate {
+            framework: "go",
+            command: "go test ./...".to_string(),
+            evidence: vec!["go.mod".to_string()],
+            available: go_bin.is_some(),
+            unavailable_reason: if go_bin.is_some() {
+                None
+            } else {
+                Some("toolchain-not-found")
+            },
+            program: go_bin,
+            base_args: vec!["test".to_string(), "./...".to_string()],
+        });
+    }
+
+    // Pytest
+    let evidence = pytest_evidence(root);
+    if !evidence.is_empty() {
+        let python = python_interpreter(root);
+        out.push(DetectedCandidate {
+            framework: "pytest",
+            command: "python -m pytest -q --color=no".to_string(),
+            evidence,
+            available: python.is_some(),
+            unavailable_reason: python.is_none().then_some("toolchain-not-found"),
+            program: python,
+            base_args: ["-m", "pytest", "-q", "--color=no"]
+                .map(String::from)
+                .to_vec(),
+        });
+    }
+
+    out
+}
+
+fn read_small_text(path: &Path) -> Option<String> {
+    let meta = fs::metadata(path).ok()?;
+    (meta.is_file() && meta.len() <= CONFIG_READ_LIMIT_BYTES)
+        .then(|| fs::read_to_string(path).ok())
+        .flatten()
+}
+
+fn pytest_evidence(root: &Path) -> Vec<String> {
+    let mut evidence: Vec<String> = ["pytest.ini", "conftest.py"]
+        .into_iter()
+        .filter(|name| root.join(name).is_file())
+        .map(str::to_string)
+        .collect();
+    for (name, marker) in [
+        ("pyproject.toml", "[tool.pytest"),
+        ("setup.cfg", "[tool:pytest]"),
+        ("tox.ini", "[pytest]"),
+    ] {
+        if read_small_text(&root.join(name)).is_some_and(|text| text.contains(marker)) {
+            evidence.push(format!("{name}#{marker}"));
+        }
+    }
+    let requires_pytest = |line: &str| {
+        let line = line.trim_start().to_ascii_lowercase();
+        line.strip_prefix("pytest").is_some_and(|rest| {
+            rest.is_empty() || rest.starts_with(|c: char| c.is_whitespace() || "<=>!~".contains(c))
+        })
+    };
+    for name in ["requirements.txt", "requirements-dev.txt"] {
+        if read_small_text(&root.join(name)).is_some_and(|text| text.lines().any(requires_pytest)) {
+            evidence.push(format!("{name}#pytest"));
+        }
+    }
+    for folder in ["", "tests/"] {
+        let Ok(entries) = fs::read_dir(root.join(folder)) else {
+            continue;
+        };
+        let test_file = entries
+            .take(MAX_TEST_FOLDER_ENTRIES)
+            .flatten()
+            .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file()))
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .find(|name| {
+                name.strip_suffix(".py").is_some_and(|stem| {
+                    (stem.starts_with("test_") || stem.ends_with("_test")) && stem.len() > 5
+                })
+            });
+        evidence.extend(test_file.map(|name| format!("{folder}{name}")));
+    }
+    evidence
+}
+
+/// The project's own virtual environment first, since that is where pytest is installed.
+fn python_interpreter(root: &Path) -> Option<PathBuf> {
+    let (inside_venv, names) = if cfg!(windows) {
+        ("Scripts/python.exe", ["python", "py", "python3"].as_slice())
+    } else {
+        ("bin/python", ["python3", "python"].as_slice())
+    };
+    [".venv", "venv"]
+        .into_iter()
+        .map(|venv| root.join(venv).join(inside_venv))
+        .find(|python| python.is_file())
+        .or_else(|| names.iter().find_map(|name| find_executable(name)))
+}
+
+/// Invoke JS test runners directly through `node` (avoiding Windows `.cmd` / `cmd.exe`).
+fn local_node_entrypoint(root: &Path, name: &str) -> Option<PathBuf> {
+    let candidates: &[&[&str]] = match name {
+        "vitest" => &[&["node_modules", "vitest", "vitest.mjs"]],
+        "jest" => &[
+            &["node_modules", "jest", "bin", "jest.js"],
+            &["node_modules", "jest-cli", "bin", "jest.js"],
+        ],
+        _ => &[],
+    };
+    for parts in candidates {
+        let mut full = root.to_path_buf();
+        for part in *parts {
+            full.push(part);
+        }
+        if full.is_file() {
+            return Some(full);
+        }
+    }
+    None
+}
+
+#[derive(Debug, Clone)]
+enum ParsedScope {
+    All,
+    File(String),
+    Test { file: String, path: Vec<String> },
+}
+
+impl ParsedScope {
+    fn to_json(&self) -> Value {
+        match self {
+            Self::All => json!({ "kind": "all" }),
+            Self::File(file) => json!({ "kind": "file", "file": file }),
+            Self::Test { file, path } => json!({ "kind": "test", "file": file, "path": path }),
+        }
+    }
+}
+
+fn is_valid_cargo_ident(s: &str) -> bool {
+    let mut chars = s.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    (first.is_ascii_alphabetic() || first == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+fn parse_scope(framework: &str, value: Option<&Value>) -> Option<ParsedScope> {
+    let Some(val) = value else {
+        return Some(ParsedScope::All);
+    };
+    if val.is_null() {
+        return Some(ParsedScope::All);
+    }
+    let obj = val.as_object()?;
+    match obj.get("kind").and_then(Value::as_str)? {
+        "all" => Some(ParsedScope::All),
+        "file" => {
+            let file = obj.get("file").and_then(Value::as_str)?;
+            if !is_safe_scope_rel_path(file) {
+                return None;
+            }
+            Some(ParsedScope::File(file.to_string()))
+        }
+        "test" => {
+            let file = obj.get("file").and_then(Value::as_str)?;
+            if !is_safe_scope_rel_path(file) {
+                return None;
+            }
+            let arr = obj.get("path").and_then(Value::as_array)?;
+            if arr.is_empty() || arr.len() > 32 {
+                return None;
+            }
+            let mut path = Vec::with_capacity(arr.len());
+            for item in arr {
+                let s = item.as_str()?;
+                if !is_safe_scope_text(s) {
+                    return None;
+                }
+                if framework == "cargo" && !is_valid_cargo_ident(s) {
+                    return None;
+                }
+                path.push(s.to_string());
+            }
+            Some(ParsedScope::Test {
+                file: file.to_string(),
+                path,
+            })
+        }
+        _ => None,
+    }
+}
+
+fn is_valid_run_id(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 128
+        && s.as_bytes()[0].is_ascii_alphanumeric()
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+}
+
+fn is_safe_scope_text(s: &str) -> bool {
+    !s.is_empty() && s.len() <= 512 && !s.chars().any(|c| (c as u32) < 0x20 || (c as u32) == 0x7f)
+}
+
+fn is_safe_scope_rel_path(s: &str) -> bool {
+    if !is_safe_scope_text(s) {
+        return false;
+    }
+    if s == "." {
+        return true;
+    }
+    if s.starts_with('/') || s.contains('\\') {
+        return false;
+    }
+    let bytes = s.as_bytes();
+    if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+        return false;
+    }
+    s.split('/').all(|seg| {
+        !seg.is_empty()
+            && seg != "."
+            && seg != ".."
+            && !seg.starts_with('-')
+            && !seg.starts_with('@')
+    })
+}
+
+fn append_scope_args(framework: &str, scope: &ParsedScope, argv: &mut Vec<String>) {
+    match (framework, scope) {
+        (_, ParsedScope::All) => {}
+        ("vitest", ParsedScope::File(file)) => argv.push(file.clone()),
+        ("vitest", ParsedScope::Test { file, path }) => {
+            argv.push(file.clone());
+            argv.push("-t".to_string());
+            argv.push(regex::escape(&path.join(" ")));
+        }
+        ("jest", ParsedScope::File(file)) => {
+            argv.push("--runTestsByPath".to_string());
+            argv.push(file.clone());
+        }
+        ("jest", ParsedScope::Test { file, path }) => {
+            argv.push("--runTestsByPath".to_string());
+            argv.push(file.clone());
+            argv.push("-t".to_string());
+            argv.push(regex::escape(&path.join(" ")));
+        }
+        ("pytest", ParsedScope::File(file)) => argv.push(file.clone()),
+        ("pytest", ParsedScope::Test { file, path }) => {
+            argv.push(format!("{file}::{}", path.join("::")));
+        }
+        ("go", ParsedScope::File(dir)) => {
+            argv.pop();
+            let pkg = if dir == "." {
+                ".".to_string()
+            } else {
+                format!("./{dir}")
+            };
+            argv.push(pkg);
+        }
+        ("go", ParsedScope::Test { file, path }) => {
+            argv.pop();
+            let pkg = if file == "." {
+                ".".to_string()
+            } else {
+                format!("./{file}")
+            };
+            argv.push(pkg);
+            argv.push("-run".to_string());
+            let escaped_parts: Vec<String> = path
+                .iter()
+                .map(|part| format!("^{}$", regex::escape(part)))
+                .collect();
+            argv.push(escaped_parts.join("/"));
+        }
+        ("cargo", ParsedScope::File(_)) => {}
+        ("cargo", ParsedScope::Test { path, .. }) => {
+            argv.push("--".to_string());
+            argv.push("--exact".to_string());
+            argv.push(path.join("::"));
+        }
+        _ => {}
+    }
+}
+
+fn invalid_run_result(framework: Option<&str>, scope: Option<Value>) -> Value {
+    let mut res = json!({
+        "kind": "invalid-request",
+        "framework": framework,
+        "command": "",
+        "stdout": "",
+        "stderr": "",
+        "exitCode": -1,
+        "executionTime": 0,
+        "timeoutMs": DEFAULT_TEST_TIMEOUT_MS,
+    });
+    if let Some(s) = scope {
+        res["scope"] = s;
+    }
+    res
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::env;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn detects_and_runs_cargo_project_tests_with_streaming_output() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let user_data = env::temp_dir().join(format!("lingua-ptests-data-{nanos}"));
+        let proj = env::temp_dir().join(format!("lingua-ptests-cargo-{nanos}"));
+        fs::create_dir_all(proj.join("src")).expect("create src");
+        fs::write(
+            proj.join("Cargo.toml"),
+            "[package]\nname = \"mini_demo\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+        )
+        .expect("Cargo.toml");
+        fs::write(
+            proj.join("src/lib.rs"),
+            "#[test]\nfn adds() { assert_eq!(2 + 2, 4); }\n",
+        )
+        .expect("lib.rs");
+
+        let sandbox = Arc::new(FsSandbox::new(&user_data));
+        let (root_id, _) = sandbox.mint_root(&proj);
+
+        let chunks = Arc::new(Mutex::new(Vec::<Value>::new()));
+        let chunks_ref = Arc::clone(&chunks);
+        let push: PushSender = Arc::new(move |ch, payload| {
+            if ch == "project-tests:output" {
+                chunks_ref.lock().expect("chunks").push(payload);
+            }
+        });
+
+        let svc = ProjectTestsService::new(sandbox, push);
+        let detected = svc
+            .handle_invoke("project-tests:detect", &[json!(root_id)])
+            .unwrap()
+            .unwrap();
+        assert_eq!(detected["kind"], "ready");
+        assert_eq!(detected["candidates"][0]["framework"], "cargo");
+        assert_eq!(detected["candidates"][0]["available"], true);
+
+        let result = svc
+            .handle_invoke(
+                "project-tests:run",
+                &[json!(root_id), json!("cargo"), json!("run-1")],
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(result["kind"], "success");
+        assert_eq!(result["exitCode"], 0);
+        assert!(
+            result["stdout"]
+                .as_str()
+                .unwrap()
+                .contains("test adds ... ok")
+        );
+        assert!(!chunks.lock().expect("chunks").is_empty());
+
+        // Cargo CLI flag injection in scope.path is rejected as invalid-request.
+        let injected = svc
+            .handle_invoke(
+                "project-tests:run",
+                &[
+                    json!(root_id),
+                    json!("cargo"),
+                    json!("run-2"),
+                    json!({
+                        "kind": "test",
+                        "file": "src/lib.rs",
+                        "path": ["--manifest-path=/etc/Cargo.toml"]
+                    }),
+                ],
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(injected["kind"], "invalid-request");
+
+        let _ = fs::remove_dir_all(&user_data);
+        let _ = fs::remove_dir_all(&proj);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn split_characters_reach_the_output_whole() {
+        use std::io::Write;
+        let (reader, mut writer) = std::io::pipe().unwrap();
+        let chunks = Arc::new(Mutex::new(String::new()));
+        let sink = Arc::clone(&chunks);
+        let push: PushSender = Arc::new(move |_, payload| {
+            sink.lock()
+                .unwrap()
+                .push_str(payload["chunk"].as_str().unwrap());
+        });
+        let writing = thread::spawn(move || {
+            for part in [&b"pass \xe2\x9c"[..], b"\x93 ok", b"\xe2"] {
+                writer.write_all(part).unwrap();
+                thread::sleep(Duration::from_millis(60));
+            }
+        });
+        let ordered = Arc::new(Mutex::new(String::new()));
+        let text = Mutex::new(String::new());
+        stream_pipe(
+            Some(reader),
+            "stdout",
+            "run",
+            push,
+            Arc::clone(&ordered),
+            &text,
+        );
+        writing.join().unwrap();
+        let expected = "pass \u{2713} ok\u{fffd}";
+        assert_eq!(*chunks.lock().unwrap(), expected);
+        assert_eq!(*ordered.lock().unwrap(), expected);
+        assert_eq!(*text.lock().unwrap(), expected);
+    }
+
+    #[test]
+    fn the_time_limit_matches_the_electron_runner() {
+        let electron = include_str!("../../../src/main/projectTests.ts");
+        assert!(electron.contains("const PROJECT_TEST_TIMEOUT_MS = 5 * 60 * 1000;"));
+        assert_eq!(DEFAULT_TEST_TIMEOUT_MS, 5 * 60 * 1000);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn pytest_is_found_from_project_evidence_and_runs_with_the_project_interpreter() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = env::temp_dir().join(format!("lingua-pytest-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("tests")).unwrap();
+        let evidence = || {
+            detect_candidates(&root)
+                .into_iter()
+                .find(|c| c.framework == "pytest")
+                .map(|c| c.evidence)
+                .unwrap_or_default()
+        };
+        fs::write(root.join("pyproject.toml"), "[project]\nname = 'x'\n").unwrap();
+        assert!(
+            evidence().is_empty(),
+            "a plain manifest is not a test setup"
+        );
+        fs::write(root.join("pyproject.toml"), "[tool.pytest.ini_options]\n").unwrap();
+        fs::write(root.join("requirements-dev.txt"), "black\nPytest>=8\n").unwrap();
+        fs::write(root.join("tests/test_a.py"), "").unwrap();
+        assert_eq!(
+            evidence(),
+            [
+                "pyproject.toml#[tool.pytest",
+                "requirements-dev.txt#pytest",
+                "tests/test_a.py"
+            ]
+        );
+
+        let python = root.join(".venv/bin/python");
+        fs::create_dir_all(python.parent().unwrap()).unwrap();
+        fs::write(&python, "#!/bin/sh\necho \"$@\"\n").unwrap();
+        fs::set_permissions(&python, fs::Permissions::from_mode(0o755)).unwrap();
+        let sandbox = Arc::new(FsSandbox::new(&root.join("data")));
+        let (root_id, _) = sandbox.mint_root(&root);
+        let svc = ProjectTestsService::new(sandbox, Arc::new(|_, _| {}));
+        let result = svc
+            .run(&[json!(root_id), json!("pytest"), json!("run-py")])
+            .unwrap();
+        assert_eq!(result["stdout"], "-m pytest -q --color=no\n", "{result}");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_project_revoked_during_the_start_runs_no_tests() {
+        let base = env::temp_dir().join(format!("lingua-ptests-revoke-{}", std::process::id()));
+        fs::create_dir_all(base.join("src")).unwrap();
+        fs::write(
+            base.join("Cargo.toml"),
+            "[package]\nname = \"mini_revoked\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+        )
+        .unwrap();
+        fs::write(base.join("src/lib.rs"), "").unwrap();
+        let sandbox = Arc::new(FsSandbox::new(&base.join("data")));
+        let (root_id, _) = sandbox.mint_root(&base);
+        let svc = ProjectTestsService::new(Arc::clone(&sandbox), Arc::new(|_, _| {}));
+        let args = [json!(root_id), json!("cargo"), json!("run-1")];
+        thread::scope(|scope| {
+            // Stops the start between its project check and its registration.
+            let held = svc.active_runs.lock().unwrap();
+            let start = scope.spawn(|| svc.run(&args));
+            thread::sleep(Duration::from_millis(600));
+            sandbox.revoke_root(&root_id);
+            drop(held);
+            let result = start.join().unwrap();
+            assert!(result.is_err(), "{result:?}");
+        });
+        assert!(svc.active_runs.lock().unwrap().is_empty());
+        let _ = fs::remove_dir_all(&base);
+    }
+}

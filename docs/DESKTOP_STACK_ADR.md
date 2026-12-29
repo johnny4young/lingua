@@ -26,6 +26,8 @@ Lingua inside that stack: workers, WASM and native modules where they pay off.
 ## Consequences
 
 - No shell migration starts without a successor ADR.
+  `RUST_DESKTOP_EXPERIMENT_ADR.md` covers the opt-in Rust shell, which is not a
+  migration.
 - If GPUI is ever adopted, the license rule in `AGENTS.md` applies.
 - The measurements and library audit are in the maintainer's private research
   report, not in this repository.

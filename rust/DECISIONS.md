@@ -9,9 +9,10 @@ Consequences: The CLI stays runnable at every step with 100% black-box replay pa
 ## ADR-002: Licensing and Third-Party Crate Policy
 Status: accepted (2026-12-27)
 Context: Lingua is licensed under `FSL-1.1-MIT` (`LICENSE`). `AGENTS.md` forbids copying code from GPL/AGPL projects and requires permissive, auditable runtime dependencies.
-Decision: Every Rust crate authored under `rust/` declares `license-file = "../../LICENSE"` (FSL-1.1-MIT). All third-party Cargo dependencies must use OSI-permissive or weak-copyleft licenses approved for Lingua (MIT, Apache-2.0, BSD-2-Clause, BSD-3-Clause, ISC, 0BSD, Zlib, Unicode-3.0, CC0-1.0, Unlicense, MPL-2.0, CDLA-Permissive-2.0); GPL, AGPL, LGPL, SSPL, BUSL, and proprietary crates are forbidden.
+Decision: Every Rust crate authored under `rust/` declares `license-file = "../../LICENSE"` (FSL-1.1-MIT). All third-party Cargo dependencies must use OSI-permissive or weak-copyleft licenses approved for Lingua (MIT, Apache-2.0, BSD-2-Clause, BSD-3-Clause, ISC, 0BSD, Zlib, Unicode-3.0, CC0-1.0, Unlicense, MPL-2.0, CDLA-Permissive-2.0, Apache-2.0 WITH LLVM-exception); GPL, AGPL, LGPL, SSPL, BUSL, and proprietary crates are forbidden.
 Consequences: Every wave checkpoint audits `cargo metadata` licenses across all workspace crates before merge.
 Amended (2026-12-28): CDLA-Permissive-2.0 is approved because `webpki-roots` ships the Mozilla root certificates under it. It is a permissive data license.
+Amended (2026-12-29): Apache-2.0 WITH LLVM-exception is approved because `target-lexicon`, a build dependency of the Linux GTK/WebKit stack, uses it. The exception only relaxes Apache-2.0; any other `WITH` exception stays forbidden until reviewed.
 
 ## ADR-003: CLI Black-Box Equivalence Bar
 Status: accepted (2026-12-27)

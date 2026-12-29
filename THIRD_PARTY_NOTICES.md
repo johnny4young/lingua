@@ -79,6 +79,29 @@ Direct dependencies of the Rust CLI in `rust/app`, which no release ships yet.
 | `url` | MIT OR Apache-2.0 |
 | `windows-sys` | MIT OR Apache-2.0 |
 
+## Rust Desktop Crates
+
+Direct dependencies of the Rust desktop shell in `rust/desktop`, which no
+release ships yet.
+
+| Crate | License |
+| --- | --- |
+| `ed25519-dalek` | BSD-3-Clause |
+| `getrandom` | MIT OR Apache-2.0 |
+| `icu_normalizer` | Unicode-3.0 |
+| `notify` | CC0-1.0 |
+| `open` | MIT |
+| `portable-pty` | MIT |
+| `regex` | MIT OR Apache-2.0 |
+| `rfd` | MIT |
+| `serde_json` | MIT OR Apache-2.0 |
+| `sha2` | MIT OR Apache-2.0 |
+| `tao` | Apache-2.0 |
+| `ureq` | MIT OR Apache-2.0 |
+| `url` | MIT OR Apache-2.0 |
+| `wry` | Apache-2.0 OR MIT |
+| `zip` | MIT |
+
 ## Vendored Runtime Files
 
 | File | Source | License |
