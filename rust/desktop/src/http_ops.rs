@@ -2,6 +2,7 @@ use std::collections::{HashMap, HashSet};
 use std::io::Read;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, sync_channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -11,13 +12,14 @@ use ureq::unversioned::transport::{DefaultConnector, NextTimeout};
 use url::Url;
 
 use crate::fs_ops::{PushSender, base64_encode, system_time_to_iso};
+use crate::utf8_stream::Utf8Stream;
 
 const MAX_REQUEST_BODY_BYTES: usize = 1_048_576;
 const MAX_RESPONSE_BODY_BYTES: usize = 4 * 1_048_576;
 const DEFAULT_REQUEST_TIMEOUT_MS: u64 = 30_000;
 const MAX_REQUEST_TIMEOUT_MS: u64 = 5 * 60 * 1_000;
 const MAX_REDIRECTS: u32 = 10;
-const STREAM_POLL_TIMEOUT: Duration = Duration::from_millis(250);
+const CANCEL_POLL_INTERVAL: Duration = Duration::from_millis(100);
 
 const ALLOWED_METHODS: &[&str] = &["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"];
 
@@ -251,7 +253,7 @@ impl HttpService {
         };
 
         let (mut headers, api_key_header) = collect_request_headers(req_obj);
-        let (body_bytes, default_content_type) = match extract_request_body(req_obj) {
+        let (body_bytes, default_content_type) = match extract_request_body(req_obj, method) {
             Ok(pair) => pair,
             Err(msg) => {
                 return error_response(
@@ -286,82 +288,40 @@ impl HttpService {
         let mut redirects = 0u32;
         let redirect_started = Instant::now();
 
-        let (response, redirect_ms) = loop {
-            if cancel_flag.load(Ordering::SeqCst) {
-                return error_response(
-                    transport,
-                    "network-error",
-                    raw_url,
-                    started.elapsed().as_millis() as u64,
-                    "Request cancelled.",
-                );
-            }
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            if remaining.is_zero() {
-                return error_response(
-                    transport,
-                    "timeout",
-                    raw_url,
-                    started.elapsed().as_millis() as u64,
-                    "Request timed out.",
-                );
-            }
-
-            let blocked_flag = Arc::new(AtomicBool::new(false));
-            let config = ureq::Agent::config_builder()
-                .timeout_connect(Some(remaining))
-                .timeout_send_request(Some(remaining))
-                .timeout_recv_response(Some(remaining))
-                .timeout_recv_body(Some(STREAM_POLL_TIMEOUT.min(remaining)))
-                .max_redirects(0)
-                .http_status_as_error(false)
-                .build();
-            let agent = ureq::Agent::with_parts(
-                config,
-                DefaultConnector::default(),
-                PinnedSafeResolver {
-                    allow_private_hosts,
-                    blocked: Arc::clone(&blocked_flag),
-                },
-            );
-
-            let resp_res = send_single_hop(
-                &agent,
+        let (response, hop, redirect_ms) = loop {
+            let hop = spawn_hop(
                 &current_method,
                 current_url.as_str(),
                 &headers,
                 current_body.as_deref(),
+                allow_private_hosts,
+                deadline.saturating_duration_since(Instant::now()),
             );
-            let resp = match resp_res {
-                Ok(r) => r,
-                Err(ureq::Error::Timeout(_)) => {
-                    return error_response(
-                        transport,
-                        "timeout",
-                        raw_url,
-                        started.elapsed().as_millis() as u64,
-                        "Request timed out.",
-                    );
-                }
-                Err(err) => {
-                    let msg = if blocked_flag.load(Ordering::SeqCst) {
-                        "Private or loopback host blocked by policy.".to_string()
-                    } else {
-                        err.to_string()
-                    };
+            let resp = match next_hop_event(&hop, cancel_flag, deadline) {
+                Ok(HopEvent::Head(head)) => head,
+                Ok(_) => {
                     return error_response(
                         transport,
                         "network-error",
                         raw_url,
                         started.elapsed().as_millis() as u64,
-                        &msg,
+                        "The connection closed before a response arrived.",
+                    );
+                }
+                Err((kind, message)) => {
+                    return error_response(
+                        transport,
+                        kind,
+                        raw_url,
+                        started.elapsed().as_millis() as u64,
+                        &message,
                     );
                 }
             };
 
-            let status_code = resp.status().as_u16();
+            let status_code = resp.status.as_u16();
             if matches!(status_code, 301 | 302 | 303 | 307 | 308)
-                && let Some(loc) = resp.headers().get("location").and_then(|v| v.to_str().ok())
+                && let Some(loc) = resp.headers.get("location").and_then(|v| v.to_str().ok())
             {
                 if redirects >= MAX_REDIRECTS {
                     return error_response(
@@ -407,17 +367,13 @@ impl HttpService {
             } else {
                 0
             };
-            break (resp, redirect_elapsed);
+            break (resp, hop, redirect_elapsed);
         };
 
-        let status = response.status().as_u16();
-        let status_text = response
-            .status()
-            .canonical_reason()
-            .unwrap_or("")
-            .to_string();
+        let status = response.status.as_u16();
+        let status_text = response.status.canonical_reason().unwrap_or("").to_string();
         let content_type = response
-            .headers()
+            .headers
             .get("content-type")
             .and_then(|v| v.to_str().ok())
             .unwrap_or("")
@@ -431,7 +387,7 @@ impl HttpService {
 
         let mut resp_headers = Vec::new();
         let mut redacted_headers = Vec::new();
-        for (name, val) in response.headers() {
+        for (name, val) in &response.headers {
             let lower = name.as_str().to_ascii_lowercase();
             let is_sensitive = sensitive_set.contains(&lower);
             let value_str = if is_sensitive {
@@ -450,36 +406,18 @@ impl HttpService {
         }
 
         let download_start = Instant::now();
-        let mut reader = response.into_body().into_reader();
         let mut body_buf = Vec::new();
         let mut size_bytes = 0usize;
         let mut too_large = false;
         let mut message_count = 0usize;
-        let mut sse_tail: Vec<u8> = Vec::new();
-        let mut chunk = [0u8; 8192];
+        let mut sse_text = Utf8Stream::default();
+        let mut ends_with_newline = false;
 
         loop {
-            if cancel_flag.load(Ordering::SeqCst) {
-                return error_response(
-                    transport,
-                    "network-error",
-                    raw_url,
-                    started.elapsed().as_millis() as u64,
-                    "Request cancelled.",
-                );
-            }
-            if Instant::now() >= deadline {
-                return error_response(
-                    transport,
-                    "timeout",
-                    raw_url,
-                    started.elapsed().as_millis() as u64,
-                    "Request timed out.",
-                );
-            }
-            match reader.read(&mut chunk) {
-                Ok(0) => break,
-                Ok(n) => {
+            match next_hop_event(&hop, cancel_flag, deadline) {
+                Ok(HopEvent::Head(_) | HopEvent::End) => break,
+                Ok(HopEvent::Chunk(chunk)) => {
+                    let n = chunk.len();
                     size_bytes += n;
                     if body_buf.len() + n > max_response_bytes {
                         let remaining = max_response_bytes.saturating_sub(body_buf.len());
@@ -487,19 +425,16 @@ impl HttpService {
                         too_large = true;
                         break;
                     }
-                    body_buf.extend_from_slice(&chunk[..n]);
+                    body_buf.extend_from_slice(&chunk);
                     if transport == "sse" {
-                        let mut combined = sse_tail;
-                        combined.extend_from_slice(&chunk[..n]);
-                        let combined_str = String::from_utf8_lossy(&combined);
-                        let normalized = combined_str.replace("\r\n", "\n");
-                        let added = normalized.matches("\n\n").count();
-                        message_count += added;
-                        sse_tail = combined
-                            .get(combined.len().saturating_sub(3)..)
-                            .unwrap_or(&[])
-                            .to_vec();
-                        let text_chunk = String::from_utf8_lossy(&chunk[..n]).into_owned();
+                        // A blank line ends a message, wherever the chunks were cut.
+                        for byte in chunk.iter().filter(|b| **b != b'\r') {
+                            let is_newline = *byte == b'\n';
+                            let ends_message = is_newline && ends_with_newline;
+                            message_count += usize::from(ends_message);
+                            ends_with_newline = is_newline && !ends_message;
+                        }
+                        let text_chunk = sse_text.push(&chunk);
                         let progress_body = if delta_progress {
                             text_chunk
                         } else {
@@ -527,21 +462,13 @@ impl HttpService {
                         }
                     }
                 }
-                Err(err)
-                    if matches!(
-                        err.kind(),
-                        std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
-                    ) =>
-                {
-                    continue;
-                }
-                Err(err) => {
+                Err((kind, message)) => {
                     return error_response(
                         transport,
-                        "network-error",
+                        kind,
                         raw_url,
                         started.elapsed().as_millis() as u64,
-                        &err.to_string(),
+                        &message,
                     );
                 }
             }
@@ -592,6 +519,135 @@ impl HttpService {
     }
 }
 
+enum HopEvent {
+    Head(ureq::http::response::Parts),
+    Chunk(Vec<u8>),
+    End,
+}
+
+type HopFailure = (&'static str, String);
+
+/// Run one request on its own thread, so a blocked socket cannot delay cancel or the
+/// deadline. Dropping the receiver ends the thread at its next event or timeout.
+fn spawn_hop(
+    method: &str,
+    url: &str,
+    headers: &[(String, String)],
+    body: Option<&[u8]>,
+    allow_private_hosts: bool,
+    timeout: Duration,
+) -> Receiver<Result<HopEvent, HopFailure>> {
+    let (events, receiver) = sync_channel(4);
+    let (method, url) = (method.to_string(), url.to_string());
+    let (headers, body) = (headers.to_vec(), body.map(<[u8]>::to_vec));
+    std::thread::spawn(move || {
+        let outcome = run_hop(
+            &events,
+            &method,
+            &url,
+            &headers,
+            body.as_deref(),
+            allow_private_hosts,
+            timeout,
+        );
+        let _ = events.send(outcome);
+    });
+    receiver
+}
+
+fn run_hop(
+    events: &SyncSender<Result<HopEvent, HopFailure>>,
+    method: &str,
+    url: &str,
+    headers: &[(String, String)],
+    body: Option<&[u8]>,
+    allow_private_hosts: bool,
+    timeout: Duration,
+) -> Result<HopEvent, HopFailure> {
+    let blocked = Arc::new(AtomicBool::new(false));
+    let config = ureq::Agent::config_builder()
+        // A proxy would resolve the host itself, out of reach of the private-host guard.
+        .proxy(None)
+        .timeout_connect(Some(timeout))
+        .timeout_send_request(Some(timeout))
+        .timeout_recv_response(Some(timeout))
+        .timeout_recv_body(Some(timeout))
+        .max_redirects(0)
+        .http_status_as_error(false)
+        .build();
+    let agent = ureq::Agent::with_parts(
+        config,
+        DefaultConnector::default(),
+        PinnedSafeResolver {
+            allow_private_hosts,
+            blocked: Arc::clone(&blocked),
+        },
+    );
+    let response = send_single_hop(&agent, method, url, headers, body).map_err(|err| {
+        if matches!(err, ureq::Error::Timeout(_)) {
+            timed_out()
+        } else if blocked.load(Ordering::SeqCst) {
+            let message = "Private or loopback host blocked by policy.";
+            ("network-error", message.to_string())
+        } else {
+            ("network-error", err.to_string())
+        }
+    })?;
+    let (head, body) = response.into_parts();
+    let mut reader = body.into_reader();
+    let mut wanted = events.send(Ok(HopEvent::Head(head))).is_ok();
+    let mut chunk = [0u8; 8192];
+    while wanted {
+        match reader.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => {
+                wanted = events
+                    .send(Ok(HopEvent::Chunk(chunk[..n].to_vec())))
+                    .is_ok()
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(err) if is_timeout(&err) => return Err(timed_out()),
+            Err(err) => return Err(("network-error", err.to_string())),
+        }
+    }
+    Ok(HopEvent::End)
+}
+
+fn timed_out() -> HopFailure {
+    ("timeout", "Request timed out.".to_string())
+}
+
+fn is_timeout(err: &std::io::Error) -> bool {
+    err.kind() == std::io::ErrorKind::TimedOut
+        || err
+            .get_ref()
+            .and_then(|inner| inner.downcast_ref::<ureq::Error>())
+            .is_some_and(|inner| matches!(inner, ureq::Error::Timeout(_)))
+}
+
+fn next_hop_event(
+    hop: &Receiver<Result<HopEvent, HopFailure>>,
+    cancel_flag: &AtomicBool,
+    deadline: Instant,
+) -> Result<HopEvent, HopFailure> {
+    loop {
+        if cancel_flag.load(Ordering::SeqCst) {
+            return Err(("network-error", "Request cancelled.".to_string()));
+        }
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(timed_out());
+        }
+        match hop.recv_timeout(remaining.min(CANCEL_POLL_INTERVAL)) {
+            Ok(event) => return event,
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => {
+                return Err(("network-error", "The request ended early.".to_string()));
+            }
+        }
+    }
+}
+
 fn send_single_hop(
     agent: &ureq::Agent,
     method: &str,
@@ -619,7 +675,10 @@ fn send_single_hop(
             for (k, v) in headers {
                 req = req.header(k.as_str(), v.as_str());
             }
-            req.call()
+            match body {
+                Some(bytes) => req.force_send_body().send(bytes),
+                None => req.call(),
+            }
         }
         "OPTIONS" => {
             let mut req = agent.options(url);
@@ -733,15 +792,17 @@ fn collect_request_headers(
 
 fn extract_request_body(
     req_obj: &serde_json::Map<String, Value>,
+    method: &str,
 ) -> Result<(Option<Vec<u8>>, Option<&'static str>), String> {
     let Some(body) = req_obj.get("body").and_then(Value::as_object) else {
         return Ok((None, None));
     };
     let kind = body.get("kind").and_then(Value::as_str).unwrap_or("none");
-    if kind == "none" {
+    let content = body.get("content").and_then(Value::as_str).unwrap_or("");
+    let is_bodyless = matches!(method, "GET" | "HEAD" | "OPTIONS");
+    if kind == "none" || is_bodyless || content.is_empty() {
         return Ok((None, None));
     }
-    let content = body.get("content").and_then(Value::as_str).unwrap_or("");
     if content.len() > MAX_REQUEST_BODY_BYTES {
         return Err("Request body exceeds 1 MiB limit.".to_string());
     }
@@ -1047,5 +1108,222 @@ mod tests {
         assert!(t0.elapsed() < Duration::from_millis(1500));
         cancel_handle.join().unwrap();
         drop(sse_server);
+    }
+
+    /// Serve one connection: hand the request text to `respond`, which writes the reply.
+    fn serve_once(
+        respond: impl FnOnce(String, &mut std::net::TcpStream) + Send + 'static,
+    ) -> (String, thread::JoinHandle<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        let handle = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_millis(300)))
+                .unwrap();
+            let mut request = Vec::new();
+            let mut buf = [0u8; 4096];
+            while let Ok(n) = stream.read(&mut buf) {
+                request.extend_from_slice(&buf[..n]);
+                if n == 0 {
+                    break;
+                }
+            }
+            respond(String::from_utf8_lossy(&request).into_owned(), &mut stream);
+        });
+        (url, handle)
+    }
+
+    fn run(svc: &HttpService, run_id: &str, request: Value) -> Value {
+        svc.handle_invoke(
+            "http:execute",
+            &[
+                json!(run_id),
+                request,
+                json!({ "allowPrivateHosts": true, "userSensitiveHeaders": [], "progress": "delta" }),
+            ],
+        )
+        .unwrap()
+        .unwrap()
+    }
+
+    #[test]
+    fn a_slow_body_is_read_to_the_end() {
+        let (url, server) = serve_once(|_, stream| {
+            let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 6\r\n\r\n");
+            for part in ["ab", "cd", "ef"] {
+                thread::sleep(Duration::from_millis(400));
+                let _ = stream.write_all(part.as_bytes());
+            }
+        });
+        let svc = HttpService::new(Arc::new(|_, _| {}));
+        let res = run(
+            &svc,
+            "slow",
+            json!({ "version": 1, "id": "s", "method": "GET", "url": url, "headers": [] }),
+        );
+        assert_eq!(
+            (&res["kind"], &res["body"]),
+            (&json!("success"), &json!("abcdef")),
+            "{res}"
+        );
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn a_body_that_never_ends_reports_a_timeout() {
+        let (url, server) = serve_once(|_, stream| {
+            let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 6\r\n\r\nab");
+            thread::sleep(Duration::from_millis(1_500));
+        });
+        let svc = HttpService::new(Arc::new(|_, _| {}));
+        let res = run(
+            &svc,
+            "stall",
+            json!({ "version": 1, "id": "s", "method": "GET", "url": url, "headers": [], "timeoutMs": 1000 }),
+        );
+        assert_eq!(res["kind"], "timeout", "{res}");
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn cancel_works_before_the_response_headers_arrive() {
+        let (url, server) = serve_once(|_, _| thread::sleep(Duration::from_secs(3)));
+        let svc = Arc::new(HttpService::new(Arc::new(|_, _| {})));
+        let canceller = Arc::clone(&svc);
+        let cancel = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(200));
+            canceller.handle_invoke("http:cancel", &[json!("silent")])
+        });
+        let begin = Instant::now();
+        let res = run(
+            &svc,
+            "silent",
+            json!({ "version": 1, "id": "s", "method": "GET", "url": url, "headers": [] }),
+        );
+        assert_eq!(res["errorMessage"], "Request cancelled.", "{res}");
+        assert!(begin.elapsed() < Duration::from_millis(1_500));
+        cancel.join().unwrap();
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn bodies_are_sent_for_the_same_methods_as_the_electron_proxy() {
+        for (method, sends) in [
+            ("DELETE", true),
+            ("POST", true),
+            ("GET", false),
+            ("OPTIONS", false),
+        ] {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let (url, server) = serve_once(move |request, stream| {
+                tx.send(request).unwrap();
+                let _ = stream.write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n");
+            });
+            let svc = HttpService::new(Arc::new(|_, _| {}));
+            let res = run(
+                &svc,
+                "body",
+                json!({
+                    "version": 1, "id": "s", "method": method, "url": url, "headers": [],
+                    "body": { "kind": "json", "content": "{\"id\":7}" }
+                }),
+            );
+            assert_eq!(res["status"], 204, "{res}");
+            let request = rx.recv().unwrap();
+            assert_eq!(request.contains("{\"id\":7}"), sends, "{request}");
+            assert_eq!(
+                request.to_lowercase().contains("application/json"),
+                sends,
+                "{request}"
+            );
+            server.join().unwrap();
+        }
+    }
+
+    #[test]
+    fn sse_progress_keeps_split_characters_and_counts_each_message_once() {
+        let (url, server) = serve_once(|_, stream| {
+            let _ = stream.write_all(
+                b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n",
+            );
+            for part in [
+                &b"data: a\xc3"[..],
+                b"\xb1o\n\n",
+                b"data: two\n\n",
+                b"data: three\r\n\r",
+                b"\n",
+            ] {
+                thread::sleep(Duration::from_millis(120));
+                let _ = stream.write_all(part);
+            }
+        });
+        let seen = Arc::new(Mutex::new(String::new()));
+        let sink = Arc::clone(&seen);
+        let svc = HttpService::new(Arc::new(move |_, payload| {
+            sink.lock()
+                .unwrap()
+                .push_str(payload["body"].as_str().unwrap());
+        }));
+        let res = run(
+            &svc,
+            "sse",
+            json!({ "version": 1, "id": "s", "transport": "sse", "method": "GET", "url": url, "headers": [] }),
+        );
+        assert_eq!(res["messageCount"], 3, "{res}");
+        assert_eq!(
+            *seen.lock().unwrap(),
+            "data: a\u{f1}o\n\ndata: two\n\ndata: three\r\n\r\n"
+        );
+        server.join().unwrap();
+    }
+
+    /// Runs in a child process: the variables are global, so setting them here would race.
+    #[test]
+    fn environment_proxies_are_ignored() {
+        const CHILD: &str = "LINGUA_TEST_PROXY_TARGET";
+        if let Ok(url) = std::env::var(CHILD) {
+            let svc = HttpService::new(Arc::new(|_, _| {}));
+            let res = run(
+                &svc,
+                "proxy",
+                json!({ "version": 1, "id": "s", "method": "GET", "url": url, "headers": [] }),
+            );
+            assert_eq!(res["body"], "direct", "{res}");
+            return;
+        }
+        let reply = |body: &'static str| {
+            move |_: String, stream: &mut std::net::TcpStream| {
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+            }
+        };
+        let (target, _target) = serve_once(reply("direct"));
+        let (proxy, _proxy) = serve_once(reply("proxied"));
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+        child.args([
+            "--exact",
+            "http_ops::tests::environment_proxies_are_ignored",
+        ]);
+        for name in [
+            "HTTP_PROXY",
+            "http_proxy",
+            "ALL_PROXY",
+            "all_proxy",
+            "HTTPS_PROXY",
+            "https_proxy",
+        ] {
+            child.env(name, &proxy);
+        }
+        child.env_remove("NO_PROXY").env_remove("no_proxy");
+        let output = child.env(CHILD, target).output().unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stdout)
+        );
     }
 }

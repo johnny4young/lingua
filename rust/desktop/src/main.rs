@@ -12,6 +12,7 @@ mod protocol;
 mod runners;
 mod secrets_ops;
 mod terminal_ops;
+mod utf8_stream;
 
 use std::borrow::Cow;
 use std::env;
