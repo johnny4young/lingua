@@ -89,10 +89,10 @@ overrides:
   # 3.1.9 GHSA-w74x-v6f9-j3xg; widening an old pin alone still permits a
   # vulnerable frozen lockfile.
   "fast-uri": "^3.1.9"
-  # js-yaml 4.3.2 counts empty merge sources against maxTotalMergeKeys
-  # (GHSA-2883-xcg3-v3hh). electron-updater ships this parser to users;
-  # keep the patched floor here and in the independently locked website.
-  "js-yaml": "^4.3.2"
+  # electron-updater ships this parser to users, and older 4.3 patches have
+  # resource exhaustion advisories; keep the patched floor here and in the
+  # independently locked website.
+  "js-yaml": "^4.3.3"
   # hono ships to users: @modelcontextprotocol/node (a production
   # dependency behind the desktop local MCP server) resolves
   # @hono/node-server, which resolves hono itself. Keep hono on the patched

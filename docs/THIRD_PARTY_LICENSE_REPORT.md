@@ -122,7 +122,7 @@ Any missing, unreviewed, AGPL/GPL/LGPL/SSPL, commercial, or proprietary license 
 | `is-property` | `1.0.2` | `MIT` | `node_modules/is-property` |
 | `is-wsl` | `3.1.1` | `MIT` | `node_modules/is-wsl` |
 | `js-md4` | `0.3.2` | `MIT` | `node_modules/js-md4` |
-| `js-yaml` | `4.3.2` | `MIT` | `node_modules/js-yaml` |
+| `js-yaml` | `4.3.3` | `MIT` | `node_modules/js-yaml` |
 | `jsonfile` | `6.2.1` | `MIT` | `node_modules/jsonfile` |
 | `jsonwebtoken` | `9.0.3` | `MIT` | `node_modules/jsonwebtoken` |
 | `jwa` | `2.0.1` | `MIT` | `node_modules/jwa` |

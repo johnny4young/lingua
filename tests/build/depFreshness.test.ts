@@ -104,7 +104,7 @@ describe('dependency override hygiene', () => {
       expect(match, `Unexpected js-yaml version: ${version}`).not.toBeNull();
       const minor = Number(match![1]);
       const patch = Number(match![2]);
-      expect(minor > 3 || (minor === 3 && patch >= 2), `Unpatched js-yaml: ${version}`).toBe(true);
+      expect(minor > 3 || (minor === 3 && patch >= 3), `Unpatched js-yaml: ${version}`).toBe(true);
     }
   });
 
