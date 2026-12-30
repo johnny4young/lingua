@@ -104,7 +104,7 @@ describe('dependency override hygiene', () => {
       expect(match, `Unexpected js-yaml version: ${version}`).not.toBeNull();
       const minor = Number(match![1]);
       const patch = Number(match![2]);
-      expect(minor > 3 || (minor === 3 && patch >= 2), `Unpatched js-yaml: ${version}`).toBe(true);
+      expect(minor > 3 || (minor === 3 && patch >= 3), `Unpatched js-yaml: ${version}`).toBe(true);
     }
   });
 
@@ -382,7 +382,7 @@ describe('hono and ws advisory floors', () => {
     }
   });
 
-  it.each(['', 'license-server', 'update-server'])('keeps %s ws on 8.23.0 or newer', project => {
+  it.each(['', 'license-server', 'update-server'])('keeps %s ws on 8.23.2 or newer', project => {
     const lock = load(readFileSync(resolve(ROOT, project, 'pnpm-lock.yaml'), 'utf8')) as {
       packages: Record<string, unknown>;
     };
@@ -396,7 +396,7 @@ describe('hono and ws advisory floors', () => {
       const isPrerelease = Boolean(match[4]);
       const atOrAbove =
         major > 8 ||
-        (major === 8 && (minor > 23 || (minor === 23 && (patch > 0 || (patch === 0 && !isPrerelease)))));
+        (major === 8 && (minor > 23 || (minor === 23 && (patch > 2 || (patch === 2 && !isPrerelease)))));
       expect(atOrAbove, `unpatched ${project || 'root'}/${key}`).toBe(true);
     }
   });
