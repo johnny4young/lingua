@@ -12,7 +12,9 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Map, Value, json};
 
-use crate::dap_client::{DapClient, DapTransition, NativeDapSession, NativeDapSessionConfig};
+use crate::dap_client::{
+    DapClient, DapTransition, NativeDapSession, NativeDapSessionConfig, ProgramOutput,
+};
 use crate::fs_permissions::{FsSandbox, is_safe_entry_name, normalize_lexical_path, user_home_dir};
 use crate::ipc::generate_uuid_v4;
 use crate::project_tests::venv_pythons;
@@ -31,8 +33,7 @@ const MAX_TAB_ID_LENGTH: usize = 128;
 const MAX_USER_ENV_VARS: usize = 100;
 const MAX_USER_ENV_KEY_LENGTH: usize = 128;
 const MAX_USER_ENV_VALUE_LENGTH: usize = 32 * 1024;
-const MAX_DELVE_STARTUP_LINE_BYTES: usize = 16 * 1024;
-const MAX_DELVE_STDERR_BYTES: usize = 4 * 1024;
+const MAX_DELVE_ERROR_CHARS: usize = 4 * 1024;
 const MAX_DEBUG_SESSIONS: usize = 8;
 const MAX_PROTOCOL_LINE_BYTES: usize = 2 * 1024 * 1024;
 const PYTHON_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
@@ -1150,16 +1151,17 @@ impl DebuggerService {
             return debug_error("command-failed", "Failed to write Go debug staging files.");
         }
 
-        let (mut child, addr) = match spawn_delve_dap(&dlv_bin, &temp_dir, &env_map, &prep.active) {
-            Ok(v) => v,
-            Err(err) => {
-                let _ = fs::remove_dir_all(&temp_dir);
-                if prep.active.cancelled.load(Ordering::SeqCst) {
-                    return json!({ "kind": "stopped", "sessionId": parsed.session_id });
+        let (mut child, addr, output) =
+            match spawn_delve_dap(&dlv_bin, &temp_dir, &env_map, &prep.active) {
+                Ok(v) => v,
+                Err(err) => {
+                    let _ = fs::remove_dir_all(&temp_dir);
+                    if prep.active.cancelled.load(Ordering::SeqCst) {
+                        return json!({ "kind": "stopped", "sessionId": parsed.session_id });
+                    }
+                    return debug_error("command-failed", &err);
                 }
-                return debug_error("command-failed", &err);
-            }
-        };
+            };
 
         let client = match DapClient::connect_tcp(addr, DELVE_START_TIMEOUT, "Delve DAP") {
             Ok(c) => c,
@@ -1195,8 +1197,6 @@ impl DebuggerService {
         launch_args.insert("stopOnEntry".to_string(), Value::Bool(false));
         launch_args.insert("hideSystemGoroutines".to_string(), Value::Bool(true));
         launch_args.insert("stackTraceDepth".to_string(), json!(50));
-        // Without this the program writes to Delve's own streams, which are discarded.
-        launch_args.insert("outputMode".to_string(), json!("remote"));
 
         let session = Arc::new(NativeDapSession::new(
             NativeDapSessionConfig {
@@ -1208,6 +1208,7 @@ impl DebuggerService {
                 single_thread_commands: true,
                 launch_timeout: DAP_LAUNCH_TIMEOUT,
                 command_timeout: DAP_COMMAND_TIMEOUT,
+                program_output: Some(output),
             },
             client,
             Some(child),
@@ -1402,6 +1403,7 @@ impl DebuggerService {
                 single_thread_commands: false,
                 launch_timeout: DAP_LAUNCH_TIMEOUT,
                 command_timeout: DAP_COMMAND_TIMEOUT,
+                program_output: None,
             },
             client,
             Some(child),
@@ -1761,15 +1763,18 @@ fn spawn_delve_dap(
     program_dir: &Path,
     env_map: &HashMap<String, String>,
     active: &Arc<ActiveRun>,
-) -> Result<(Child, SocketAddr), String> {
+) -> Result<(Child, SocketAddr, ProgramOutput), String> {
+    // In local mode the program writes to these same streams.
+    let output = ProgramOutput::open().map_err(|e| e.to_string())?;
+    let stream = || output.stdio().map_err(|e| e.to_string());
     let mut cmd = Command::new(dlv_bin);
     cmd.args(["dap", "--listen=127.0.0.1:0"])
         .current_dir(program_dir)
         .env_clear()
         .envs(env_map)
         .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+        .stdout(stream()?)
+        .stderr(stream()?);
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
@@ -1784,100 +1789,32 @@ fn spawn_delve_dap(
         return Err("Go debugger stopped".to_string());
     }
 
-    let (tx, rx) = mpsc::channel::<u16>();
-    let stderr_tail = Arc::new(Mutex::new(String::new()));
-    let found_port = Arc::new(AtomicBool::new(false));
-
-    let watch_stream = |stream: Box<dyn Read + Send>,
-                        tx: mpsc::Sender<u16>,
-                        capture_tail: Option<Arc<Mutex<String>>>,
-                        found: Arc<AtomicBool>| {
-        thread::spawn(move || {
-            let mut reader = BufReader::new(stream);
-            let mut buf = Vec::new();
-            while !found.load(Ordering::SeqCst) {
-                buf.clear();
-                let Ok(n) = (&mut reader)
-                    .take(MAX_DELVE_STARTUP_LINE_BYTES as u64)
-                    .read_until(b'\n', &mut buf)
-                else {
-                    break;
-                };
-                if n == 0 {
-                    break;
-                }
-                let line = String::from_utf8_lossy(&buf);
-                if let Some(port) = parse_delve_listen_port(&line) {
-                    found.store(true, Ordering::SeqCst);
-                    let _ = tx.send(port);
-                    break;
-                }
-                if let Some(ref tail) = capture_tail {
-                    let mut guard = tail.lock().expect("delve stderr mutex");
-                    if guard.len() < MAX_DELVE_STDERR_BYTES {
-                        let remaining = MAX_DELVE_STDERR_BYTES - guard.len();
-                        let slice: String = line.chars().take(remaining).collect();
-                        guard.push_str(&slice);
-                    }
-                }
-            }
-            drop(tx);
-            // Drain remaining output in fixed chunks so dlv never blocks on a full pipe.
-            let mut sink = [0u8; 4096];
-            while reader.read(&mut sink).unwrap_or(0) > 0 {}
-        });
-    };
-    if let Some(stdout) = child.stdout.take() {
-        watch_stream(Box::new(stdout), tx.clone(), None, Arc::clone(&found_port));
-    }
-    if let Some(stderr) = child.stderr.take() {
-        watch_stream(
-            Box::new(stderr),
-            tx.clone(),
-            Some(Arc::clone(&stderr_tail)),
-            Arc::clone(&found_port),
-        );
-    }
-    drop(tx);
-
     let deadline = Instant::now() + DELVE_START_TIMEOUT;
-    loop {
+    let failure = loop {
         if active.cancelled.load(Ordering::SeqCst) {
-            kill_process_tree(child_pid);
-            let _ = child.wait();
-            return Err("Go debugger stopped".to_string());
+            break "Go debugger stopped".to_string();
         }
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        if remaining.is_zero() {
-            kill_process_tree(child_pid);
-            let _ = child.wait();
-            return Err("Delve DAP startup timed out.".to_string());
+        if let Some(port) = output.take_line(parse_delve_listen_port) {
+            *active.child_pid.lock().expect("child_pid mutex") = None;
+            let addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port);
+            return Ok((child, addr, output));
         }
-        let slice = remaining.min(Duration::from_millis(50));
-        match rx.recv_timeout(slice) {
-            Ok(port) => {
-                *active.child_pid.lock().expect("child_pid mutex") = None;
-                return Ok((
-                    child,
-                    SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port),
-                ));
-            }
-            Err(mpsc::RecvTimeoutError::Timeout) => continue,
-            Err(mpsc::RecvTimeoutError::Disconnected) => {
-                kill_process_tree(child_pid);
-                let _ = child.wait();
-                let detail = stderr_tail
-                    .lock()
-                    .expect("delve stderr mutex")
-                    .trim()
-                    .to_string();
-                if detail.is_empty() {
-                    return Err("Delve DAP exited before listening.".to_string());
-                }
-                return Err(format!("Delve DAP exited before listening: {detail}"));
-            }
+        if !matches!(child.try_wait(), Ok(None)) {
+            let (text, _) = output.take();
+            let detail: String = text.trim().chars().take(MAX_DELVE_ERROR_CHARS).collect();
+            break format!("Delve DAP exited before listening: {detail}");
         }
+        if Instant::now() >= deadline {
+            break "Delve DAP startup timed out.".to_string();
+        }
+        thread::sleep(Duration::from_millis(10));
+    };
+    *active.child_pid.lock().expect("child_pid mutex") = None;
+    if matches!(child.try_wait(), Ok(None)) {
+        kill_process_tree(child_pid);
+        let _ = child.wait();
     }
+    Err(failure)
 }
 
 fn parse_delve_listen_port(line: &str) -> Option<u16> {
@@ -2411,6 +2348,7 @@ mod tests {
                 single_thread_commands: true,
                 launch_timeout: Duration::from_secs(2),
                 command_timeout: Duration::from_secs(2),
+                program_output: None,
             },
             client,
             None,
@@ -2511,6 +2449,7 @@ mod tests {
                 single_thread_commands: true,
                 launch_timeout: Duration::from_secs(5),
                 command_timeout: Duration::from_secs(5),
+                program_output: None,
             },
             client,
             None,
@@ -2597,10 +2536,11 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
     }
 
-    /// Like Go, it skips a program whose file name excludes it from the build.
+    /// Like Go, it skips a program whose file name excludes it from the build. Like Delve, it
+    /// reports the program's end in `remote` mode only after every copy of its output is closed.
     #[cfg(unix)]
     const FAKE_DLV: &str = r#"#!/usr/bin/env python3
-import json, os, re, socket, sys
+import json, os, re, socket, subprocess, sys
 if sys.argv[1] == "version":
     sys.exit(0)
 server = socket.create_server(("127.0.0.1", 0))
@@ -2610,6 +2550,12 @@ def send(**message):
     body = json.dumps(message).encode()
     stream.write(b"Content-Length: %d\r\n\r\n" % len(body) + body)
     stream.flush()
+def run(script):
+    remote = launch.get("outputMode") == "remote"
+    program = subprocess.Popen(["sh", "-c", script], stdout=subprocess.PIPE if remote else None)
+    if remote:
+        send(type="event", event="output", body={"output": program.stdout.read().decode()})
+    program.wait()
 while header := stream.readline():
     stream.readline()
     request = json.loads(stream.read(int(header.split(b":")[1])))
@@ -2623,10 +2569,11 @@ while header := stream.readline():
         built = os.path.exists(path) and not re.search(r"^[_.(]|_(test|linux|darwin)\.go$", name)
         body = {"breakpoints": [{"verified": built, "line": b["line"]} for b in args["breakpoints"]]}
     elif command == "configurationDone":
-        if launch.get("outputMode") == "remote":
-            facts = [os.environ["GOTOOLCHAIN"], open("go.mod").read().split()[-1]]
-            events.append(dict(event="output", body={"output": " ".join(facts)}))
+        run("echo $GOTOOLCHAIN $(tail -1 go.mod)")
         events.append(dict(event="stopped", body={"threadId": 1, "reason": "breakpoint"}))
+    elif command == "continue":
+        run("sleep 15 & echo bye >&2")
+        events.append(dict(event="terminated"))
     elif command == "stackTrace":
         body = {"stackFrames": [{"id": 1, "name": "main.main", "line": 4, "source": {"path": path}}]}
     elif command == "scopes":
@@ -2663,9 +2610,20 @@ while header := stream.readline():
             let paused = start(name, "go1.77.0");
             assert_eq!(paused["kind"], "paused", "{name}: {paused}");
             assert_eq!(paused["frame"]["line"], 4, "{name}: {paused}");
-            assert_eq!(paused["output"], "go1.77.0 1.77", "{name}: {paused}");
+            assert_eq!(paused["output"], "go1.77.0 go 1.77", "{name}: {paused}");
         }
-        assert_eq!(start("a.go", " ")["output"], "local 1.21");
+        assert_eq!(start("a.go", " ")["output"], "local go 1.21");
+
+        // The program leaves a child behind that holds its output open for longer than this.
+        let continued = Instant::now();
+        let finished = svc
+            .handle_invoke("debugger:go:command", &[json!("sid"), json!("continue")])
+            .unwrap()
+            .unwrap();
+        assert_eq!(finished["kind"], "finished", "{finished}");
+        assert_eq!(finished["output"], "bye");
+        assert!(continued.elapsed() < Duration::from_secs(10));
+
         let failed = start("a.go", "go9.9.9");
         let message = failed["message"].as_str().unwrap_or_default();
         assert!(message.contains("GOTOOLCHAIN=go9.9.9"), "{failed}");

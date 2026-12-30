@@ -3,10 +3,10 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{BufRead, BufReader, PipeWriter, Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
-use std::process::Child;
+use std::process::{Child, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, mpsc};
 use std::thread;
@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 use serde_json::{Map, Value, json};
 
 use crate::fs_permissions::normalize_lexical_path;
+use crate::ipc::generate_uuid_v4;
 use crate::runners::kill_process_tree;
 
 const MAX_DAP_MESSAGE_BYTES: usize = 1_000_000;
@@ -26,6 +27,7 @@ const MAX_VALUE_LENGTH: usize = 4_096;
 const MAX_VARIABLES: usize = 100;
 const MAX_BUFFERED_TRANSITIONS: usize = 64;
 const KILL_GRACE: Duration = Duration::from_millis(1_500);
+const MARKER_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DapTransition {
@@ -540,6 +542,13 @@ fn read_dap_headers<R: BufRead>(
 fn mark_closed(inbox: &Arc<(Mutex<DapInbox>, Condvar)>, reason: String) {
     let (lock, cv) = &**inbox;
     let mut guard = lock.lock().expect("dap inbox mutex");
+    // After a deliberate close, `force_kill` owns the program. Otherwise it ends now, because its
+    // id can belong to another process by the time of a later stop.
+    let orphan = if guard.closed {
+        None
+    } else {
+        guard.debuggee_pid.take()
+    };
     guard.closed = true;
     guard.current_thread_id = None;
     guard.pause_generation = guard.pause_generation.wrapping_add(1);
@@ -547,6 +556,93 @@ fn mark_closed(inbox: &Arc<(Mutex<DapInbox>, Condvar)>, reason: String) {
         guard.close_reason = Some(reason);
     }
     cv.notify_all();
+    drop(guard);
+    if let Some(pid) = orphan {
+        kill_process_tree(pid);
+    }
+}
+
+/// Streams that an adapter shares with the program it starts.
+///
+/// A background process can hold them open after the program ends, so a reader never waits for
+/// their end: it writes a marker of its own and takes everything that came before it.
+pub struct ProgramOutput {
+    writer: PipeWriter,
+    marker: Vec<u8>,
+    received: Arc<(Mutex<Received>, Condvar)>,
+}
+
+#[derive(Default)]
+struct Received {
+    bytes: Vec<u8>,
+    truncated: bool,
+}
+
+impl ProgramOutput {
+    pub fn open() -> std::io::Result<Self> {
+        let (mut reader, writer) = std::io::pipe()?;
+        let received = Arc::new((Mutex::new(Received::default()), Condvar::new()));
+        let sink = Arc::clone(&received);
+        thread::spawn(move || {
+            let mut chunk = [0u8; 8192];
+            while let Ok(n @ 1..) = reader.read(&mut chunk) {
+                let mut guard = sink.0.lock().expect("program output mutex");
+                guard.bytes.extend_from_slice(&chunk[..n]);
+                // Trimming at twice the limit avoids moving the whole buffer for every chunk.
+                if guard.bytes.len() > MAX_OUTPUT_BYTES * 2 {
+                    let excess = guard.bytes.len() - MAX_OUTPUT_BYTES;
+                    guard.bytes.drain(..excess);
+                    guard.truncated = true;
+                }
+                sink.1.notify_all();
+            }
+        });
+        Ok(Self {
+            writer,
+            marker: format!("\0{}\0", generate_uuid_v4()).into_bytes(),
+            received,
+        })
+    }
+
+    pub fn stdio(&self) -> std::io::Result<Stdio> {
+        Ok(self.writer.try_clone()?.into())
+    }
+
+    /// Finds a complete line and drops everything received so far.
+    pub fn take_line<T>(&self, parse: impl Fn(&str) -> Option<T>) -> Option<T> {
+        let mut guard = self.received.0.lock().expect("program output mutex");
+        let found = String::from_utf8_lossy(&guard.bytes)
+            .split_inclusive('\n')
+            .filter(|line| line.ends_with('\n'))
+            .find_map(parse);
+        if found.is_some() {
+            guard.bytes.clear();
+        }
+        found
+    }
+
+    /// Everything written before this call, and whether the start of it was dropped.
+    pub fn take(&self) -> (String, bool) {
+        let (lock, cv) = &*self.received;
+        let position = |bytes: &[u8]| {
+            bytes
+                .windows(self.marker.len())
+                .rposition(|part| part == self.marker)
+        };
+        let _ = (&self.writer).write_all(&self.marker);
+        let (mut guard, _) = cv
+            .wait_timeout_while(
+                lock.lock().expect("program output mutex"),
+                MARKER_TIMEOUT,
+                |received| position(&received.bytes).is_none(),
+            )
+            .expect("program output condvar");
+        let end = position(&guard.bytes).unwrap_or(guard.bytes.len());
+        let text = String::from_utf8_lossy(&guard.bytes[..end]).into_owned();
+        let next = guard.bytes.len().min(end + self.marker.len());
+        guard.bytes.drain(..next);
+        (text, std::mem::take(&mut guard.truncated))
+    }
 }
 
 pub struct NativeDapSessionConfig {
@@ -558,6 +654,8 @@ pub struct NativeDapSessionConfig {
     pub single_thread_commands: bool,
     pub launch_timeout: Duration,
     pub command_timeout: Duration,
+    /// Set when the program writes to the adapter's own streams.
+    pub program_output: Option<ProgramOutput>,
 }
 
 pub struct NativeDapSession {
@@ -569,6 +667,7 @@ pub struct NativeDapSession {
     single_thread_commands: bool,
     launch_timeout: Duration,
     command_timeout: Duration,
+    program_output: Option<ProgramOutput>,
     client: Arc<DapClient>,
     child: Mutex<Option<Child>>,
     adapter_running: Arc<(Mutex<bool>, Condvar)>,
@@ -602,6 +701,7 @@ impl NativeDapSession {
             single_thread_commands: config.single_thread_commands,
             launch_timeout: config.launch_timeout,
             command_timeout: config.command_timeout,
+            program_output: config.program_output,
             client,
             child: Mutex::new(child),
             adapter_running,
@@ -959,6 +1059,12 @@ impl NativeDapSession {
     }
 
     pub fn drain_output(&self) -> (String, bool) {
+        if let Some(output) = &self.program_output {
+            let (text, truncated) = output.take();
+            let mut inbox = self.client.inbox.0.lock().expect("dap inbox mutex");
+            inbox.append_output(&text);
+            inbox.output_truncated |= truncated;
+        }
         self.client.drain_output()
     }
 
@@ -1289,6 +1395,7 @@ mod tests {
                 single_thread_commands: true,
                 launch_timeout: Duration::from_secs(5),
                 command_timeout: Duration::from_secs(5),
+                program_output: None,
             },
             client,
             None,
@@ -1364,6 +1471,7 @@ mod tests {
                 single_thread_commands: false,
                 launch_timeout: Duration::from_secs(10),
                 command_timeout: Duration::from_secs(5),
+                program_output: None,
             },
             client,
             None,
@@ -1495,6 +1603,7 @@ mod tests {
                 single_thread_commands: false,
                 launch_timeout: Duration::from_secs(5),
                 command_timeout: Duration::from_secs(5),
+                program_output: None,
             },
             client,
             None,
@@ -1603,6 +1712,7 @@ mod tests {
                 single_thread_commands: false,
                 launch_timeout: Duration::from_secs(2),
                 command_timeout: Duration::from_secs(2),
+                program_output: None,
             },
             client,
             None,
@@ -1651,6 +1761,7 @@ mod tests {
                 single_thread_commands: true,
                 launch_timeout: Duration::from_secs(2),
                 command_timeout: Duration::from_secs(2),
+                program_output: None,
             },
             client,
             None,
@@ -1688,6 +1799,7 @@ mod tests {
                 single_thread_commands: true,
                 launch_timeout: timeout,
                 command_timeout: timeout,
+                program_output: None,
             },
             client,
             child,
@@ -1821,6 +1933,63 @@ mod tests {
         }
         session.terminate();
         assert!(!is_alive(adapter_pid));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_lost_adapter_takes_its_program_along_and_forgets_its_id() {
+        let mut program = spawn_in_own_group("echo ready");
+        let program_pid = program.id();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let event = json!({ "type": "event", "event": "process", "body": { "systemProcessId": program_pid } });
+            write_dap_frame(&mut stream, &event);
+        });
+        let client = DapClient::connect_tcp(addr, Duration::from_secs(5), "Mock Go").unwrap();
+        client.wait_transition().unwrap_err();
+        server.join().unwrap();
+        let left_behind = client.take_debuggee_pid();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while program.try_wait().unwrap().is_none() && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(10));
+        }
+        let ended = program.try_wait().unwrap().is_some();
+        if !ended {
+            kill_process_tree(program_pid);
+        }
+        assert_eq!(left_behind, None);
+        assert!(ended, "the program outlived its adapter");
+    }
+
+    #[test]
+    fn output_is_complete_while_another_process_holds_the_stream() {
+        let output = ProgramOutput::open().unwrap();
+        let _held_elsewhere = output.stdio().unwrap();
+        let mut program = output.writer.try_clone().unwrap();
+
+        program.write_all(b"noise\nport 7\npart").unwrap();
+        while output
+            .take_line(|line| line.strip_prefix("port ").map(str::len))
+            .is_none()
+        {
+            thread::sleep(Duration::from_millis(1));
+        }
+        output.take();
+
+        let started = Instant::now();
+        for round in 0..200 {
+            write!(program, "last line {round}").unwrap();
+            assert_eq!(output.take(), (format!("last line {round}"), false));
+        }
+        assert_eq!(output.take(), (String::new(), false));
+        program
+            .write_all(&vec![b'x'; MAX_OUTPUT_BYTES * 3])
+            .unwrap();
+        let (text, truncated) = output.take();
+        assert!(truncated && !text.is_empty() && text.len() <= MAX_OUTPUT_BYTES * 2);
+        assert!(started.elapsed() < MARKER_TIMEOUT);
     }
 
     #[test]
