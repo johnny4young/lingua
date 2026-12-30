@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::env;
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -8,7 +8,7 @@ use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{Map, Value, json};
 
@@ -17,8 +17,8 @@ use crate::fs_permissions::{FsSandbox, is_safe_entry_name, normalize_lexical_pat
 use crate::ipc::generate_uuid_v4;
 use crate::project_tests::venv_pythons;
 use crate::runners::{
-    build_runner_env, create_private_temp_dir, find_executable, kill_process_tree,
-    run_command_bounded,
+    ActiveRun, build_runner_env, create_private_temp_dir, find_executable, find_executable_in_env,
+    kill_process_tree, run_command_bounded,
 };
 
 const MAX_SOURCE_BYTES: usize = 1_000_000;
@@ -27,6 +27,12 @@ const MAX_WATCHES: usize = 20;
 const MAX_WATCH_LENGTH: usize = 512;
 const MAX_ARGS: usize = 64;
 const MAX_ARG_LENGTH: usize = 4_096;
+const MAX_TAB_ID_LENGTH: usize = 128;
+const MAX_USER_ENV_VARS: usize = 100;
+const MAX_USER_ENV_KEY_LENGTH: usize = 128;
+const MAX_USER_ENV_VALUE_LENGTH: usize = 32 * 1024;
+const MAX_DELVE_STARTUP_LINE_BYTES: usize = 16 * 1024;
+const MAX_DELVE_STDERR_BYTES: usize = 4 * 1024;
 const MAX_DEBUG_SESSIONS: usize = 8;
 const MAX_PROTOCOL_LINE_BYTES: usize = 2 * 1024 * 1024;
 const PYTHON_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
@@ -409,10 +415,38 @@ struct ParsedDebugRequest {
     cwd: Option<PathBuf>,
 }
 
+struct PreparingDapSession {
+    runtime_name: &'static str,
+    root_id: Option<String>,
+    active: Arc<ActiveRun>,
+}
+
+struct PreparingDapGuard<'a> {
+    service: &'a DebuggerService,
+    session_id: String,
+    active: Arc<ActiveRun>,
+}
+
+impl Drop for PreparingDapGuard<'_> {
+    fn drop(&mut self) {
+        let mut guard = self
+            .service
+            .preparing_dap_sessions
+            .lock()
+            .expect("preparing_dap_sessions mutex");
+        if let Some(curr) = guard.get(&self.session_id)
+            && Arc::ptr_eq(&curr.active, &self.active)
+        {
+            guard.remove(&self.session_id);
+        }
+    }
+}
+
 pub struct DebuggerService {
     sandbox: Arc<FsSandbox>,
     python_sessions: Mutex<HashMap<String, Arc<ActivePythonSession>>>,
     dap_sessions: Mutex<HashMap<String, Arc<NativeDapSession>>>,
+    preparing_dap_sessions: Mutex<HashMap<String, PreparingDapSession>>,
 }
 
 impl DebuggerService {
@@ -421,6 +455,7 @@ impl DebuggerService {
             sandbox,
             python_sessions: Mutex::new(HashMap::new()),
             dap_sessions: Mutex::new(HashMap::new()),
+            preparing_dap_sessions: Mutex::new(HashMap::new()),
         }
     }
 
@@ -433,16 +468,16 @@ impl DebuggerService {
             "debugger:python:stop" => Some(Ok(self.python_stop(args))),
 
             "debugger:go:start" => Some(Ok(self.go_start(args))),
-            "debugger:go:command" => Some(Ok(self.dap_command(args))),
-            "debugger:go:sync-breakpoints" => Some(Ok(self.dap_sync_breakpoints(args))),
-            "debugger:go:sync-watches" => Some(Ok(self.dap_sync_watches(args))),
-            "debugger:go:stop" => Some(Ok(self.dap_stop(args))),
+            "debugger:go:command" => Some(Ok(self.dap_command("Go", args))),
+            "debugger:go:sync-breakpoints" => Some(Ok(self.dap_sync_breakpoints("Go", args))),
+            "debugger:go:sync-watches" => Some(Ok(self.dap_sync_watches("Go", args))),
+            "debugger:go:stop" => Some(Ok(self.dap_stop("Go", args))),
 
             "debugger:rust:start" => Some(Ok(self.rust_start(args))),
-            "debugger:rust:command" => Some(Ok(self.dap_command(args))),
-            "debugger:rust:sync-breakpoints" => Some(Ok(self.dap_sync_breakpoints(args))),
-            "debugger:rust:sync-watches" => Some(Ok(self.dap_sync_watches(args))),
-            "debugger:rust:stop" => Some(Ok(self.dap_stop(args))),
+            "debugger:rust:command" => Some(Ok(self.dap_command("Rust", args))),
+            "debugger:rust:sync-breakpoints" => Some(Ok(self.dap_sync_breakpoints("Rust", args))),
+            "debugger:rust:sync-watches" => Some(Ok(self.dap_sync_watches("Rust", args))),
+            "debugger:rust:stop" => Some(Ok(self.dap_stop("Rust", args))),
             _ => None,
         }
     }
@@ -454,6 +489,16 @@ impl DebuggerService {
         };
         for session in sessions {
             session.force_kill();
+        }
+        let preparing: Vec<Arc<ActiveRun>> = {
+            let mut guard = self
+                .preparing_dap_sessions
+                .lock()
+                .expect("preparing_dap_sessions mutex");
+            guard.drain().map(|(_, p)| p.active).collect()
+        };
+        for active in preparing {
+            active.stop();
         }
         let daps: Vec<Arc<NativeDapSession>> = {
             let mut guard = self.dap_sessions.lock().expect("dap_sessions mutex");
@@ -477,6 +522,23 @@ impl DebuggerService {
         for session in to_stop {
             session.force_kill();
         }
+        let prep_to_stop: Vec<Arc<ActiveRun>> = {
+            let mut guard = self
+                .preparing_dap_sessions
+                .lock()
+                .expect("preparing_dap_sessions mutex");
+            let keys: Vec<String> = guard
+                .iter()
+                .filter(|(_, p)| p.root_id.as_deref() == Some(root_id))
+                .map(|(k, _)| k.clone())
+                .collect();
+            keys.into_iter()
+                .filter_map(|k| guard.remove(&k).map(|p| p.active))
+                .collect()
+        };
+        for active in prep_to_stop {
+            active.stop();
+        }
         let daps_to_stop: Vec<Arc<NativeDapSession>> = {
             let mut guard = self.dap_sessions.lock().expect("dap_sessions mutex");
             let keys: Vec<String> = guard
@@ -488,6 +550,35 @@ impl DebuggerService {
         };
         for session in daps_to_stop {
             session.force_kill();
+        }
+    }
+
+    fn begin_dap_preparation(
+        &self,
+        session_id: &str,
+        runtime_name: &'static str,
+        root_id: Option<String>,
+    ) -> PreparingDapGuard<'_> {
+        let active = Arc::new(ActiveRun::new());
+        let prev = self
+            .preparing_dap_sessions
+            .lock()
+            .expect("preparing_dap_sessions mutex")
+            .insert(
+                session_id.to_string(),
+                PreparingDapSession {
+                    runtime_name,
+                    root_id,
+                    active: Arc::clone(&active),
+                },
+            );
+        if let Some(old) = prev {
+            old.active.stop();
+        }
+        PreparingDapGuard {
+            service: self,
+            session_id: session_id.to_string(),
+            active,
         }
     }
 
@@ -522,7 +613,7 @@ impl DebuggerService {
         let Some(tab_id) = req
             .get("tabId")
             .and_then(Value::as_str)
-            .filter(|s| !s.is_empty())
+            .filter(|s| !s.is_empty() && s.len() <= MAX_TAB_ID_LENGTH)
         else {
             return Err(debug_error("invalid-request", "Missing tabId."));
         };
@@ -542,30 +633,8 @@ impl DebuggerService {
             .unwrap_or("main.py")
             .to_string();
 
-        let breakpoints: Vec<u64> = req
-            .get("breakpoints")
-            .and_then(Value::as_array)
-            .map(|arr| {
-                arr.iter()
-                    .filter_map(Value::as_u64)
-                    .filter(|n| *n > 0)
-                    .take(MAX_BREAKPOINTS)
-                    .collect()
-            })
-            .unwrap_or_default();
-
-        let watches: Vec<String> = req
-            .get("watches")
-            .and_then(Value::as_array)
-            .map(|arr| {
-                arr.iter()
-                    .filter_map(Value::as_str)
-                    .filter(|s| !s.is_empty() && s.len() <= MAX_WATCH_LENGTH)
-                    .take(MAX_WATCHES)
-                    .map(str::to_string)
-                    .collect()
-            })
-            .unwrap_or_default();
+        let breakpoints = normalize_breakpoints(req.get("breakpoints"));
+        let watches = normalize_watches(req.get("watches"));
 
         let program_args: Vec<String> = req
             .get("programArgs")
@@ -582,7 +651,17 @@ impl DebuggerService {
 
         let user_env = req.get("userEnv").and_then(Value::as_object).map(|obj| {
             obj.iter()
-                .filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_string())))
+                .filter_map(|(k, v)| {
+                    let s = v.as_str()?;
+                    if !is_valid_env_key(k)
+                        || s.len() > MAX_USER_ENV_VALUE_LENGTH
+                        || s.contains('\0')
+                    {
+                        return None;
+                    }
+                    Some((k.clone(), s.to_string()))
+                })
+                .take(MAX_USER_ENV_VARS)
                 .collect::<HashMap<String, String>>()
         });
 
@@ -880,28 +959,41 @@ impl DebuggerService {
         &self,
         session_id: &str,
         root_id: Option<&str>,
+        prep: &PreparingDapGuard<'_>,
         session: Arc<NativeDapSession>,
     ) -> Result<(), Value> {
-        let mut guard = self.dap_sessions.lock().expect("dap_sessions mutex");
-        if let Some(rid) = root_id
-            && self.sandbox.resolve_capability_path(rid, "").is_err()
+        let mut to_kill: Vec<Arc<NativeDapSession>> = Vec::new();
         {
-            drop(guard);
-            session.terminate();
-            return Err(debug_error(
-                "unapproved-path",
-                "Working directory root was revoked.",
-            ));
+            let mut guard = self.dap_sessions.lock().expect("dap_sessions mutex");
+            if prep.active.cancelled.load(Ordering::SeqCst) {
+                drop(guard);
+                session.terminate();
+                return Err(json!({ "kind": "stopped", "sessionId": session_id }));
+            }
+            if let Some(rid) = root_id
+                && self.sandbox.resolve_capability_path(rid, "").is_err()
+            {
+                drop(guard);
+                session.terminate();
+                return Err(debug_error(
+                    "unapproved-path",
+                    "Working directory root was revoked.",
+                ));
+            }
+            if guard.len() >= MAX_DEBUG_SESSIONS
+                && !guard.contains_key(session_id)
+                && let Some(oldest_key) = guard.keys().next().cloned()
+                && let Some(old) = guard.remove(&oldest_key)
+            {
+                to_kill.push(old);
+            }
+            if let Some(prev) = guard.insert(session_id.to_string(), session) {
+                to_kill.push(prev);
+            }
         }
-        if guard.len() >= MAX_DEBUG_SESSIONS
-            && !guard.contains_key(session_id)
-            && let Some(oldest_key) = guard.keys().next().cloned()
-            && let Some(old) = guard.remove(&oldest_key)
-        {
+        // Kill and drop evicted/replaced sessions outside the dap_sessions lock.
+        for old in to_kill {
             old.force_kill();
-        }
-        if let Some(prev) = guard.insert(session_id.to_string(), session) {
-            prev.force_kill();
         }
         Ok(())
     }
@@ -993,11 +1085,23 @@ impl DebuggerService {
         };
         let source = req.get("source").and_then(Value::as_str).unwrap_or("");
         let mut env_map = build_runner_env(parsed.user_env.as_ref(), true);
-        env_map.insert("GOTOOLCHAIN".to_string(), "local".to_string());
+        if env_map
+            .get("GOTOOLCHAIN")
+            .is_none_or(|v| v.trim().is_empty())
+        {
+            env_map.insert("GOTOOLCHAIN".to_string(), "local".to_string());
+        }
 
-        let Some(dlv_bin) = resolve_delve_binary(&env_map) else {
+        let prep = self.begin_dap_preparation(&parsed.session_id, "Go", parsed.root_id.clone());
+        let Some(dlv_bin) = resolve_delve_binary(&env_map, &prep.active) else {
+            if prep.active.cancelled.load(Ordering::SeqCst) {
+                return json!({ "kind": "stopped", "sessionId": parsed.session_id });
+            }
             return debug_error("binary-missing", "Delve (dlv) binary not found on PATH.");
         };
+        if prep.active.cancelled.load(Ordering::SeqCst) {
+            return json!({ "kind": "stopped", "sessionId": parsed.session_id });
+        }
 
         let temp_dir = env::temp_dir().join(format!("lingua-go-debug-{}", generate_uuid_v4()));
         if create_private_temp_dir(&temp_dir).is_err() {
@@ -1008,7 +1112,11 @@ impl DebuggerService {
         );
         let go_file_name = ensure_ext(&parsed.file_name, ".go", "main.go");
         let script_path = temp_dir.join(go_file_name);
-        let go_version = detect_go_mod_version(&env_map);
+        let go_version = detect_go_mod_version(&env_map, &prep.active);
+        if prep.active.cancelled.load(Ordering::SeqCst) {
+            let _ = fs::remove_dir_all(&temp_dir);
+            return json!({ "kind": "stopped", "sessionId": parsed.session_id });
+        }
         let go_mod = format!("module lingua_debug\n\ngo {go_version}\n");
         if fs::write(&script_path, source).is_err()
             || fs::write(temp_dir.join("go.mod"), go_mod).is_err()
@@ -1017,10 +1125,13 @@ impl DebuggerService {
             return debug_error("command-failed", "Failed to write Go debug staging files.");
         }
 
-        let (child, addr) = match spawn_delve_dap(&dlv_bin, &temp_dir, &env_map) {
+        let (mut child, addr) = match spawn_delve_dap(&dlv_bin, &temp_dir, &env_map, &prep.active) {
             Ok(v) => v,
             Err(err) => {
                 let _ = fs::remove_dir_all(&temp_dir);
+                if prep.active.cancelled.load(Ordering::SeqCst) {
+                    return json!({ "kind": "stopped", "sessionId": parsed.session_id });
+                }
                 return debug_error("command-failed", &err);
             }
         };
@@ -1029,7 +1140,11 @@ impl DebuggerService {
             Ok(c) => c,
             Err(err) => {
                 kill_process_tree(child.id());
+                let _ = child.wait();
                 let _ = fs::remove_dir_all(&temp_dir);
+                if prep.active.cancelled.load(Ordering::SeqCst) {
+                    return json!({ "kind": "stopped", "sessionId": parsed.session_id });
+                }
                 return debug_error("command-failed", &err);
             }
         };
@@ -1064,8 +1179,6 @@ impl DebuggerService {
                 script_path,
                 temp_dir,
                 single_thread_commands: true,
-                close_command: "terminate",
-                close_args: json!({ "restart": false }),
                 launch_timeout: DAP_LAUNCH_TIMEOUT,
                 command_timeout: DAP_COMMAND_TIMEOUT,
             },
@@ -1078,10 +1191,12 @@ impl DebuggerService {
         if let Err(err_val) = self.register_dap_session(
             &parsed.session_id,
             parsed.root_id.as_deref(),
+            &prep,
             Arc::clone(&session),
         ) {
             return err_val;
         }
+        drop(prep);
 
         let transition = session.start("go", launch_args, Some("main.main"));
         self.settle_dap(&parsed.session_id, &session, transition, None, true)
@@ -1106,12 +1221,22 @@ impl DebuggerService {
             }
         }
 
-        let Some(rustc_bin) = resolve_rust_compiler(&env_map) else {
+        let prep = self.begin_dap_preparation(&parsed.session_id, "Rust", parsed.root_id.clone());
+        let Some((rustc_bin, rustc_version)) = resolve_rust_compiler(&env_map, &prep.active) else {
+            if prep.active.cancelled.load(Ordering::SeqCst) {
+                return json!({ "kind": "stopped", "sessionId": parsed.session_id });
+            }
             return debug_error("rustc-missing", "rustc compiler not found on PATH.");
         };
-        let Some(lldb_dap_bin) = resolve_lldb_dap_binary(&env_map) else {
+        let Some(lldb_dap_bin) = resolve_lldb_dap_binary(&env_map, &prep.active) else {
+            if prep.active.cancelled.load(Ordering::SeqCst) {
+                return json!({ "kind": "stopped", "sessionId": parsed.session_id });
+            }
             return debug_error("lldb-dap-missing", "lldb-dap binary not found.");
         };
+        if prep.active.cancelled.load(Ordering::SeqCst) {
+            return json!({ "kind": "stopped", "sessionId": parsed.session_id });
+        }
 
         let temp_dir = env::temp_dir().join(format!("lingua-rust-debug-{}", generate_uuid_v4()));
         if create_private_temp_dir(&temp_dir).is_err() {
@@ -1132,12 +1257,8 @@ impl DebuggerService {
         } else {
             "lingua-debug"
         });
-        let edition = match req.get("edition").and_then(Value::as_str) {
-            Some("2018") => "2018",
-            Some("2021") => "2021",
-            Some("2024") => "2024",
-            _ => "2021",
-        };
+        let edition =
+            resolve_rust_edition(req.get("edition").and_then(Value::as_str), &rustc_version);
         let script_str = script_path.to_string_lossy().into_owned();
         let bin_str = binary_path.to_string_lossy().into_owned();
         let compile = run_command_bounded(
@@ -1156,8 +1277,12 @@ impl DebuggerService {
             &env_map,
             None,
             RUST_COMPILE_TIMEOUT,
-            None,
+            Some(&prep.active),
         );
+        if prep.active.cancelled.load(Ordering::SeqCst) {
+            let _ = fs::remove_dir_all(&temp_dir);
+            return json!({ "kind": "stopped", "sessionId": parsed.session_id });
+        }
         match compile {
             Ok(out) if !out.timed_out && out.exit_code == 0 => {}
             Ok(out) => {
@@ -1178,6 +1303,9 @@ impl DebuggerService {
                 let mut resp = debug_error("compile-failed", "Rust debug compilation failed.");
                 if !combined.is_empty() {
                     resp["output"] = Value::String(combined);
+                }
+                if out.stdout_truncated {
+                    resp["outputTruncated"] = Value::Bool(true);
                 }
                 return resp;
             }
@@ -1208,6 +1336,7 @@ impl DebuggerService {
         };
         let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
             kill_process_tree(child.id());
+            let _ = child.wait();
             let _ = fs::remove_dir_all(&temp_dir);
             return debug_error("command-failed", "LLDB DAP stdio unavailable.");
         };
@@ -1246,8 +1375,6 @@ impl DebuggerService {
                 script_path,
                 temp_dir,
                 single_thread_commands: false,
-                close_command: "disconnect",
-                close_args: json!({ "terminateDebuggee": true }),
                 launch_timeout: DAP_LAUNCH_TIMEOUT,
                 command_timeout: DAP_COMMAND_TIMEOUT,
             },
@@ -1260,16 +1387,18 @@ impl DebuggerService {
         if let Err(err_val) = self.register_dap_session(
             &parsed.session_id,
             parsed.root_id.as_deref(),
+            &prep,
             Arc::clone(&session),
         ) {
             return err_val;
         }
+        drop(prep);
 
         let transition = session.start("lldb", launch_args, Some("lingua_debug::main"));
         self.settle_dap(&parsed.session_id, &session, transition, None, true)
     }
 
-    fn dap_command(&self, args: &[Value]) -> Value {
+    fn dap_command(&self, runtime_name: &'static str, args: &[Value]) -> Value {
         let Some(sid) = args.first().and_then(Value::as_str) else {
             return session_not_found();
         };
@@ -1282,86 +1411,111 @@ impl DebuggerService {
         };
         let session = {
             let guard = self.dap_sessions.lock().expect("dap_sessions mutex");
-            match guard.get(sid) {
+            match guard.get(sid).filter(|s| s.runtime_name() == runtime_name) {
                 Some(s) => Arc::clone(s),
                 None => return session_not_found(),
             }
         };
+        if !session.is_paused() {
+            return debug_error("invalid-request", "Debugger is not paused.");
+        }
         let transition = session.step_command(cmd_str);
         self.settle_dap(sid, &session, transition, Some(cmd_str), false)
     }
 
-    fn dap_sync_breakpoints(&self, args: &[Value]) -> Value {
+    fn dap_sync_breakpoints(&self, runtime_name: &'static str, args: &[Value]) -> Value {
         let Some(sid) = args.first().and_then(Value::as_str) else {
             return session_not_found();
         };
-        let breakpoints: Vec<u64> = args
-            .get(1)
-            .and_then(Value::as_array)
-            .map(|arr| {
-                arr.iter()
-                    .filter_map(Value::as_u64)
-                    .filter(|n| *n > 0)
-                    .take(MAX_BREAKPOINTS)
-                    .collect()
-            })
-            .unwrap_or_default();
+        let breakpoints = normalize_breakpoints(args.get(1));
         let session = {
             let guard = self.dap_sessions.lock().expect("dap_sessions mutex");
-            match guard.get(sid) {
+            match guard.get(sid).filter(|s| s.runtime_name() == runtime_name) {
                 Some(s) => Arc::clone(s),
                 None => return session_not_found(),
             }
         };
         match session.set_breakpoints(breakpoints) {
             Ok(_) => json!({ "kind": "synced", "sessionId": sid }),
-            Err(err) => debug_error("command-failed", &err),
+            Err(err) => {
+                self.remove_dap_if_same(sid, &session);
+                let was_stopped = session.is_stopped();
+                session.terminate();
+                if was_stopped {
+                    json!({ "kind": "stopped", "sessionId": sid })
+                } else {
+                    debug_error("command-failed", &err)
+                }
+            }
         }
     }
 
-    fn dap_sync_watches(&self, args: &[Value]) -> Value {
+    fn dap_sync_watches(&self, runtime_name: &'static str, args: &[Value]) -> Value {
         let Some(sid) = args.first().and_then(Value::as_str) else {
             return session_not_found();
         };
-        let watches: Vec<String> = args
-            .get(1)
-            .and_then(Value::as_array)
-            .map(|arr| {
-                arr.iter()
-                    .filter_map(Value::as_str)
-                    .filter(|s| !s.is_empty() && s.len() <= MAX_WATCH_LENGTH)
-                    .take(MAX_WATCHES)
-                    .map(str::to_string)
-                    .collect()
-            })
-            .unwrap_or_default();
+        let watches = normalize_watches(args.get(1));
         let session = {
             let guard = self.dap_sessions.lock().expect("dap_sessions mutex");
-            match guard.get(sid) {
+            match guard.get(sid).filter(|s| s.runtime_name() == runtime_name) {
                 Some(s) => Arc::clone(s),
                 None => return session_not_found(),
             }
         };
         match session.sync_watches(watches) {
-            Ok(frame) => json!({
+            Ok(Some(frame)) => json!({
                 "kind": "paused",
                 "sessionId": sid,
                 "frame": frame,
                 "output": "",
             }),
-            Err(err) => debug_error("command-failed", &err),
+            Ok(None) => json!({ "kind": "synced", "sessionId": sid }),
+            Err(err) => {
+                self.remove_dap_if_same(sid, &session);
+                let was_stopped = session.is_stopped();
+                session.terminate();
+                if was_stopped {
+                    json!({ "kind": "stopped", "sessionId": sid })
+                } else {
+                    debug_error("command-failed", &err)
+                }
+            }
         }
     }
 
-    fn dap_stop(&self, args: &[Value]) -> Value {
+    fn dap_stop(&self, runtime_name: &'static str, args: &[Value]) -> Value {
         let Some(sid) = args.first().and_then(Value::as_str) else {
             return session_not_found();
         };
-        let removed = self
-            .dap_sessions
-            .lock()
-            .expect("dap_sessions mutex")
-            .remove(sid);
+        let preparing = {
+            let mut guard = self
+                .preparing_dap_sessions
+                .lock()
+                .expect("preparing_dap_sessions mutex");
+            if guard
+                .get(sid)
+                .is_some_and(|p| p.runtime_name == runtime_name)
+            {
+                guard.remove(sid).map(|p| p.active)
+            } else {
+                None
+            }
+        };
+        if let Some(active) = preparing {
+            active.stop();
+            return json!({ "kind": "stopped", "sessionId": sid });
+        }
+        let removed = {
+            let mut guard = self.dap_sessions.lock().expect("dap_sessions mutex");
+            if guard
+                .get(sid)
+                .is_some_and(|s| s.runtime_name() == runtime_name)
+            {
+                guard.remove(sid)
+            } else {
+                None
+            }
+        };
         if let Some(session) = removed {
             session.force_kill();
             json!({ "kind": "stopped", "sessionId": sid })
@@ -1369,6 +1523,74 @@ impl DebuggerService {
             session_not_found()
         }
     }
+}
+
+fn normalize_breakpoints(val: Option<&Value>) -> Vec<u64> {
+    let mut unique = BTreeSet::new();
+    if let Some(arr) = val.and_then(Value::as_array) {
+        for n in arr.iter().filter_map(Value::as_u64).filter(|n| *n > 0) {
+            unique.insert(n);
+            if unique.len() >= MAX_BREAKPOINTS {
+                break;
+            }
+        }
+    }
+    unique.into_iter().collect()
+}
+
+fn normalize_watches(val: Option<&Value>) -> Vec<String> {
+    val.and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(str::trim)
+                .filter(|s| {
+                    !s.is_empty() && s.len() <= MAX_WATCH_LENGTH && !s.contains(['\r', '\n'])
+                })
+                .take(MAX_WATCHES)
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn is_valid_env_key(key: &str) -> bool {
+    if key.is_empty() || key.len() > MAX_USER_ENV_KEY_LENGTH {
+        return false;
+    }
+    let mut bytes = key.bytes();
+    let Some(first) = bytes.next() else {
+        return false;
+    };
+    (first.is_ascii_alphabetic() || first == b'_')
+        && bytes.all(|b| b.is_ascii_alphanumeric() || b == b'_')
+}
+
+fn resolve_rust_edition(preference: Option<&str>, rustc_version: &str) -> &'static str {
+    match preference {
+        Some("2018") => "2018",
+        Some("2021") => "2021",
+        Some("2024") => "2024",
+        _ => rust_edition_from_probe(rustc_version),
+    }
+}
+
+fn rust_edition_from_probe(version: &str) -> &'static str {
+    if let Some(rest) = version.split("rustc ").nth(1) {
+        let ver: String = rest
+            .chars()
+            .take_while(|c| c.is_ascii_digit() || *c == '.')
+            .collect();
+        let mut parts = ver.split('.');
+        if let (Some(maj), Some(min)) = (
+            parts.next().and_then(|s| s.parse::<u32>().ok()),
+            parts.next().and_then(|s| s.parse::<u32>().ok()),
+        ) && (maj > 1 || (maj == 1 && min >= 85))
+        {
+            return "2024";
+        }
+    }
+    "2021"
 }
 
 fn ensure_ext(file_name: &str, ext: &str, fallback: &str) -> String {
@@ -1424,14 +1646,17 @@ fn classify_dap_start_failure(message: &str) -> &'static str {
     }
 }
 
-fn resolve_delve_binary(env_map: &HashMap<String, String>) -> Option<PathBuf> {
+fn resolve_delve_binary(
+    env_map: &HashMap<String, String>,
+    active: &Arc<ActiveRun>,
+) -> Option<PathBuf> {
     let name = if cfg!(target_os = "windows") {
         "dlv.exe"
     } else {
         "dlv"
     };
     let mut candidates = Vec::new();
-    if let Some(found) = find_executable("dlv") {
+    if let Some(found) = find_executable_in_env("dlv", env_map) {
         candidates.push(found);
     }
     if let Some(gopath) = env_map.get("GOPATH") {
@@ -1447,6 +1672,9 @@ fn resolve_delve_binary(env_map: &HashMap<String, String>) -> Option<PathBuf> {
     candidates.push(user_home_dir().join("go").join("bin").join(name));
 
     for cand in candidates {
+        if active.cancelled.load(Ordering::SeqCst) {
+            return None;
+        }
         if !cand.is_file() {
             continue;
         }
@@ -1457,7 +1685,7 @@ fn resolve_delve_binary(env_map: &HashMap<String, String>) -> Option<PathBuf> {
             env_map,
             None,
             TOOL_PROBE_TIMEOUT,
-            None,
+            Some(active),
         )
         .is_ok_and(|out| !out.timed_out && out.exit_code == 0)
         {
@@ -1467,8 +1695,8 @@ fn resolve_delve_binary(env_map: &HashMap<String, String>) -> Option<PathBuf> {
     None
 }
 
-fn detect_go_mod_version(env_map: &HashMap<String, String>) -> String {
-    if let Some(go_bin) = find_executable("go")
+fn detect_go_mod_version(env_map: &HashMap<String, String>, active: &Arc<ActiveRun>) -> String {
+    if let Some(go_bin) = find_executable_in_env("go", env_map)
         && let Ok(out) = run_command_bounded(
             &go_bin,
             &["version"],
@@ -1476,7 +1704,7 @@ fn detect_go_mod_version(env_map: &HashMap<String, String>) -> String {
             env_map,
             None,
             TOOL_PROBE_TIMEOUT,
-            None,
+            Some(active),
         )
         && out.exit_code == 0
         && let Some(idx) = out.stdout.find("go1.")
@@ -1497,6 +1725,7 @@ fn spawn_delve_dap(
     dlv_bin: &Path,
     program_dir: &Path,
     env_map: &HashMap<String, String>,
+    active: &Arc<ActiveRun>,
 ) -> Result<(Child, SocketAddr), String> {
     let mut cmd = Command::new(dlv_bin);
     cmd.args(["dap", "--listen=127.0.0.1:0"])
@@ -1512,41 +1741,106 @@ fn spawn_delve_dap(
         cmd.process_group(0);
     }
     let mut child = cmd.spawn().map_err(|e| e.to_string())?;
-    let (tx, rx) = mpsc::channel::<Result<u16, String>>();
+    let child_pid = child.id();
+    *active.child_pid.lock().expect("child_pid mutex") = Some(child_pid);
+    if active.cancelled.load(Ordering::SeqCst) {
+        kill_process_tree(child_pid);
+        let _ = child.wait();
+        return Err("Go debugger stopped".to_string());
+    }
 
-    let watch_stream = |stream: Box<dyn Read + Send>, tx: mpsc::Sender<Result<u16, String>>| {
+    let (tx, rx) = mpsc::channel::<u16>();
+    let stderr_tail = Arc::new(Mutex::new(String::new()));
+    let found_port = Arc::new(AtomicBool::new(false));
+
+    let watch_stream = |stream: Box<dyn Read + Send>,
+                        tx: mpsc::Sender<u16>,
+                        capture_tail: Option<Arc<Mutex<String>>>,
+                        found: Arc<AtomicBool>| {
         thread::spawn(move || {
             let mut reader = BufReader::new(stream);
-            let mut line = String::new();
-            while reader.read_line(&mut line).unwrap_or(0) > 0 {
-                if let Some(port) = parse_delve_listen_port(&line) {
-                    let _ = tx.send(Ok(port));
+            let mut buf = Vec::new();
+            while !found.load(Ordering::SeqCst) {
+                buf.clear();
+                let Ok(n) = (&mut reader)
+                    .take(MAX_DELVE_STARTUP_LINE_BYTES as u64)
+                    .read_until(b'\n', &mut buf)
+                else {
+                    break;
+                };
+                if n == 0 {
+                    break;
                 }
-                line.clear();
+                let line = String::from_utf8_lossy(&buf);
+                if let Some(port) = parse_delve_listen_port(&line) {
+                    found.store(true, Ordering::SeqCst);
+                    let _ = tx.send(port);
+                    break;
+                }
+                if let Some(ref tail) = capture_tail {
+                    let mut guard = tail.lock().expect("delve stderr mutex");
+                    if guard.len() < MAX_DELVE_STDERR_BYTES {
+                        let remaining = MAX_DELVE_STDERR_BYTES - guard.len();
+                        let slice: String = line.chars().take(remaining).collect();
+                        guard.push_str(&slice);
+                    }
+                }
             }
+            drop(tx);
+            // Drain remaining output in fixed chunks so dlv never blocks on a full pipe.
+            let mut sink = [0u8; 4096];
+            while reader.read(&mut sink).unwrap_or(0) > 0 {}
         });
     };
     if let Some(stdout) = child.stdout.take() {
-        watch_stream(Box::new(stdout), tx.clone());
+        watch_stream(Box::new(stdout), tx.clone(), None, Arc::clone(&found_port));
     }
     if let Some(stderr) = child.stderr.take() {
-        watch_stream(Box::new(stderr), tx);
+        watch_stream(
+            Box::new(stderr),
+            tx.clone(),
+            Some(Arc::clone(&stderr_tail)),
+            Arc::clone(&found_port),
+        );
     }
+    drop(tx);
 
-    match rx.recv_timeout(DELVE_START_TIMEOUT) {
-        Ok(Ok(port)) => Ok((
-            child,
-            SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port),
-        )),
-        Ok(Err(err)) => {
-            kill_process_tree(child.id());
+    let deadline = Instant::now() + DELVE_START_TIMEOUT;
+    loop {
+        if active.cancelled.load(Ordering::SeqCst) {
+            kill_process_tree(child_pid);
             let _ = child.wait();
-            Err(err)
+            return Err("Go debugger stopped".to_string());
         }
-        Err(_) => {
-            kill_process_tree(child.id());
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            kill_process_tree(child_pid);
             let _ = child.wait();
-            Err("Delve DAP startup timed out.".to_string())
+            return Err("Delve DAP startup timed out.".to_string());
+        }
+        let slice = remaining.min(Duration::from_millis(50));
+        match rx.recv_timeout(slice) {
+            Ok(port) => {
+                *active.child_pid.lock().expect("child_pid mutex") = None;
+                return Ok((
+                    child,
+                    SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port),
+                ));
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => continue,
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                kill_process_tree(child_pid);
+                let _ = child.wait();
+                let detail = stderr_tail
+                    .lock()
+                    .expect("delve stderr mutex")
+                    .trim()
+                    .to_string();
+                if detail.is_empty() {
+                    return Err("Delve DAP exited before listening.".to_string());
+                }
+                return Err(format!("Delve DAP exited before listening: {detail}"));
+            }
         }
     }
 }
@@ -1562,39 +1856,52 @@ fn parse_delve_listen_port(line: &str) -> Option<u16> {
     digits.parse::<u16>().ok().filter(|&p| p > 0)
 }
 
-fn resolve_rust_compiler(env_map: &HashMap<String, String>) -> Option<PathBuf> {
+fn resolve_rust_compiler(
+    env_map: &HashMap<String, String>,
+    active: &Arc<ActiveRun>,
+) -> Option<(PathBuf, String)> {
     let mut candidates = Vec::new();
     if let Some(explicit) = env_map.get("RUSTC").filter(|s| !s.is_empty()) {
         candidates.push(PathBuf::from(explicit));
     }
-    if let Some(found) = find_executable("rustc") {
+    if let Some(found) = find_executable_in_env("rustc", env_map) {
         candidates.push(found);
     }
-    candidates.into_iter().find(|cand| {
-        run_command_bounded(
-            cand,
+    for cand in candidates {
+        if active.cancelled.load(Ordering::SeqCst) {
+            return None;
+        }
+        if let Ok(out) = run_command_bounded(
+            &cand,
             &["--version"],
             None,
             env_map,
             None,
             TOOL_PROBE_TIMEOUT,
-            None,
-        )
-        .is_ok_and(|out| !out.timed_out && out.exit_code == 0)
-    })
+            Some(active),
+        ) && !out.timed_out
+            && out.exit_code == 0
+        {
+            return Some((cand, out.stdout));
+        }
+    }
+    None
 }
 
-fn resolve_lldb_dap_binary(env_map: &HashMap<String, String>) -> Option<PathBuf> {
+fn resolve_lldb_dap_binary(
+    env_map: &HashMap<String, String>,
+    active: &Arc<ActiveRun>,
+) -> Option<PathBuf> {
     let mut candidates = Vec::new();
     if let Some(explicit) = env_map.get("LLDB_DAP").filter(|s| !s.is_empty()) {
         candidates.push(PathBuf::from(explicit));
     }
-    if let Some(found) = find_executable("lldb-dap") {
+    if let Some(found) = find_executable_in_env("lldb-dap", env_map) {
         candidates.push(found);
     }
     #[cfg(target_os = "macos")]
     {
-        if let Some(xcrun) = find_executable("xcrun")
+        if let Some(xcrun) = find_executable_in_env("xcrun", env_map)
             && let Ok(out) = run_command_bounded(
                 &xcrun,
                 &["--find", "lldb-dap"],
@@ -1602,7 +1909,7 @@ fn resolve_lldb_dap_binary(env_map: &HashMap<String, String>) -> Option<PathBuf>
                 env_map,
                 None,
                 TOOL_PROBE_TIMEOUT,
-                None,
+                Some(active),
             )
             && out.exit_code == 0
         {
@@ -1613,6 +1920,9 @@ fn resolve_lldb_dap_binary(env_map: &HashMap<String, String>) -> Option<PathBuf>
         }
     }
     candidates.into_iter().find(|cand| {
+        if active.cancelled.load(Ordering::SeqCst) {
+            return false;
+        }
         run_command_bounded(
             cand,
             &["--version"],
@@ -1620,7 +1930,7 @@ fn resolve_lldb_dap_binary(env_map: &HashMap<String, String>) -> Option<PathBuf>
             env_map,
             None,
             TOOL_PROBE_TIMEOUT,
-            None,
+            Some(active),
         )
         .is_ok_and(|out| !out.timed_out && out.exit_code == 0)
     })
@@ -2021,5 +2331,128 @@ mod tests {
         assert_eq!(ensure_ext("demo.go", ".go", "main.go"), "demo.go");
         assert_eq!(ensure_ext("demo.py", ".go", "main.go"), "main.go");
         assert_eq!(ensure_ext("../escape.rs", ".rs", "main.rs"), "main.rs");
+
+        assert_eq!(
+            resolve_rust_edition(Some("auto"), "rustc 1.85.0 (abc)"),
+            "2024"
+        );
+        assert_eq!(
+            resolve_rust_edition(Some("auto"), "rustc 1.84.1 (abc)"),
+            "2021"
+        );
+        assert_eq!(resolve_rust_edition(None, "rustc 1.88.0"), "2024");
+        assert_eq!(resolve_rust_edition(Some("2021"), "rustc 1.88.0"), "2021");
+
+        assert_eq!(
+            normalize_breakpoints(Some(&json!([10, 2, 10, 0]))),
+            vec![2, 10]
+        );
+        assert_eq!(
+            normalize_watches(Some(&json!(["  x + 1 ", "bad\nline", ""]))),
+            vec!["x + 1".to_string()]
+        );
+        assert!(is_valid_env_key("GO_PATH_1"));
+        assert!(!is_valid_env_key("1BAD"));
+        assert!(!is_valid_env_key("BAD-KEY"));
+    }
+
+    #[test]
+    fn dap_handlers_isolate_go_and_rust_sessions_and_reject_running_command() {
+        let (svc, _, _, root) = project("dap-isolation");
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = thread::spawn(move || {
+            let (_stream, _) = listener.accept().unwrap();
+            thread::sleep(Duration::from_millis(300));
+        });
+        let client = DapClient::connect_tcp(addr, Duration::from_secs(2), "Mock Go").unwrap();
+        let session = Arc::new(NativeDapSession::new(
+            NativeDapSessionConfig {
+                runtime_name: "Go",
+                tab_id: "t1".to_string(),
+                root_id: None,
+                script_path: root.join("main.go"),
+                temp_dir: PathBuf::new(),
+                single_thread_commands: true,
+                launch_timeout: Duration::from_secs(2),
+                command_timeout: Duration::from_secs(2),
+            },
+            client,
+            None,
+            vec![],
+            vec![],
+        ));
+        svc.dap_sessions
+            .lock()
+            .unwrap()
+            .insert("go-sid".to_string(), Arc::clone(&session));
+
+        // Rust handlers cannot touch a Go session.
+        assert_eq!(
+            svc.handle_invoke(
+                "debugger:rust:command",
+                &[json!("go-sid"), json!("continue")]
+            )
+            .unwrap()
+            .unwrap()["reason"],
+            "session-not-found"
+        );
+        assert_eq!(
+            svc.handle_invoke("debugger:rust:stop", &[json!("go-sid")])
+                .unwrap()
+                .unwrap()["reason"],
+            "session-not-found"
+        );
+
+        // Command while not paused returns invalid-request WITHOUT terminating the session.
+        let cmd_res = svc
+            .handle_invoke("debugger:go:command", &[json!("go-sid"), json!("continue")])
+            .unwrap()
+            .unwrap();
+        assert_eq!(cmd_res["reason"], "invalid-request");
+        assert!(svc.dap_sessions.lock().unwrap().contains_key("go-sid"));
+
+        // sync-watches while running returns synced without terminating the session.
+        let watch_res = svc
+            .handle_invoke("debugger:go:sync-watches", &[json!("go-sid"), json!(["x"])])
+            .unwrap()
+            .unwrap();
+        assert_eq!(watch_res["kind"], "synced");
+
+        // Go stop terminates the Go session.
+        let stop_res = svc
+            .handle_invoke("debugger:go:stop", &[json!("go-sid")])
+            .unwrap()
+            .unwrap();
+        assert_eq!(stop_res["kind"], "stopped");
+        assert!(!svc.dap_sessions.lock().unwrap().contains_key("go-sid"));
+
+        server.join().unwrap();
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn dap_stop_cancels_in_flight_preparation() {
+        let (svc, _, _, root) = project("dap-prep");
+        let prep = svc.begin_dap_preparation("prep-1", "Rust", None);
+
+        // Wrong runtime cannot cancel it.
+        assert_eq!(
+            svc.handle_invoke("debugger:go:stop", &[json!("prep-1")])
+                .unwrap()
+                .unwrap()["reason"],
+            "session-not-found"
+        );
+        assert!(!prep.active.cancelled.load(Ordering::SeqCst));
+
+        // Matching runtime cancels preparation and returns stopped.
+        let stopped = svc
+            .handle_invoke("debugger:rust:stop", &[json!("prep-1")])
+            .unwrap()
+            .unwrap();
+        assert_eq!(stopped, json!({ "kind": "stopped", "sessionId": "prep-1" }));
+        assert!(prep.active.cancelled.load(Ordering::SeqCst));
+        drop(prep);
+        let _ = fs::remove_dir_all(&root);
     }
 }

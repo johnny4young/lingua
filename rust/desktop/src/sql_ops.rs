@@ -14,7 +14,7 @@ use crate::fs_permissions::{FsSandbox, normalize_lexical_path, user_home_dir};
 use crate::http_ops::{is_blocked_hostname, is_private_ip};
 use crate::ipc::{generate_uuid_v4, write_private_file_atomic};
 use crate::license_ops::LicenseService;
-use crate::secrets_ops::SecretVault;
+use crate::secrets_ops::{SecretVault, is_valid_secret_value};
 
 const CONNECTIONS_FILE: &str = "sql-connections.json";
 /// Paid plans have no limit.
@@ -62,6 +62,7 @@ pub struct SqlService {
     adhoc_connections: Mutex<Vec<Value>>,
     session_secrets: Mutex<HashMap<String, StoredSecrets>>,
     trusted_host_keys: Mutex<HashMap<String, String>>,
+    mutation_lock: Mutex<()>,
 }
 
 fn db_secret_id(conn_id: &str) -> String {
@@ -92,6 +93,7 @@ impl SqlService {
             adhoc_connections: Mutex::new(Vec::new()),
             session_secrets: Mutex::new(HashMap::new()),
             trusted_host_keys: Mutex::new(HashMap::new()),
+            mutation_lock: Mutex::new(()),
         }
     }
 
@@ -249,19 +251,28 @@ impl SqlService {
 
     fn decorate_view(&self, conn: &Value) -> Value {
         let id = conn.get("id").and_then(Value::as_str).unwrap_or("");
+        let password_mode = conn
+            .get("passwordMode")
+            .and_then(Value::as_str)
+            .unwrap_or("keychain");
+        let ssh_secret_mode = conn
+            .get("ssh")
+            .and_then(|s| s.get("secretMode"))
+            .and_then(Value::as_str);
         let secrets = self.session_secrets.lock().expect("sql secrets mutex");
         let (sess_pw, sess_ssh) = secrets
             .get(id)
             .map(|s| (s.database.is_some(), s.ssh.is_some()))
             .unwrap_or((false, false));
         drop(secrets);
-        let has_pw = sess_pw || self.secrets.has_internal(&db_secret_id(id));
-        let has_ssh = sess_ssh || self.secrets.has_internal(&db_ssh_secret_id(id));
+        let has_pw =
+            password_mode != "none" && (sess_pw || self.secrets.has_internal(&db_secret_id(id)));
         let mut out = conn.clone();
         if let Some(obj) = out.as_object_mut() {
             obj.insert("hasPassword".to_string(), Value::Bool(has_pw));
-            if has_ssh {
-                obj.insert("hasSshSecret".to_string(), Value::Bool(true));
+            if matches!(ssh_secret_mode, Some("keychain" | "session")) {
+                let has_ssh = sess_ssh || self.secrets.has_internal(&db_ssh_secret_id(id));
+                obj.insert("hasSshSecret".to_string(), Value::Bool(has_ssh));
             }
         }
         out
@@ -316,30 +327,34 @@ impl SqlService {
             .and_then(Value::as_str)
             .filter(|s| !s.is_empty());
 
+        let _mutation = self.mutation_lock.lock().expect("sql mutation mutex");
         let now = system_time_to_iso(Some(SystemTime::now()));
-        let mut guard = self
-            .saved_connections
-            .lock()
-            .expect("saved_connections mutex");
-
-        let (id, existing_created_at, target_changed) = if let Some(id) = existing_id {
-            let Some(prev) = guard
-                .iter()
-                .find(|c| c.get("id").and_then(Value::as_str) == Some(id))
-            else {
-                return Ok(json!({ "ok": false, "reason": "not-found" }));
+        let (id, existing_created_at, db_target_changed, ssh_target_changed, mut next) = {
+            let guard = self
+                .saved_connections
+                .lock()
+                .expect("saved_connections mutex");
+            let meta = if let Some(id) = existing_id {
+                let Some(prev) = guard
+                    .iter()
+                    .find(|c| c.get("id").and_then(Value::as_str) == Some(id))
+                else {
+                    return Ok(json!({ "ok": false, "reason": "not-found" }));
+                };
+                let created = prev
+                    .get("createdAt")
+                    .and_then(Value::as_str)
+                    .map(str::to_string);
+                let db_changed = !same_connection_target(prev, &record);
+                let ssh_changed = !same_ssh_target(prev.get("ssh"), record.get("ssh"));
+                (id.to_string(), created, db_changed, ssh_changed)
+            } else {
+                if self.saved_limit().is_some_and(|limit| guard.len() >= limit) {
+                    return Ok(json!({ "ok": false, "reason": "quota" }));
+                }
+                (generate_uuid_v4(), None, false, false)
             };
-            let created = prev
-                .get("createdAt")
-                .and_then(Value::as_str)
-                .map(str::to_string);
-            let changed = !same_connection_target(prev, &record);
-            (id.to_string(), created, changed)
-        } else {
-            if self.saved_limit().is_some_and(|limit| guard.len() >= limit) {
-                return Ok(json!({ "ok": false, "reason": "quota" }));
-            }
-            (generate_uuid_v4(), None, false)
+            (meta.0, meta.1, meta.2, meta.3, guard.clone())
         };
 
         record.insert("version".to_string(), json!(1));
@@ -357,7 +372,62 @@ impl SqlService {
         let persist_password = password_mode == "keychain" && self.secrets.is_encrypted();
         let persist_ssh = ssh_secret_mode == Some("keychain") && self.secrets.is_encrypted();
 
-        let mut next = guard.clone();
+        let password = password.filter(|_| keeps_password);
+        let ssh_password = ssh_password.filter(|_| keeps_ssh_secret);
+        if password.is_some_and(|pw| !is_valid_secret_value(pw))
+            || ssh_password.is_some_and(|spw| !is_valid_secret_value(spw))
+        {
+            return Ok(json!({ "ok": false, "reason": "secret-failed" }));
+        }
+
+        let db_key = db_secret_id(&id);
+        let ssh_key = db_ssh_secret_id(&id);
+        let had_db_key = self.secrets.has_internal(&db_key);
+        let had_ssh_key = self.secrets.has_internal(&ssh_key);
+
+        let delete_db_key = (db_target_changed && !(persist_password && password.is_some()))
+            || !keeps_password
+            || !persist_password;
+        let delete_ssh_key = (ssh_target_changed && !(persist_ssh && ssh_password.is_some()))
+            || !keeps_ssh_secret
+            || !persist_ssh;
+
+        // Purge stale credentials before committing a new target so no run can pair old secrets with it.
+        if delete_db_key
+            && (had_db_key || self.secrets.is_encrypted())
+            && self.secrets.delete_internal(&db_key).is_err()
+        {
+            return Ok(json!({ "ok": false, "reason": "secret-failed" }));
+        }
+        if delete_ssh_key
+            && (had_ssh_key || self.secrets.is_encrypted())
+            && self.secrets.delete_internal(&ssh_key).is_err()
+        {
+            return Ok(json!({ "ok": false, "reason": "secret-failed" }));
+        }
+
+        let mut wrote_new_db = false;
+        let mut wrote_new_ssh = false;
+        if let Some(pw) = password
+            && persist_password
+        {
+            if self.secrets.set_internal(&db_key, pw).is_err() {
+                return Ok(json!({ "ok": false, "reason": "secret-failed" }));
+            }
+            wrote_new_db = !had_db_key;
+        }
+        if let Some(spw) = ssh_password
+            && persist_ssh
+        {
+            if self.secrets.set_internal(&ssh_key, spw).is_err() {
+                if wrote_new_db {
+                    let _ = self.secrets.delete_internal(&db_key);
+                }
+                return Ok(json!({ "ok": false, "reason": "secret-failed" }));
+            }
+            wrote_new_ssh = !had_ssh_key;
+        }
+
         if let Some(slot) = next
             .iter_mut()
             .find(|c| c.get("id").and_then(Value::as_str) == Some(id.as_str()))
@@ -366,48 +436,32 @@ impl SqlService {
         } else {
             next.push(val.clone());
         }
-        persist_connections(&self.user_data_dir, &next)?;
-        *guard = next;
-        drop(guard);
-
-        let db_key = db_secret_id(&id);
-        let ssh_key = db_ssh_secret_id(&id);
-        if target_changed {
-            self.secrets.delete_internal(&db_key);
-            self.secrets.delete_internal(&ssh_key);
+        if let Err(err) = persist_connections(&self.user_data_dir, &next) {
+            if wrote_new_db {
+                let _ = self.secrets.delete_internal(&db_key);
+            }
+            if wrote_new_ssh {
+                let _ = self.secrets.delete_internal(&ssh_key);
+            }
+            return Err(err);
         }
-        if !keeps_password || !persist_password {
-            self.secrets.delete_internal(&db_key);
-        }
-        if !keeps_ssh_secret || !persist_ssh {
-            self.secrets.delete_internal(&ssh_key);
-        }
-
-        let password = password.filter(|_| keeps_password);
-        let ssh_password = ssh_password.filter(|_| keeps_ssh_secret);
-        if let Some(pw) = password
-            && persist_password
-            && self.secrets.set_internal(&db_key, pw).is_err()
-        {
-            return Ok(json!({ "ok": false, "reason": "vault-failed" }));
-        }
-        if let Some(spw) = ssh_password
-            && persist_ssh
-            && self.secrets.set_internal(&ssh_key, spw).is_err()
-        {
-            return Ok(json!({ "ok": false, "reason": "vault-failed" }));
-        }
+        *self
+            .saved_connections
+            .lock()
+            .expect("saved_connections mutex") = next;
 
         {
             let mut secrets = self.session_secrets.lock().expect("sql secrets mutex");
-            if target_changed {
-                secrets.remove(&id);
-            }
             if let Some(entry) = secrets.get_mut(&id) {
                 entry
                     .database
-                    .take_if(|_| !keeps_password || persist_password);
-                entry.ssh.take_if(|_| !keeps_ssh_secret || persist_ssh);
+                    .take_if(|_| db_target_changed || !keeps_password || persist_password);
+                entry
+                    .ssh
+                    .take_if(|_| ssh_target_changed || !keeps_ssh_secret || persist_ssh);
+                if entry.database.is_none() && entry.ssh.is_none() {
+                    secrets.remove(&id);
+                }
             }
             let session_pw = password.filter(|_| !persist_password);
             let session_ssh = ssh_password.filter(|_| !persist_ssh);
@@ -439,6 +493,7 @@ impl SqlService {
         else {
             return Ok(json!({ "ok": false }));
         };
+        let _mutation = self.mutation_lock.lock().expect("sql mutation mutex");
         let mut saved = self
             .saved_connections
             .lock()
@@ -465,8 +520,8 @@ impl SqlService {
             .lock()
             .expect("sql secrets mutex")
             .remove(id);
-        self.secrets.delete_internal(&db_secret_id(id));
-        self.secrets.delete_internal(&db_ssh_secret_id(id));
+        let _ = self.secrets.delete_internal(&db_secret_id(id));
+        let _ = self.secrets.delete_internal(&db_ssh_secret_id(id));
         Ok(json!({ "ok": removed_saved || removed_adhoc }))
     }
 
@@ -1078,11 +1133,24 @@ fn sanitize_connection_draft(draft: &Map<String, Value>) -> Option<Map<String, V
     Some(out)
 }
 
+fn same_ssh_target(prev: Option<&Value>, next: Option<&Value>) -> bool {
+    const SSH_TARGET_KEYS: &[&str] = &["host", "port", "user", "auth", "keyPath", "jumps"];
+    match (
+        prev.and_then(Value::as_object),
+        next.and_then(Value::as_object),
+    ) {
+        (None, None) => true,
+        (Some(a), Some(b)) => SSH_TARGET_KEYS.iter().all(|k| a.get(*k) == b.get(*k)),
+        _ => false,
+    }
+}
+
 fn same_connection_target(prev: &Value, next: &Map<String, Value>) -> bool {
     const TARGET_KEYS: &[&str] = &[
-        "engine", "host", "port", "database", "user", "path", "ssl", "ssh", "d1",
+        "engine", "host", "port", "database", "user", "path", "ssl", "d1",
     ];
     TARGET_KEYS.iter().all(|k| prev.get(*k) == next.get(*k))
+        && same_ssh_target(prev.get("ssh"), next.get("ssh"))
 }
 
 fn failed_sql_run(engine: &str, status: &str, message: &str) -> Value {
@@ -1715,6 +1783,145 @@ Match host other
             .unwrap();
         assert_eq!(reopened.delete(&[json!(conn_id)]).unwrap()["ok"], true);
         assert!(mock.entries.lock().unwrap().is_empty());
+
+        let _ = fs::remove_dir_all(&user_data);
+    }
+
+    #[test]
+    fn save_fails_closed_with_secret_failed_without_committing_or_wiping_unrelated_ssh_secret() {
+        use crate::secrets_ops::KeyringBackend;
+        use crate::secrets_ops::test_support::MockKeyringBackend;
+
+        let user_data = env::temp_dir().join(format!("lingua-sql-fail-{}", generate_uuid_v4()));
+        fs::create_dir_all(&user_data).unwrap();
+        let mock = Arc::new(MockKeyringBackend::default());
+        let vault = Arc::new(SecretVault::with_backend(
+            &user_data,
+            Arc::clone(&mock) as Arc<dyn KeyringBackend>,
+        ));
+        let svc = SqlService::new(
+            user_data.clone(),
+            Arc::new(FsSandbox::new(&user_data)),
+            Arc::new(NativeDialogBackend::new(None)),
+            free_license(&user_data),
+            vault,
+        );
+
+        // Keychain write failure returns `secret-failed` and does NOT commit the connection.
+        *mock.fail_writes.lock().unwrap() = true;
+        let failed = svc
+            .handle_invoke(
+                "sql-db:save",
+                &[
+                    json!({
+                        "engine": "postgres",
+                        "name": "Locked",
+                        "host": "db.example.com",
+                        "port": 5432,
+                        "passwordMode": "keychain",
+                    }),
+                    Value::Null,
+                    json!("pw-1"),
+                ],
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(failed, json!({ "ok": false, "reason": "secret-failed" }));
+        let cat = svc.handle_invoke("sql-db:catalog", &[]).unwrap().unwrap();
+        assert_eq!(cat["used"], 0);
+        *mock.fail_writes.lock().unwrap() = false;
+
+        // Save with SSH tunnel in keychain mode, then edit only DB database: SSH secret stays kept.
+        let saved = svc
+            .handle_invoke(
+                "sql-db:save",
+                &[
+                    json!({
+                        "engine": "postgres",
+                        "name": "Tunnel",
+                        "host": "127.0.0.1",
+                        "port": 5432,
+                        "database": "app_a",
+                        "passwordMode": "keychain",
+                        "ssh": {
+                            "host": "bastion.example.com",
+                            "port": 22,
+                            "user": "ops",
+                            "auth": "password",
+                            "secretMode": "keychain",
+                        },
+                    }),
+                    Value::Null,
+                    json!("db-pw"),
+                    json!("ssh-pw"),
+                ],
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(saved["ok"], true);
+        assert_eq!(saved["connection"]["hasPassword"], true);
+        assert_eq!(saved["connection"]["hasSshSecret"], true);
+        let id = saved["connection"]["id"].as_str().unwrap().to_string();
+
+        let edited = svc
+            .handle_invoke(
+                "sql-db:save",
+                &[
+                    json!({
+                        "engine": "postgres",
+                        "name": "Tunnel",
+                        "host": "127.0.0.1",
+                        "port": 5432,
+                        "database": "app_b",
+                        "passwordMode": "keychain",
+                        "ssh": {
+                            "host": "bastion.example.com",
+                            "port": 22,
+                            "user": "ops",
+                            "auth": "password",
+                            "secretMode": "keychain",
+                        },
+                    }),
+                    json!(id),
+                    Value::Null,
+                    Value::Null,
+                ],
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(edited["ok"], true);
+        assert_eq!(edited["connection"]["hasPassword"], false);
+        assert_eq!(edited["connection"]["hasSshSecret"], true);
+
+        // Changing SSH host clears SSH secret and emits hasSshSecret: false.
+        let moved_ssh = svc
+            .handle_invoke(
+                "sql-db:save",
+                &[
+                    json!({
+                        "engine": "postgres",
+                        "name": "Tunnel",
+                        "host": "127.0.0.1",
+                        "port": 5432,
+                        "database": "app_b",
+                        "passwordMode": "keychain",
+                        "ssh": {
+                            "host": "bastion-2.example.com",
+                            "port": 22,
+                            "user": "ops",
+                            "auth": "password",
+                            "secretMode": "keychain",
+                        },
+                    }),
+                    json!(id),
+                    Value::Null,
+                    Value::Null,
+                ],
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(moved_ssh["ok"], true);
+        assert_eq!(moved_ssh["connection"]["hasSshSecret"], false);
 
         let _ = fs::remove_dir_all(&user_data);
     }

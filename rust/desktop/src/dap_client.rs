@@ -1,10 +1,10 @@
 //! Bounded Debug Adapter Protocol (DAP) client and shared session lifecycle for
 //! Go (`dlv dap` over loopback TCP) and Rust (`lldb-dap` over stdin/stdout).
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{SocketAddr, TcpStream};
+use std::net::{Shutdown, SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::Child;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -18,6 +18,9 @@ use crate::fs_permissions::normalize_lexical_path;
 use crate::runners::kill_process_tree;
 
 const MAX_DAP_MESSAGE_BYTES: usize = 1_000_000;
+const MAX_DAP_HEADER_BYTES: usize = 16 * 1024;
+const MAX_DAP_HEADER_LINES: usize = 64;
+const MAX_PENDING_RESPONSES: usize = 64;
 const MAX_OUTPUT_BYTES: usize = 1_000_000;
 const MAX_VALUE_LENGTH: usize = 4_096;
 const MAX_VARIABLES: usize = 100;
@@ -31,12 +34,14 @@ pub enum DapTransition {
 
 #[derive(Default)]
 struct DapInbox {
+    pending_seqs: HashSet<u64>,
     responses: HashMap<u64, Value>,
     transitions: VecDeque<DapTransition>,
     initialized: bool,
     closed: bool,
     close_reason: Option<String>,
     current_thread_id: Option<u64>,
+    pause_generation: u64,
     output: String,
     output_truncated: bool,
     finished: bool,
@@ -72,6 +77,25 @@ pub struct DapClient {
     inbox: Arc<(Mutex<DapInbox>, Condvar)>,
 }
 
+/// The reader thread holds a clone of the socket, so dropping the writer alone never closes it.
+struct ShutdownOnDrop(TcpStream);
+
+impl Write for ShutdownOnDrop {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.write(buf)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.0.flush()
+    }
+}
+
+impl Drop for ShutdownOnDrop {
+    fn drop(&mut self) {
+        let _ = self.0.shutdown(Shutdown::Both);
+    }
+}
+
 impl DapClient {
     pub fn connect_tcp(
         addr: SocketAddr,
@@ -81,7 +105,7 @@ impl DapClient {
         let stream = TcpStream::connect_timeout(&addr, timeout).map_err(|e| e.to_string())?;
         let reader_stream = stream.try_clone().map_err(|e| e.to_string())?;
         Ok(Self::from_streams(
-            Box::new(stream),
+            Box::new(ShutdownOnDrop(stream)),
             Box::new(reader_stream),
             label,
         ))
@@ -118,23 +142,41 @@ impl DapClient {
             return Err(format!("{} request exceeded the message limit", self.label));
         }
         let frame = format!("Content-Length: {}\r\n\r\n{}", payload.len(), payload);
-        let mut guard = self.writer.lock().expect("dap writer mutex");
-        let Some(writer) = guard.as_mut() else {
-            return Err(format!("{} connection is closed", self.label));
+        {
+            let mut inbox = self.inbox.0.lock().expect("dap inbox mutex");
+            inbox.pending_seqs.insert(seq);
+        }
+        let write_res = {
+            let mut guard = self.writer.lock().expect("dap writer mutex");
+            match guard.as_mut() {
+                Some(writer) => writer
+                    .write_all(frame.as_bytes())
+                    .and_then(|()| writer.flush())
+                    .map_err(|e| e.to_string()),
+                None => Err(format!("{} connection is closed", self.label)),
+            }
         };
-        writer
-            .write_all(frame.as_bytes())
-            .and_then(|()| writer.flush())
-            .map_err(|e| e.to_string())?;
+        if let Err(err) = write_res {
+            let mut inbox = self.inbox.0.lock().expect("dap inbox mutex");
+            inbox.pending_seqs.remove(&seq);
+            inbox.responses.remove(&seq);
+            return Err(err);
+        }
         Ok(seq)
     }
 
-    pub fn wait_response(&self, seq: u64, timeout: Duration) -> Result<Value, String> {
+    pub fn wait_response(
+        &self,
+        seq: u64,
+        command: &str,
+        timeout: Duration,
+    ) -> Result<Value, String> {
         let (lock, cv) = &*self.inbox;
         let deadline = Instant::now() + timeout;
         let mut guard = lock.lock().expect("dap inbox mutex");
         loop {
             if let Some(msg) = guard.responses.remove(&seq) {
+                guard.pending_seqs.remove(&seq);
                 if msg.get("success").and_then(Value::as_bool) == Some(false) {
                     let err = msg
                         .get("message")
@@ -146,6 +188,7 @@ impl DapClient {
                 return Ok(msg.get("body").cloned().unwrap_or(Value::Null));
             }
             if guard.closed {
+                guard.pending_seqs.remove(&seq);
                 return Err(guard
                     .close_reason
                     .clone()
@@ -153,9 +196,12 @@ impl DapClient {
             }
             let now = Instant::now();
             if now >= deadline {
+                guard.pending_seqs.remove(&seq);
+                guard.responses.remove(&seq);
                 return Err(format!(
-                    "{} request timed out after {}ms",
+                    "{} {} timed out after {}ms",
                     self.label,
+                    command,
                     timeout.as_millis()
                 ));
             }
@@ -168,7 +214,7 @@ impl DapClient {
 
     pub fn request(&self, command: &str, args: Value, timeout: Duration) -> Result<Value, String> {
         let seq = self.send_request(command, args)?;
-        self.wait_response(seq, timeout)
+        self.wait_response(seq, command, timeout)
     }
 
     /// Wait for the adapter's `initialized` event while also failing immediately if `launch_seq`
@@ -185,6 +231,7 @@ impl DapClient {
             if let Some(launch_msg) = guard.responses.get(&launch_seq)
                 && launch_msg.get("success").and_then(Value::as_bool) == Some(false)
             {
+                guard.pending_seqs.remove(&launch_seq);
                 let msg = guard.responses.remove(&launch_seq).unwrap_or(Value::Null);
                 let err = msg
                     .get("message")
@@ -197,6 +244,8 @@ impl DapClient {
                 return Ok(());
             }
             if guard.closed {
+                guard.pending_seqs.remove(&launch_seq);
+                guard.responses.remove(&launch_seq);
                 return Err(guard
                     .close_reason
                     .clone()
@@ -204,6 +253,8 @@ impl DapClient {
             }
             let now = Instant::now();
             if now >= deadline {
+                guard.pending_seqs.remove(&launch_seq);
+                guard.responses.remove(&launch_seq);
                 return Err(format!(
                     "{} initialized event timed out after {}ms",
                     self.label,
@@ -225,8 +276,14 @@ impl DapClient {
             if let Some(transition) = guard.transitions.pop_front() {
                 return Ok(transition);
             }
-            if guard.finished || guard.closed {
+            if guard.finished {
                 return Ok(DapTransition::Finished);
+            }
+            if guard.closed {
+                return Err(guard
+                    .close_reason
+                    .clone()
+                    .unwrap_or_else(|| format!("{} connection closed", self.label)));
             }
             let now = Instant::now();
             if now >= deadline {
@@ -251,12 +308,15 @@ impl DapClient {
             .current_thread_id
     }
 
+    pub fn paused_state(&self) -> (Option<u64>, u64) {
+        let guard = self.inbox.0.lock().expect("dap inbox mutex");
+        (guard.current_thread_id, guard.pause_generation)
+    }
+
     pub fn clear_current_thread_id(&self) {
-        self.inbox
-            .0
-            .lock()
-            .expect("dap inbox mutex")
-            .current_thread_id = None;
+        let mut guard = self.inbox.0.lock().expect("dap inbox mutex");
+        guard.current_thread_id = None;
+        guard.pause_generation = guard.pause_generation.wrapping_add(1);
     }
 
     pub fn drain_output(&self) -> (String, bool) {
@@ -268,20 +328,22 @@ impl DapClient {
     }
 
     pub fn close(&self, reason: Option<String>) {
-        if let Ok(mut guard) = self.writer.lock() {
+        // Record the reason first: closing the socket makes the reader thread report its own EOF.
+        let (lock, cv) = &*self.inbox;
+        {
+            let mut guard = lock.lock().expect("dap inbox mutex");
+            guard.closed = true;
+            guard.current_thread_id = None;
+            guard.pause_generation = guard.pause_generation.wrapping_add(1);
+            if guard.close_reason.is_none() {
+                guard.close_reason = reason;
+            }
+            cv.notify_all();
+        }
+        // Non-blocking try_lock avoids deadlocking if another thread is blocked inside write_all.
+        if let Ok(mut guard) = self.writer.try_lock() {
             guard.take();
         }
-        let (lock, cv) = &*self.inbox;
-        let mut guard = lock.lock().expect("dap inbox mutex");
-        guard.closed = true;
-        if guard.close_reason.is_none() {
-            guard.close_reason = reason;
-        }
-        if !guard.finished {
-            guard.finished = true;
-            guard.push_transition(DapTransition::Finished);
-        }
-        cv.notify_all();
     }
 }
 
@@ -325,7 +387,10 @@ fn read_dap_loop(
         let mut guard = lock.lock().expect("dap inbox mutex");
         match kind {
             "response" => {
-                if let Some(req_seq) = obj.get("request_seq").and_then(Value::as_u64) {
+                if let Some(req_seq) = obj.get("request_seq").and_then(Value::as_u64)
+                    && guard.pending_seqs.contains(&req_seq)
+                    && guard.responses.len() < MAX_PENDING_RESPONSES
+                {
                     guard.responses.insert(req_seq, msg);
                     cv.notify_all();
                 }
@@ -357,11 +422,13 @@ fn read_dap_loop(
                             .unwrap_or("breakpoint")
                             .to_string();
                         guard.current_thread_id = Some(thread_id);
+                        guard.pause_generation = guard.pause_generation.wrapping_add(1);
                         guard.push_transition(DapTransition::Stopped { thread_id, reason });
                         cv.notify_all();
                     }
                     "terminated" | "exited" => {
                         guard.current_thread_id = None;
+                        guard.pause_generation = guard.pause_generation.wrapping_add(1);
                         if !guard.finished {
                             guard.finished = true;
                             guard.push_transition(DapTransition::Finished);
@@ -382,10 +449,19 @@ fn read_dap_headers<R: BufRead>(
 ) -> Result<Option<usize>, String> {
     let mut content_length = None;
     let mut saw_any = false;
-    let mut line = String::new();
+    let mut total_bytes = 0usize;
+    let mut line_count = 0usize;
+    let mut line_buf = Vec::new();
     loop {
-        line.clear();
-        let n = reader.read_line(&mut line).map_err(|e| e.to_string())?;
+        line_buf.clear();
+        let remaining = MAX_DAP_HEADER_BYTES.saturating_sub(total_bytes);
+        if remaining == 0 {
+            return Err(format!("{label} frame headers exceeded limit"));
+        }
+        let n = reader
+            .take((remaining + 1) as u64)
+            .read_until(b'\n', &mut line_buf)
+            .map_err(|e| e.to_string())?;
         if n == 0 {
             return if saw_any {
                 Err(format!("{label} connection closed mid-header"))
@@ -393,7 +469,17 @@ fn read_dap_headers<R: BufRead>(
                 Ok(None)
             };
         }
+        total_bytes += n;
+        if total_bytes > MAX_DAP_HEADER_BYTES {
+            return Err(format!("{label} frame headers exceeded limit"));
+        }
+        line_count += 1;
+        if line_count > MAX_DAP_HEADER_LINES {
+            return Err(format!("{label} frame headers exceeded line limit"));
+        }
         saw_any = true;
+        let line = std::str::from_utf8(&line_buf)
+            .map_err(|_| format!("{label} sent non-UTF-8 frame header"))?;
         let trimmed = line.trim_end_matches(['\r', '\n']);
         if trimmed.is_empty() {
             return match content_length {
@@ -403,8 +489,14 @@ fn read_dap_headers<R: BufRead>(
         }
         if let Some((key, val)) = trimmed.split_once(':')
             && key.trim().eq_ignore_ascii_case("content-length")
-            && let Ok(parsed) = val.trim().parse::<usize>()
         {
+            if content_length.is_some() {
+                return Err(format!("{label} sent duplicate Content-Length header"));
+            }
+            let parsed = val
+                .trim()
+                .parse::<usize>()
+                .map_err(|_| format!("{label} sent an invalid Content-Length header"))?;
             content_length = Some(parsed);
         }
     }
@@ -414,12 +506,10 @@ fn mark_closed(inbox: &Arc<(Mutex<DapInbox>, Condvar)>, reason: String) {
     let (lock, cv) = &**inbox;
     let mut guard = lock.lock().expect("dap inbox mutex");
     guard.closed = true;
+    guard.current_thread_id = None;
+    guard.pause_generation = guard.pause_generation.wrapping_add(1);
     if guard.close_reason.is_none() {
         guard.close_reason = Some(reason);
-    }
-    if !guard.finished {
-        guard.finished = true;
-        guard.push_transition(DapTransition::Finished);
     }
     cv.notify_all();
 }
@@ -431,8 +521,6 @@ pub struct NativeDapSessionConfig {
     pub script_path: PathBuf,
     pub temp_dir: PathBuf,
     pub single_thread_commands: bool,
-    pub close_command: &'static str,
-    pub close_args: Value,
     pub launch_timeout: Duration,
     pub command_timeout: Duration,
 }
@@ -444,8 +532,6 @@ pub struct NativeDapSession {
     script_path: PathBuf,
     temp_dir: PathBuf,
     single_thread_commands: bool,
-    close_command: &'static str,
-    close_args: Value,
     launch_timeout: Duration,
     command_timeout: Duration,
     client: Arc<DapClient>,
@@ -454,6 +540,7 @@ pub struct NativeDapSession {
     breakpoints: Mutex<Vec<u64>>,
     watches: Mutex<Vec<String>>,
     last_pause_reason: Mutex<&'static str>,
+    watch_generation: AtomicU64,
     stopped: AtomicBool,
 }
 
@@ -478,8 +565,6 @@ impl NativeDapSession {
             script_path: config.script_path,
             temp_dir: config.temp_dir,
             single_thread_commands: config.single_thread_commands,
-            close_command: config.close_command,
-            close_args: config.close_args,
             launch_timeout: config.launch_timeout,
             command_timeout: config.command_timeout,
             client,
@@ -488,8 +573,17 @@ impl NativeDapSession {
             breakpoints: Mutex::new(breakpoints),
             watches: Mutex::new(watches),
             last_pause_reason: Mutex::new(initial_reason),
+            watch_generation: AtomicU64::new(0),
             stopped: AtomicBool::new(false),
         }
+    }
+
+    pub fn runtime_name(&self) -> &'static str {
+        self.runtime_name
+    }
+
+    pub fn is_paused(&self) -> bool {
+        self.client.current_thread_id().is_some()
     }
 
     pub fn is_stopped(&self) -> bool {
@@ -542,6 +636,7 @@ impl NativeDapSession {
                     self.runtime_name
                 ));
             }
+            *self.breakpoints.lock().expect("dap bp mutex") = verified;
         } else if let Some(entry_fn) = entry_function_breakpoint {
             self.client.request(
                 "setFunctionBreakpoints",
@@ -555,7 +650,8 @@ impl NativeDapSession {
             .request("configurationDone", json!({}), self.command_timeout)?;
         self.check_not_stopped()?;
 
-        self.client.wait_response(launch_seq, self.launch_timeout)?;
+        self.client
+            .wait_response(launch_seq, "launch", self.launch_timeout)?;
         self.check_not_stopped()?;
 
         self.client.wait_transition(self.launch_timeout)
@@ -563,7 +659,13 @@ impl NativeDapSession {
 
     pub fn set_breakpoints(&self, lines: Vec<u64>) -> Result<Vec<u64>, String> {
         let verified = self.set_breakpoints_on_adapter(&lines)?;
-        *self.breakpoints.lock().expect("dap bp mutex") = lines;
+        if !lines.is_empty() && verified.is_empty() {
+            return Err(format!(
+                "{} did not verify any requested breakpoint",
+                self.runtime_name
+            ));
+        }
+        *self.breakpoints.lock().expect("dap bp mutex") = verified.clone();
         Ok(verified)
     }
 
@@ -621,10 +723,38 @@ impl NativeDapSession {
         self.client.wait_transition(self.command_timeout)
     }
 
-    pub fn sync_watches(&self, watches: Vec<String>) -> Result<Value, String> {
+    /// Updates watches. Returns `Ok(None)` when running or when superseded by a newer pause/watch
+    /// generation (caller responds with `{ kind: "synced" }`), or `Ok(Some(frame))` when paused.
+    pub fn sync_watches(&self, watches: Vec<String>) -> Result<Option<Value>, String> {
         *self.watches.lock().expect("dap watches mutex") = watches;
+        let my_watch_gen = self.watch_generation.fetch_add(1, Ordering::SeqCst) + 1;
+        let (thread_id, pause_gen) = self.client.paused_state();
+        if thread_id.is_none() {
+            return Ok(None);
+        }
         let reason = *self.last_pause_reason.lock().expect("dap reason mutex");
-        self.inspect(reason)
+        match self.inspect(reason) {
+            Ok(frame) => {
+                let (now_thread, now_pause_gen) = self.client.paused_state();
+                if now_thread.is_none()
+                    || now_pause_gen != pause_gen
+                    || self.watch_generation.load(Ordering::SeqCst) != my_watch_gen
+                {
+                    return Ok(None);
+                }
+                Ok(Some(frame))
+            }
+            Err(err) => {
+                let (now_thread, now_pause_gen) = self.client.paused_state();
+                if now_thread.is_none()
+                    || now_pause_gen != pause_gen
+                    || self.watch_generation.load(Ordering::SeqCst) != my_watch_gen
+                {
+                    return Ok(None);
+                }
+                Err(err)
+            }
+        }
     }
 
     pub fn inspect(&self, reason: &'static str) -> Result<Value, String> {
@@ -799,14 +929,11 @@ impl NativeDapSession {
 
     pub fn force_kill(&self) {
         self.stopped.store(true, Ordering::SeqCst);
-        let _ = self
-            .client
-            .send_request(self.close_command, self.close_args.clone());
-        self.client
-            .close(Some(format!("{} debugger stopped", self.runtime_name)));
         if let Some(pid) = self.child_pid.lock().expect("dap pid mutex").take() {
             kill_process_tree(pid);
         }
+        self.client
+            .close(Some(format!("{} debugger stopped", self.runtime_name)));
     }
 
     pub fn terminate(&self) {
@@ -1049,8 +1176,6 @@ mod tests {
                 script_path: script,
                 temp_dir: PathBuf::new(),
                 single_thread_commands: true,
-                close_command: "terminate",
-                close_args: json!({ "restart": false }),
                 launch_timeout: Duration::from_secs(5),
                 command_timeout: Duration::from_secs(5),
             },
@@ -1126,8 +1251,6 @@ mod tests {
                 script_path: std::env::temp_dir().join("lingua-mock-rs").join("main.rs"),
                 temp_dir: PathBuf::new(),
                 single_thread_commands: false,
-                close_command: "disconnect",
-                close_args: json!({ "terminateDebuggee": true }),
                 launch_timeout: Duration::from_secs(10),
                 command_timeout: Duration::from_secs(5),
             },
@@ -1245,8 +1368,11 @@ mod tests {
 
         let stream = TcpStream::connect(addr).unwrap();
         let reader_stream = stream.try_clone().unwrap();
-        let client =
-            DapClient::from_streams(Box::new(stream), Box::new(reader_stream), "Mock Stdio LLDB");
+        let client = DapClient::from_streams(
+            Box::new(ShutdownOnDrop(stream)),
+            Box::new(reader_stream),
+            "Mock Stdio LLDB",
+        );
         let session = Arc::new(NativeDapSession::new(
             NativeDapSessionConfig {
                 runtime_name: "Rust",
@@ -1255,8 +1381,6 @@ mod tests {
                 script_path: script,
                 temp_dir: PathBuf::new(),
                 single_thread_commands: false,
-                close_command: "disconnect",
-                close_args: json!({ "terminateDebuggee": true }),
                 launch_timeout: Duration::from_secs(5),
                 command_timeout: Duration::from_secs(5),
             },
@@ -1279,8 +1403,156 @@ mod tests {
         thread::sleep(Duration::from_millis(80));
         session.force_kill();
         let step_res = handle.join().unwrap();
-        assert_eq!(step_res, Ok(DapTransition::Finished));
+        assert!(
+            step_res
+                .as_ref()
+                .is_err_and(|e| e.contains("Rust debugger stopped")),
+            "{step_res:?}"
+        );
         assert!(session.is_stopped());
+
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn malformed_frame_and_unexpected_eof_return_error_instead_of_finished() {
+        // Malformed JSON after continue must surface an Err, never Ok(Finished).
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            if let Some(req) = read_dap_frame(&mut reader) {
+                let req_seq = req["seq"].as_u64().unwrap();
+                write_dap_frame(
+                    &mut stream,
+                    &json!({ "seq": 1, "type": "response", "request_seq": req_seq, "command": "initialize", "success": true, "body": {} }),
+                );
+                let _ = stream.write_all(b"Content-Length: 5\r\n\r\n{bad!");
+                let _ = stream.flush();
+            }
+        });
+        let client = DapClient::connect_tcp(addr, Duration::from_secs(2), "Mock").unwrap();
+        let _ = client
+            .request("initialize", json!({}), Duration::from_secs(2))
+            .unwrap();
+        let err = client.wait_transition(Duration::from_secs(2)).unwrap_err();
+        assert!(err.contains("invalid JSON"), "{err}");
+        server.join().unwrap();
+
+        // Unexpected EOF before terminated/exited also returns Err.
+        let listener2 = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr2 = listener2.local_addr().unwrap();
+        let server2 = thread::spawn(move || {
+            let (stream, _) = listener2.accept().unwrap();
+            drop(stream);
+        });
+        let client2 = DapClient::connect_tcp(addr2, Duration::from_secs(2), "Mock").unwrap();
+        let err2 = client2.wait_transition(Duration::from_secs(2)).unwrap_err();
+        assert!(err2.contains("closed"), "{err2}");
+        server2.join().unwrap();
+    }
+
+    #[test]
+    fn headers_reject_oversized_and_duplicate_content_length() {
+        let huge = format!("X-Pad: {}\r\n\r\n", "a".repeat(MAX_DAP_HEADER_BYTES + 10));
+        let mut cursor = std::io::Cursor::new(huge.into_bytes());
+        let err = read_dap_headers(&mut cursor, "Mock").unwrap_err();
+        assert!(err.contains("exceeded limit"), "{err}");
+
+        let dup = b"Content-Length: 2\r\nContent-Length: 2\r\n\r\n{}";
+        let mut cursor2 = std::io::Cursor::new(dup.as_slice());
+        let err2 = read_dap_headers(&mut cursor2, "Mock").unwrap_err();
+        assert!(err2.contains("duplicate"), "{err2}");
+    }
+
+    #[test]
+    fn launch_timeout_includes_command_name_and_sync_watches_when_running_returns_none() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = thread::spawn(move || {
+            let (_stream, _) = listener.accept().unwrap();
+            thread::sleep(Duration::from_millis(250));
+        });
+        let client = DapClient::connect_tcp(addr, Duration::from_secs(2), "Mock LLDB").unwrap();
+        let seq = client.send_request("launch", json!({})).unwrap();
+        let err = client
+            .wait_response(seq, "launch", Duration::from_millis(40))
+            .unwrap_err();
+        assert!(err.contains("launch timed out"), "{err}");
+
+        let session = NativeDapSession::new(
+            NativeDapSessionConfig {
+                runtime_name: "Rust",
+                tab_id: "tab-1".to_string(),
+                root_id: None,
+                script_path: PathBuf::from("main.rs"),
+                temp_dir: PathBuf::new(),
+                single_thread_commands: false,
+                launch_timeout: Duration::from_secs(2),
+                command_timeout: Duration::from_secs(2),
+            },
+            client,
+            None,
+            vec![],
+            vec![],
+        );
+        // Not paused -> sync_watches stores watches and returns Ok(None) (kind: synced).
+        assert_eq!(session.sync_watches(vec!["x".to_string()]), Ok(None));
+
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn set_breakpoints_rejects_unverified_and_stores_only_verified_lines() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut call = 0u32;
+            while let Some(req) = read_dap_frame(&mut reader) {
+                let req_seq = req["seq"].as_u64().unwrap();
+                call += 1;
+                let bps = if call == 1 {
+                    json!([{ "verified": false, "line": 99 }])
+                } else {
+                    json!([{ "verified": true, "line": 5 }, { "verified": false, "line": 99 }])
+                };
+                write_dap_frame(
+                    &mut stream,
+                    &json!({ "seq": call, "type": "response", "request_seq": req_seq, "command": "setBreakpoints", "success": true, "body": { "breakpoints": bps } }),
+                );
+                if call == 2 {
+                    break;
+                }
+            }
+        });
+        let client = DapClient::connect_tcp(addr, Duration::from_secs(2), "Mock Go").unwrap();
+        let session = NativeDapSession::new(
+            NativeDapSessionConfig {
+                runtime_name: "Go",
+                tab_id: "tab-1".to_string(),
+                root_id: None,
+                script_path: PathBuf::from("main.go"),
+                temp_dir: PathBuf::new(),
+                single_thread_commands: true,
+                launch_timeout: Duration::from_secs(2),
+                command_timeout: Duration::from_secs(2),
+            },
+            client,
+            None,
+            vec![],
+            vec![],
+        );
+
+        let err = session.set_breakpoints(vec![99]).unwrap_err();
+        assert!(err.contains("did not verify"), "{err}");
+        assert!(!session.has_breakpoints());
+
+        let verified = session.set_breakpoints(vec![5, 99]).unwrap();
+        assert_eq!(verified, vec![5]);
+        assert!(session.has_breakpoints());
 
         server.join().unwrap();
     }

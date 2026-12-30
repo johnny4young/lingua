@@ -61,8 +61,8 @@ migration.
   so `list` and presence checks never trigger OS keychain prompts. Automated
   tests, `--smoke-probe`, headless Linux sessions without D-Bus, and
   `LINGUA_SECRET_STORE=session` fall back cleanly to session-only memory.
-- Interactive debugging covers Python (embedded `bdb` driver), Go (`dlv dap`
-  over loopback TCP), and Rust (`rustc -g` + `lldb-dap` over stdin/stdout)
+- Interactive debugging covers Python (embedded `bdb` driver), plus Go (`dlv
+  dap` over loopback TCP) and Rust (`rustc -g` + `lldb-dap` over stdin/stdout)
   through a shared bounded DAP client and session lifecycle (breakpoints,
   step-over/into/out/continue, locals, call stack, watches, bounded output
   draining, and macOS attach permission classification).

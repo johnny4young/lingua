@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::env;
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{Ordering, compiler_fence};
 use std::sync::{Arc, Mutex};
@@ -30,9 +31,15 @@ impl Drop for SecretString {
 }
 
 const MAX_SECRET_VALUE_LENGTH: usize = 64 * 1024;
+const MAX_SECRETS: usize = 512;
+const MAX_INDEX_BYTES: usize = 256 * 1024;
 const MAIN_ONLY_PREFIX: &str = "db.";
 const SECRETS_DIR_NAME: &str = "secrets";
 const INDEX_FILE_NAME: &str = "index.json";
+
+pub fn is_valid_secret_value(val: &str) -> bool {
+    val.encode_utf16().count() <= MAX_SECRET_VALUE_LENGTH
+}
 
 pub trait KeyringBackend: Send + Sync {
     fn backend_name(&self) -> &'static str;
@@ -119,8 +126,30 @@ fn is_renderer_secret_prefix(prefix: &str) -> bool {
     is_valid_secret_prefix(prefix) && !prefix.starts_with(MAIN_ONLY_PREFIX)
 }
 
+fn canonicalize_existing_ancestor(path: &Path) -> PathBuf {
+    if let Ok(c) = fs::canonicalize(path) {
+        return c;
+    }
+    let mut missing = Vec::new();
+    let mut cur = path.to_path_buf();
+    while !cur.exists() {
+        let Some(name) = cur.file_name() else {
+            return path.to_path_buf();
+        };
+        missing.push(name.to_os_string());
+        if !cur.pop() {
+            return path.to_path_buf();
+        }
+    }
+    let mut resolved = fs::canonicalize(&cur).unwrap_or(cur);
+    for seg in missing.into_iter().rev() {
+        resolved.push(seg);
+    }
+    resolved
+}
+
 fn profile_service_name(user_data_dir: &Path) -> String {
-    let canonical = fs::canonicalize(user_data_dir).unwrap_or_else(|_| user_data_dir.to_path_buf());
+    let canonical = canonicalize_existing_ancestor(user_data_dir);
     let mut hasher = Sha256::new();
     hasher.update(canonical.to_string_lossy().as_bytes());
     let digest = hasher.finalize();
@@ -144,8 +173,8 @@ fn should_use_os_keyring(allow_os_keyring: bool) -> bool {
     }
     #[cfg(all(unix, not(target_os = "macos")))]
     {
-        // Linux Secret Service requires a running D-Bus user session.
-        if env::var_os("DBUS_SESSION_BUS_ADDRESS").is_none() {
+        // Linux Secret Service requires a non-empty D-Bus user session address.
+        if env::var_os("DBUS_SESSION_BUS_ADDRESS").is_none_or(|v| v.is_empty()) {
             return false;
         }
     }
@@ -153,9 +182,18 @@ fn should_use_os_keyring(allow_os_keyring: bool) -> bool {
 }
 
 fn load_index(index_path: &Path) -> BTreeSet<String> {
-    let Ok(raw) = fs::read_to_string(index_path) else {
+    let Ok(file) = fs::File::open(index_path) else {
         return BTreeSet::new();
     };
+    let mut raw = String::new();
+    if file
+        .take((MAX_INDEX_BYTES + 1) as u64)
+        .read_to_string(&mut raw)
+        .is_err()
+        || raw.len() > MAX_INDEX_BYTES
+    {
+        return BTreeSet::new();
+    }
     let Ok(Value::Object(obj)) = serde_json::from_str::<Value>(&raw) else {
         return BTreeSet::new();
     };
@@ -165,11 +203,23 @@ fn load_index(index_path: &Path) -> BTreeSet<String> {
     ids.iter()
         .filter_map(Value::as_str)
         .filter(|id| is_valid_secret_id(id))
+        .take(MAX_SECRETS)
         .map(str::to_string)
         .collect()
 }
 
 fn persist_index(index_path: &Path, ids: &BTreeSet<String>) -> Result<(), String> {
+    if let Some(parent) = index_path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(parent, fs::Permissions::from_mode(0o700))
+                .map_err(|e| e.to_string())?;
+        }
+    }
     let payload = json!({
         "version": 1,
         "ids": ids.iter().collect::<Vec<_>>(),
@@ -265,29 +315,41 @@ impl SecretVault {
         if !is_valid_secret_id(id) {
             return Err("invalid-id");
         }
-        if val.encode_utf16().count() > MAX_SECRET_VALUE_LENGTH {
+        if !is_valid_secret_value(val) {
             return Err("invalid-value");
         }
         if let Some(ref backend) = self.backend {
+            let mut ids = self.persisted_ids.lock().expect("persisted_ids mutex");
+            let was_present = ids.contains(id);
+            if !was_present && ids.len() >= MAX_SECRETS {
+                return Err("write-failed");
+            }
             backend
                 .set(&self.service_name, id, val)
                 .map_err(|_| "write-failed")?;
-            let mut ids = self.persisted_ids.lock().expect("persisted_ids mutex");
-            let mut next = ids.clone();
-            next.insert(id.to_string());
-            if let Some(ref path) = self.index_path
-                && persist_index(path, &next).is_err()
-            {
-                let _ = backend.delete(&self.service_name, id);
-                return Err("write-failed");
+            let needs_index_write =
+                !was_present || self.index_path.as_ref().is_some_and(|p| !p.is_file());
+            if needs_index_write {
+                let mut next = ids.clone();
+                next.insert(id.to_string());
+                if let Some(ref path) = self.index_path
+                    && persist_index(path, &next).is_err()
+                {
+                    // Only roll back newly created entries; never delete a previously valid secret.
+                    if !was_present {
+                        let _ = backend.delete(&self.service_name, id);
+                    }
+                    return Err("write-failed");
+                }
+                *ids = next;
             }
-            *ids = next;
             Ok("encrypted")
         } else {
-            self.session_entries
-                .lock()
-                .expect("secrets mutex")
-                .insert(id.to_string(), SecretString(val.to_string()));
+            let mut entries = self.session_entries.lock().expect("secrets mutex");
+            if !entries.contains_key(id) && entries.len() >= MAX_SECRETS {
+                return Err("write-failed");
+            }
+            entries.insert(id.to_string(), SecretString(val.to_string()));
             Ok("session")
         }
     }
@@ -330,30 +392,31 @@ impl SecretVault {
         }
     }
 
-    /// Main-process delete (allows `db.*`).
-    pub fn delete_internal(&self, id: &str) -> bool {
+    /// Main-process delete (allows `db.*`). Idempotent for valid absent IDs; returns `Err` when
+    /// the OS keyring or index persistence fails so callers never assume a secret was purged.
+    pub fn delete_internal(&self, id: &str) -> Result<bool, &'static str> {
         if !is_valid_secret_id(id) {
-            return false;
+            return Err("invalid-id");
         }
-        let mut removed = self
-            .session_entries
+        self.session_entries
             .lock()
             .expect("secrets mutex")
-            .remove(id)
-            .is_some();
+            .remove(id);
         if let Some(ref backend) = self.backend {
-            if let Ok(deleted) = backend.delete(&self.service_name, id) {
-                removed |= deleted;
-            }
             let mut ids = self.persisted_ids.lock().expect("persisted_ids mutex");
-            if ids.remove(id) {
-                removed = true;
+            backend
+                .delete(&self.service_name, id)
+                .map_err(|_| "delete-failed")?;
+            if ids.contains(id) {
+                let mut next = ids.clone();
+                next.remove(id);
                 if let Some(ref path) = self.index_path {
-                    let _ = persist_index(path, &ids);
+                    persist_index(path, &next).map_err(|_| "write-failed")?;
                 }
+                *ids = next;
             }
         }
-        removed
+        Ok(true)
     }
 
     fn list_internal(&self, prefix: &str) -> Vec<String> {
@@ -418,7 +481,7 @@ impl SecretVault {
         if !is_renderer_secret_id(id) {
             return json!({ "ok": false });
         }
-        json!({ "ok": self.delete_internal(id) })
+        json!({ "ok": self.delete_internal(id).is_ok() })
     }
 
     fn list_renderer(&self, args: &[Value]) -> Value {
@@ -445,6 +508,7 @@ pub(crate) mod test_support {
     pub struct MockKeyringBackend {
         pub entries: Mutex<BTreeMap<(String, String), String>>,
         pub fail_writes: Mutex<bool>,
+        pub fail_deletes: Mutex<bool>,
     }
 
     impl KeyringBackend for MockKeyringBackend {
@@ -473,6 +537,9 @@ pub(crate) mod test_support {
         }
 
         fn delete(&self, service: &str, account: &str) -> Result<bool, String> {
+            if *self.fail_deletes.lock().expect("fail_deletes mutex") {
+                return Err("keychain locked".to_string());
+            }
             Ok(self
                 .entries
                 .lock()
@@ -645,7 +712,92 @@ mod tests {
             json!({ "ok": false, "reason": "write-failed" })
         );
         assert!(!reopened.has_internal("ai.other"));
+        *mock.fail_writes.lock().unwrap() = false;
 
+        // Delete failure preserves persisted_ids and reports ok: false instead of masking failure.
+        *mock.fail_deletes.lock().unwrap() = true;
+        assert_eq!(
+            reopened
+                .handle_invoke("secrets:delete", &[json!("ai.api-key")])
+                .unwrap()
+                .unwrap(),
+            json!({ "ok": false })
+        );
+        assert!(reopened.has_internal("ai.api-key"));
+        *mock.fail_deletes.lock().unwrap() = false;
+
+        // Successful delete updates index and removes from keyring; repeating delete is idempotent.
+        assert_eq!(
+            reopened
+                .handle_invoke("secrets:delete", &[json!("ai.api-key")])
+                .unwrap()
+                .unwrap(),
+            json!({ "ok": true })
+        );
+        assert!(!reopened.has_internal("ai.api-key"));
+        assert_eq!(
+            reopened
+                .handle_invoke("secrets:delete", &[json!("ai.api-key")])
+                .unwrap()
+                .unwrap(),
+            json!({ "ok": true })
+        );
+
+        let _ = fs::remove_dir_all(&user_data);
+    }
+
+    #[test]
+    fn updating_existing_secret_does_not_delete_it_if_index_persist_fails() {
+        let user_data = env::temp_dir().join(format!("lingua-kr-update-{}", generate_uuid_v4()));
+        fs::create_dir_all(&user_data).unwrap();
+        let mock = Arc::new(MockKeyringBackend::default());
+        let vault =
+            SecretVault::with_backend(&user_data, Arc::clone(&mock) as Arc<dyn KeyringBackend>);
+        assert_eq!(vault.set_internal("ai.api-key", "old-val"), Ok("encrypted"));
+
+        // Replace secrets/index.json with a directory so persist_index fails.
+        let index_path = user_data.join("secrets/index.json");
+        fs::remove_file(&index_path).unwrap();
+        fs::create_dir_all(&index_path).unwrap();
+
+        assert_eq!(
+            vault.set_internal("ai.api-key", "new-val"),
+            Err("write-failed")
+        );
+        assert!(vault.has_internal("ai.api-key"));
+        assert_eq!(vault.get_internal("ai.api-key").as_deref(), Some("new-val"));
+
+        let _ = fs::remove_dir_all(&user_data);
+    }
+
+    #[test]
+    fn profile_service_name_is_stable_before_and_after_dir_creation() {
+        let base = env::temp_dir().join(format!("lingua-kr-svc-{}", generate_uuid_v4()));
+        let child = base.join("profile-a");
+        fs::create_dir_all(&base).unwrap();
+        let before = profile_service_name(&child);
+        fs::create_dir_all(&child).unwrap();
+        let after = profile_service_name(&child);
+        assert_eq!(before, after);
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn secrets_directory_uses_0700_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+        let user_data = env::temp_dir().join(format!("lingua-kr-perm-{}", generate_uuid_v4()));
+        fs::create_dir_all(&user_data).unwrap();
+        let mock = Arc::new(MockKeyringBackend::default());
+        let vault =
+            SecretVault::with_backend(&user_data, Arc::clone(&mock) as Arc<dyn KeyringBackend>);
+        assert_eq!(vault.set_internal("ai.api-key", "val"), Ok("encrypted"));
+        let mode = fs::metadata(user_data.join("secrets"))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o700);
         let _ = fs::remove_dir_all(&user_data);
     }
 }
