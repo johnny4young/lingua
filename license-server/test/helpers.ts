@@ -304,6 +304,20 @@ class MockStatement {
       row.updated_at = updatedAt;
       return 1;
     }
+    // Mirrors renewEducationLicenseIfEligible.
+    if (q.startsWith('UPDATE licenses SET token =') && q.includes('expires_at <= ?')) {
+      const [token, expiresAt, supportWindowEndsAt, updatedAt, id, latestExpiry] = this
+        .boundParams as [string, number, number, number, string, number];
+      const row = this.db.licenses.get(id);
+      if (!row || row.status === 'refunded') return 0;
+      if (row.expires_at !== null && row.expires_at > latestExpiry) return 0;
+      row.token = token;
+      row.expires_at = expiresAt;
+      row.support_window_ends_at = supportWindowEndsAt;
+      if (row.status === 'expired') row.status = 'active';
+      row.updated_at = updatedAt;
+      return 1;
+    }
     if (q.startsWith('UPDATE licenses SET token =')) {
       const [token, expiresAt, supportWindowEndsAt, updatedAt, id] = this.boundParams as [
         string,

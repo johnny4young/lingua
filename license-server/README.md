@@ -26,7 +26,7 @@ Current routes:
 | `POST` | `/trials/start` | Rate-limited trial issuance. |
 | `POST` | `/education/start` | Start education-email verification. |
 | `GET` | `/education/confirm` | Confirm the emailed education link. |
-| `POST` | `/education/renew` | Renew verified education access. |
+| `POST` | `/education/renew` | Rate-limited renewal request; emails a confirm link. |
 | `POST` | `/licenses/recover/start` | Start license recovery. |
 | `GET` | `/licenses/recover/confirm` | Confirm the emailed recovery link. |
 

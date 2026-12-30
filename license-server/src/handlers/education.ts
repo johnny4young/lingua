@@ -6,9 +6,9 @@
  *   GET  /education/confirm?confirm=<id>   validates pending row,
  *                                          mints license, sends token email,
  *                                          returns success HTML.
- *   POST /education/renew                  re-runs .edu check, re-mints
- *                                          for another year, sends refresh
- *                                          email.
+ *   POST /education/renew                  checks the prior token, sends a
+ *                                          confirm email; /confirm then
+ *                                          re-mints for another year.
  *
  * Magic-link details (Decision 5 of LICENSING_ADR):
  * - 24h TTL on the pending row.
@@ -18,10 +18,9 @@
  * - Anti-abuse layered: per-IP KV rate limit + UNIQUE(email) +
  *   UNIQUE(device_id) on the `educations` table.
  *
- * Renew re-mints (Decision 5 + new "Token re-mint on renewal is
- * transparent" decision in this change's docs sync). The renderer
- * picks up `refreshedToken` via /licenses/status auto-refresh, so
- * the user never re-pastes.
+ * After a confirmed renewal /licenses/status returns `refreshedToken`, but
+ * only until 24h past the old token's support window; later renewals need
+ * the emailed token pasted in.
  */
 
 import { Hono } from 'hono';
@@ -48,10 +47,12 @@ import {
   insertEducationPending,
   insertLicense,
   markEducationPendingConfirmed,
-  refreshLicenseToken,
+  renewEducationLicenseIfEligible,
+  type EducationPendingRow,
 } from '../lib/db';
 import {
   sendEducationConfirmationEmail,
+  sendEducationRenewalConfirmationEmail,
   sendEducationRenewalEmail,
   sendEducationTokenEmail,
 } from '../lib/resend';
@@ -63,6 +64,13 @@ const EDUCATION_PRODUCT_ID = 'lingua_education' as const;
 const EDUCATION_DURATION_SECONDS = 365 * 24 * 60 * 60; // 1 year
 const EDUCATION_PENDING_TTL_SECONDS = 24 * 60 * 60; // 24h
 const EDUCATION_RATE_LIMIT_PER_DAY = 3;
+const EDUCATION_RENEWAL_WINDOW_SECONDS = 60 * 24 * 60 * 60;
+// Marks renewal rows in the shared pending table.
+const RENEWAL_PENDING_PREFIX = 'renew-';
+
+function isRenewalTooEarly(expiresAt: number | null, now: number): boolean {
+  return expiresAt !== null && expiresAt - now > EDUCATION_RENEWAL_WINDOW_SECONDS;
+}
 
 function clientIp(headers: { header: (name: string) => string | undefined }): string {
   return (
@@ -235,6 +243,9 @@ educationRouter.get('/confirm', async (c) => {
       410
     );
   }
+  if (pending.id.startsWith(RENEWAL_PENDING_PREFIX)) {
+    return confirmRenewal(c.env, pending, now);
+  }
   // Idempotent — already confirmed → just re-render the success page.
   if (pending.confirmed_at !== null) {
     return htmlSuccessPage(
@@ -395,8 +406,29 @@ educationRouter.post('/renew', async (c) => {
     return jsonNoStore(c, { ok: false, reason: 'email-mismatch' }, 400);
   }
 
+  // Email first, so a throttled inbox does not use up a shared campus IP's quota.
+  for (const keyPart of [`email:${email.toLowerCase()}`, clientIp(c.req)]) {
+    const rl = await consumeRateLimit(c.env.RATE_LIMIT, {
+      scope: 'education-renew',
+      keyPart,
+      limit: EDUCATION_RATE_LIMIT_PER_DAY,
+    });
+    if (!rl.allowed) {
+      return jsonNoStore(
+        c,
+        { ok: false, reason: 'rate-limited', retryAfter: rl.retryAfter },
+        429
+      );
+    }
+  }
+
   const educationRow = await findEducationByEmail(c.env.DB, email);
   if (!educationRow) {
+    return jsonNoStore(c, { ok: false, reason: 'unknown-license' }, 404);
+  }
+
+  const tokenLicenseId = verified.payload.licenseId;
+  if (tokenLicenseId && tokenLicenseId !== educationRow.license_id) {
     return jsonNoStore(c, { ok: false, reason: 'unknown-license' }, 404);
   }
 
@@ -404,22 +436,101 @@ educationRouter.post('/renew', async (c) => {
   if (!licenseRow) {
     return jsonNoStore(c, { ok: false, reason: 'unknown-license' }, 404);
   }
-
-  const signingKey = resolveLicenseSigningKey(c.env);
-  if (!signingKey) {
-    return notImplementedResponse(
-      c,
-      'LINGUA_LICENSE_PRIVATE_KEY_JWK is not configured.'
-    );
+  if (licenseRow.status === 'refunded') {
+    return jsonNoStore(c, { ok: false, reason: 'license-refunded' }, 401);
   }
 
   const now = Math.floor(Date.now() / 1000);
+  if (isRenewalTooEarly(licenseRow.expires_at, now)) {
+    return jsonNoStore(c, { ok: false, reason: 'renewal-too-early' }, 409);
+  }
+
+  // Nothing is minted here: only the inbox owner can finish the renewal.
+  const pendingId = `${RENEWAL_PENDING_PREFIX}${crypto.randomUUID()}`;
+  await insertEducationPending(c.env.DB, {
+    id: pendingId,
+    email: educationRow.email,
+    deviceId: educationRow.device_id,
+    deviceName: '',
+    os: '',
+    createdAt: now,
+    expiresAt: now + EDUCATION_PENDING_TTL_SECONDS,
+  });
+
+  const emailResult = await sendEducationRenewalConfirmationEmail({
+    to: educationRow.email,
+    fromEmail: c.env.RESEND_FROM_EMAIL,
+    fromName: c.env.RESEND_FROM_NAME,
+    apiKey: c.env.RESEND_API_KEY,
+    issuedTo: educationRow.email,
+    confirmLink: buildConfirmLink(new URL(c.req.url).origin, 'education', pendingId),
+  });
+  if (!emailResult.ok) {
+    return jsonNoStore(c, {
+      ok: false,
+      reason: 'confirmation-email-failed',
+      emailReason: emailResult.reason,
+    });
+  }
+
+  return jsonNoStore(c, {
+    ok: true,
+    pending: true,
+    message: 'Confirmation email sent. Check your inbox to complete the renewal.',
+    expiresAt: now + EDUCATION_PENDING_TTL_SECONDS,
+    emailDelivered: true,
+  });
+});
+
+/** Second step of a renewal: mints only after the emailed link is opened. */
+async function confirmRenewal(
+  env: Env,
+  pending: EducationPendingRow,
+  now: number
+): Promise<Response> {
+  const alreadyRenewed = () =>
+    htmlSuccessPage(
+      'Education plan renewed',
+      'Your Lingua Education plan is already renewed. Check your inbox for the license token email.'
+    );
+  if (pending.confirmed_at !== null) return alreadyRenewed();
+
+  const educationRow = await findEducationByEmail(env.DB, pending.email);
+  const licenseRow = educationRow
+    ? await findLicenseById(env.DB, educationRow.license_id)
+    : null;
+  if (!licenseRow) {
+    return htmlErrorPage(
+      'Education plan not found',
+      'There is no Education plan to renew for this link. Contact support.',
+      404
+    );
+  }
+  const notEligible = () =>
+    htmlErrorPage(
+      'Education plan cannot be renewed',
+      'This license is no longer eligible for renewal. Contact support.',
+      401
+    );
+  if (licenseRow.status === 'refunded') return notEligible();
+  // Another link for the same plan may have been opened first.
+  if (isRenewalTooEarly(licenseRow.expires_at, now)) return alreadyRenewed();
+
+  const signingKey = resolveLicenseSigningKey(env);
+  if (!signingKey) {
+    return htmlErrorPage(
+      'Server is not configured',
+      'The license server is not configured to mint education tokens. Contact support.',
+      503
+    );
+  }
+
   const newExpiresAt = now + EDUCATION_DURATION_SECONDS;
   const minted = await mintAndSignToken(
     {
       licenseId: licenseRow.id,
       productId: EDUCATION_PRODUCT_ID,
-      issuedTo: email,
+      issuedTo: pending.email,
       issuedAt: now,
       expiresAt: newExpiresAt,
       supportWindowEndsAt: newExpiresAt,
@@ -427,38 +538,43 @@ educationRouter.post('/renew', async (c) => {
     signingKey.privateKeyJwk
   );
   if (!minted.ok) {
-    return errorResponse(c, 'not-implemented', {
-      message: `Token minting failed: ${minted.reason}`,
-    });
+    return htmlErrorPage(
+      'Could not renew your license',
+      `Token minting failed: ${minted.reason}. Try again from Settings → License.`,
+      500
+    );
   }
 
-  await refreshLicenseToken(
-    c.env.DB,
+  const claim = await markEducationPendingConfirmed(env.DB, pending.id, now);
+  if (claim.affected === 0) return alreadyRenewed();
+
+  const renewed = await renewEducationLicenseIfEligible(
+    env.DB,
     licenseRow.id,
     minted.token,
     newExpiresAt,
-    newExpiresAt
+    now + EDUCATION_RENEWAL_WINDOW_SECONDS
   );
+  if (!renewed) {
+    const current = await findLicenseById(env.DB, licenseRow.id);
+    return current?.status === 'refunded' ? notEligible() : alreadyRenewed();
+  }
 
-  const renewalEmailResult = await sendEducationRenewalEmail({
-    to: email,
-    fromEmail: c.env.RESEND_FROM_EMAIL,
-    fromName: c.env.RESEND_FROM_NAME,
-    apiKey: c.env.RESEND_API_KEY,
+  const emailResult = await sendEducationRenewalEmail({
+    to: pending.email,
+    fromEmail: env.RESEND_FROM_EMAIL,
+    fromName: env.RESEND_FROM_NAME,
+    apiKey: env.RESEND_API_KEY,
     token: minted.token,
-    issuedTo: email,
+    issuedTo: pending.email,
     expiresAt: newExpiresAt,
   });
-
-  return jsonNoStore(c, {
-    ok: true,
-    licenseId: licenseRow.id,
-    refreshedToken: minted.token,
-    tier: 'education',
-    expiresAt: newExpiresAt,
-    emailDelivered: renewalEmailResult.ok,
-    emailReason: renewalEmailResult.ok ? undefined : renewalEmailResult.reason,
-  });
-});
+  return htmlSuccessPage(
+    'Education plan renewed',
+    emailResult.ok
+      ? 'Your Lingua Education plan is renewed for another year. We just emailed you the new license token.'
+      : `Your Lingua Education plan is renewed, but we could not send the token email. Copy this token into Settings → License: ${minted.token}`
+  );
+}
 
 educationRouter.all('/renew', (c) => methodNotAllowedResponse(c, ['POST']));

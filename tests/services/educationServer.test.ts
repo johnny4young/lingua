@@ -159,13 +159,13 @@ describe('renewEducation', () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
-  it('POSTs the renew body and returns refreshedToken on success', async () => {
+  it('POSTs the renew body and returns the pending confirmation', async () => {
     const fetchMock = vi.fn().mockResolvedValue(
       new Response(
         JSON.stringify({
           ok: true,
-          licenseId: 'lic_2',
-          refreshedToken: 'new.token',
+          pending: true,
+          message: 'Check your inbox.',
           expiresAt: 1234567890,
           emailDelivered: true,
         }),
@@ -178,11 +178,7 @@ describe('renewEducation', () => {
       token: 'old.token',
       email: 'me@school.edu',
     });
-    expect(result).toMatchObject({
-      ok: true,
-      licenseId: 'lic_2',
-      refreshedToken: 'new.token',
-    });
+    expect(result).toMatchObject({ ok: true, pending: true });
   });
 
   it('maps email-mismatch through', async () => {

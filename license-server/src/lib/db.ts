@@ -161,6 +161,30 @@ export async function refreshLicenseToken(
 }
 
 /**
+ * Extend an Education license only while it is still renewable. Returns false
+ * when a refund or another renewal landed first, so no token is handed out.
+ */
+export async function renewEducationLicenseIfEligible(
+  db: D1Database,
+  licenseId: string,
+  newToken: string,
+  newExpiresAt: number,
+  latestRenewableExpiry: number
+): Promise<boolean> {
+  const now = Math.floor(Date.now() / 1000);
+  const result = await db
+    .prepare(
+      `UPDATE licenses SET token = ?, expires_at = ?, support_window_ends_at = ?,
+       status = CASE WHEN status = 'expired' THEN 'active' ELSE status END,
+       updated_at = ? WHERE id = ? AND status != 'refunded'
+       AND (expires_at IS NULL OR expires_at <= ?)`
+    )
+    .bind(newToken, newExpiresAt, newExpiresAt, now, licenseId, latestRenewableExpiry)
+    .run();
+  return result.meta.changes > 0;
+}
+
+/**
  * Replace a retiring-key token only while it is still canonical.
  *
  * Concurrent status checks may each mint a candidate token. The compare-and-swap

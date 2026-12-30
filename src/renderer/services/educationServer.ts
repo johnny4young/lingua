@@ -8,8 +8,8 @@
  *                            your email" notice; the actual token
  *                            arrives after the user clicks the
  *                            confirm link.
- *   POST /education/renew  — re-mints + extends 1y. Token returned
- *                            in `refreshedToken` for auto-pickup.
+ *   POST /education/renew  — emails a confirm link; the token is
+ *                            re-minted once it is opened.
  *
  * `GET /education/confirm` is intentionally NOT wrapped — the user
  * reaches it by clicking the email link, so the renderer never
@@ -32,7 +32,7 @@ export type {
   EducationStartFailureReason,
   EducationRenewInput,
   EducationRenewResult,
-  EducationRenewSuccess,
+  EducationRenewPending,
   EducationRenewFailureReason,
 } from '../../shared/licenseServerTypes';
 

@@ -268,28 +268,31 @@ export interface EducationRenewInput {
   email: string;
 }
 
-export interface EducationRenewSuccess {
-  ok: true;
-  licenseId: string;
-  refreshedToken: string;
-  expiresAt: number;
-  emailDelivered: boolean;
-  emailReason?: string;
-}
+/** A confirm link was emailed; the token is minted only once it is opened.
+ *  `expiresAt` is the link's expiry. */
+export type EducationRenewPending = EducationStartPending;
 
 export type EducationRenewFailureReason =
   | 'invalid-input'
   | 'not-educational'
   | 'unknown-license'
   | 'email-mismatch'
+  | 'license-refunded'
+  | 'renewal-too-early'
+  | 'rate-limited'
+  | 'confirmation-email-failed'
   | 'not-implemented'
   | 'server-error'
   | 'unreachable'
   | 'disabled';
 
 export type EducationRenewResult =
-  | EducationRenewSuccess
-  | ({ ok: false; reason: EducationRenewFailureReason } & ServerFailureMeta);
+  | EducationRenewPending
+  | ({
+      ok: false;
+      reason: EducationRenewFailureReason;
+      retryAfter?: number;
+    } & ServerFailureMeta);
 
 // ------------------------------------------------ POST /licenses/recover/start
 

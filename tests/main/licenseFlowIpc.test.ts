@@ -40,7 +40,7 @@ const FLOWS = [
     channel: 'license:renew-education',
     path: '/education/renew',
     input: { token: 'tok.sig', email: 'me@uni.edu' },
-    success: { ok: true, licenseId: 'lic_1', refreshedToken: 'tok2.sig', expiresAt: 2, emailDelivered: true },
+    success: { ok: true, pending: true, message: 'check email', expiresAt: 2, emailDelivered: true },
   },
   {
     channel: 'license:start-recovery',
