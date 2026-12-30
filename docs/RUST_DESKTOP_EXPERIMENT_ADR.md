@@ -54,21 +54,35 @@ migration.
   button labels in English and Latin American Spanish (`es`). On Windows the
   labels need comctl32 version 6, which `build.rs` requests by embedding
   `windows.manifest` in MSVC builds; a GNU build does not start without it.
+- Secrets (`secrets:*` for `ai.*` and `http-env.*`, plus main-only `db.*` SQL
+  credentials) persist in the OS credential store via `keyring` (macOS Keychain,
+  Windows Credential Manager, Linux Secret Service over D-Bus) keyed by a
+  per-profile service hash, with an ID-only `0o600` index (`secrets/index.json`)
+  so `list` and presence checks never trigger OS keychain prompts. On Windows a
+  value over the 2560-byte credential limit is split over several credentials.
+  Automated tests, `--smoke-probe`, Linux sessions without D-Bus or a working
+  Secret Service provider, and `LINGUA_SECRET_STORE=session` keep new secrets in
+  session-only memory. A session cannot delete a secret stored earlier in the
+  OS keychain and reports that failure. A damaged index blocks secret writes
+  instead of being replaced.
+- Interactive debugging covers Python (embedded `bdb` driver), plus Go (`dlv
+  dap` over loopback TCP) and Rust (`rustc -g` + `lldb-dap` over stdin/stdout)
+  through a shared bounded DAP client and session lifecycle (breakpoints,
+  step-over/into/out/continue, locals, call stack, watches, bounded output
+  draining, and macOS attach permission classification).
 
 Known gaps against the Electron app:
 
 - The preview iframe is blocked on Linux, where the WebView does not report
   which frame sent an IPC message.
-- Go and Rust debugging has no DAP stepping. Python steps through an embedded
-  `bdb` driver.
 - Local SQL has no native DuckDB engine. `sql-local:status` reports it as
   unavailable, so the renderer uses DuckDB-WASM, and folder mounts are metadata
   only.
-- Database connections can be saved, exported and tested, but no engine runs
-  their queries, SQLite included. A test checks the file, or DNS and TCP, and
-  does not cover SSH or Cloudflare D1. There is no introspection, streaming, write estimate, row edit, remote staging, file
-  or `.env` import, or SSH tunnel, and passwords last only for the session
-  (no OS Keychain persistence yet).
+- Database connections can be saved, exported and tested (with OS Keychain
+  credential persistence), but no engine runs their queries, SQLite included.
+  A test checks the file, or DNS and TCP, and does not cover SSH or Cloudflare
+  D1. There is no introspection, streaming, write estimate, row edit, remote
+  staging, file or `.env` import, or SSH tunnel.
 
 ## Before a promotion decision
 
