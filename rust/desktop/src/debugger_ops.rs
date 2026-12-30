@@ -37,6 +37,7 @@ const MAX_DEBUG_SESSIONS: usize = 8;
 const MAX_PROTOCOL_LINE_BYTES: usize = 2 * 1024 * 1024;
 const PYTHON_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 const TOOL_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
+const GO_DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(120);
 const DELVE_START_TIMEOUT: Duration = Duration::from_secs(5);
 const DAP_LAUNCH_TIMEOUT: Duration = Duration::from_secs(45);
 const DAP_COMMAND_TIMEOUT: Duration = Duration::from_secs(15);
@@ -504,8 +505,12 @@ impl DebuggerService {
             let mut guard = self.dap_sessions.lock().expect("dap_sessions mutex");
             guard.drain().map(|(_, s)| s).collect()
         };
-        for session in daps {
+        for session in &daps {
             session.force_kill();
+        }
+        // On quit nothing else would finish the cleanup.
+        for session in daps {
+            session.terminate();
         }
     }
 
@@ -962,37 +967,43 @@ impl DebuggerService {
         prep: &PreparingDapGuard<'_>,
         session: Arc<NativeDapSession>,
     ) -> Result<(), Value> {
-        let mut to_kill: Vec<Arc<NativeDapSession>> = Vec::new();
-        {
-            let mut guard = self.dap_sessions.lock().expect("dap_sessions mutex");
-            if prep.active.cancelled.load(Ordering::SeqCst) {
-                drop(guard);
+        let replaced: Vec<Arc<NativeDapSession>> = {
+            // Held for the whole transfer, so a stop finds either the preparation or the session.
+            let mut preparing = self
+                .preparing_dap_sessions
+                .lock()
+                .expect("preparing_dap_sessions mutex");
+            if !preparing
+                .get(session_id)
+                .is_some_and(|p| Arc::ptr_eq(&p.active, &prep.active))
+            {
+                drop(preparing);
                 session.terminate();
                 return Err(json!({ "kind": "stopped", "sessionId": session_id }));
             }
             if let Some(rid) = root_id
                 && self.sandbox.resolve_capability_path(rid, "").is_err()
             {
-                drop(guard);
+                drop(preparing);
                 session.terminate();
                 return Err(debug_error(
                     "unapproved-path",
                     "Working directory root was revoked.",
                 ));
             }
-            if guard.len() >= MAX_DEBUG_SESSIONS
-                && !guard.contains_key(session_id)
-                && let Some(oldest_key) = guard.keys().next().cloned()
-                && let Some(old) = guard.remove(&oldest_key)
-            {
-                to_kill.push(old);
-            }
-            if let Some(prev) = guard.insert(session_id.to_string(), session) {
-                to_kill.push(prev);
-            }
-        }
-        // Kill and drop evicted/replaced sessions outside the dap_sessions lock.
-        for old in to_kill {
+            let mut guard = self.dap_sessions.lock().expect("dap_sessions mutex");
+            // The window debugs one program per runtime, so a new session ends the previous one.
+            let previous: Vec<String> = guard
+                .iter()
+                .filter(|(id, s)| *id == session_id || s.runtime_name() == session.runtime_name())
+                .map(|(id, _)| id.clone())
+                .collect();
+            let replaced = previous.iter().filter_map(|id| guard.remove(id)).collect();
+            guard.insert(session_id.to_string(), session);
+            preparing.remove(session_id);
+            replaced
+        };
+        for old in replaced {
             old.force_kill();
         }
         Ok(())
@@ -1084,13 +1095,15 @@ impl DebuggerService {
             Err(err_val) => return err_val,
         };
         let source = req.get("source").and_then(Value::as_str).unwrap_or("");
-        let mut env_map = build_runner_env(parsed.user_env.as_ref(), true);
-        if env_map
+        let mut env_map = build_runner_env(parsed.user_env.as_ref(), false);
+        let toolchain = env_map
             .get("GOTOOLCHAIN")
-            .is_none_or(|v| v.trim().is_empty())
-        {
-            env_map.insert("GOTOOLCHAIN".to_string(), "local".to_string());
-        }
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty());
+        env_map.insert(
+            "GOTOOLCHAIN".to_string(),
+            toolchain.clone().unwrap_or_else(|| "local".to_string()),
+        );
 
         let prep = self.begin_dap_preparation(&parsed.session_id, "Go", parsed.root_id.clone());
         let Some(dlv_bin) = resolve_delve_binary(&env_map, &prep.active) else {
@@ -1110,13 +1123,25 @@ impl DebuggerService {
         let temp_dir = normalize_lexical_path(
             &fs::canonicalize(&temp_dir).unwrap_or_else(|_| temp_dir.clone()),
         );
-        let go_file_name = ensure_ext(&parsed.file_name, ".go", "main.go");
-        let script_path = temp_dir.join(go_file_name);
+        // Go skips files by name (`_test`, `_linux`, a leading `_`), so the tab's name is not used.
+        let script_path = temp_dir.join("main.go");
         let go_version = detect_go_mod_version(&env_map, &prep.active);
         if prep.active.cancelled.load(Ordering::SeqCst) {
             let _ = fs::remove_dir_all(&temp_dir);
             return json!({ "kind": "stopped", "sessionId": parsed.session_id });
         }
+        if go_version.is_none()
+            && let Some(name) = toolchain
+        {
+            let _ = fs::remove_dir_all(&temp_dir);
+            return debug_error(
+                "command-failed",
+                &format!(
+                    "Go could not use GOTOOLCHAIN={name}. Check that version and your connection."
+                ),
+            );
+        }
+        let go_version = go_version.unwrap_or_else(|| "1.21".to_string());
         let go_mod = format!("module lingua_debug\n\ngo {go_version}\n");
         if fs::write(&script_path, source).is_err()
             || fs::write(temp_dir.join("go.mod"), go_mod).is_err()
@@ -1170,6 +1195,8 @@ impl DebuggerService {
         launch_args.insert("stopOnEntry".to_string(), Value::Bool(false));
         launch_args.insert("hideSystemGoroutines".to_string(), Value::Bool(true));
         launch_args.insert("stackTraceDepth".to_string(), json!(50));
+        // Without this the program writes to Delve's own streams, which are discarded.
+        launch_args.insert("outputMode".to_string(), json!("remote"));
 
         let session = Arc::new(NativeDapSession::new(
             NativeDapSessionConfig {
@@ -1196,8 +1223,6 @@ impl DebuggerService {
         ) {
             return err_val;
         }
-        drop(prep);
-
         let transition = session.start("go", launch_args, Some("main.main"));
         self.settle_dap(&parsed.session_id, &session, transition, None, true)
     }
@@ -1392,8 +1417,6 @@ impl DebuggerService {
         ) {
             return err_val;
         }
-        drop(prep);
-
         let transition = session.start("lldb", launch_args, Some("lingua_debug::main"));
         self.settle_dap(&parsed.session_id, &session, transition, None, true)
     }
@@ -1435,8 +1458,8 @@ impl DebuggerService {
                 None => return session_not_found(),
             }
         };
-        match session.set_breakpoints(breakpoints) {
-            Ok(_) => json!({ "kind": "synced", "sessionId": sid }),
+        match session.set_breakpoints(&breakpoints) {
+            Ok(()) => json!({ "kind": "synced", "sessionId": sid }),
             Err(err) => {
                 self.remove_dap_if_same(sid, &session);
                 let was_stopped = session.is_stopped();
@@ -1629,7 +1652,6 @@ fn classify_dap_start_failure(message: &str) -> &'static str {
         && [
             "initialized event timed out",
             "launch timed out",
-            "transition timed out",
             "developer mode",
             "developer tools",
             "operation not permitted",
@@ -1695,7 +1717,20 @@ fn resolve_delve_binary(
     None
 }
 
-fn detect_go_mod_version(env_map: &HashMap<String, String>, active: &Arc<ActiveRun>) -> String {
+fn detect_go_mod_version(
+    env_map: &HashMap<String, String>,
+    active: &Arc<ActiveRun>,
+) -> Option<String> {
+    // Naming a version can make the first `go` command download it.
+    let names_version = env_map
+        .get("GOTOOLCHAIN")
+        .and_then(|v| v.strip_prefix("go"))
+        .is_some_and(|v| v.starts_with(|c: char| c.is_ascii_digit()));
+    let timeout = if names_version {
+        GO_DOWNLOAD_TIMEOUT
+    } else {
+        TOOL_PROBE_TIMEOUT
+    };
     if let Some(go_bin) = find_executable_in_env("go", env_map)
         && let Ok(out) = run_command_bounded(
             &go_bin,
@@ -1703,7 +1738,7 @@ fn detect_go_mod_version(env_map: &HashMap<String, String>, active: &Arc<ActiveR
             None,
             env_map,
             None,
-            TOOL_PROBE_TIMEOUT,
+            timeout,
             Some(active),
         )
         && out.exit_code == 0
@@ -1715,10 +1750,10 @@ fn detect_go_mod_version(env_map: &HashMap<String, String>, active: &Arc<ActiveR
             .collect();
         let mut parts = ver.split('.');
         if let (Some(maj), Some(min)) = (parts.next(), parts.next()) {
-            return format!("{maj}.{min}");
+            return Some(format!("{maj}.{min}"));
         }
     }
-    "1.21".to_string()
+    None
 }
 
 fn spawn_delve_dap(
@@ -2453,6 +2488,188 @@ mod tests {
         assert_eq!(stopped, json!({ "kind": "stopped", "sessionId": "prep-1" }));
         assert!(prep.active.cancelled.load(Ordering::SeqCst));
         drop(prep);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    fn idle_dap_session(runtime_name: &'static str) -> Arc<NativeDapSession> {
+        let client = DapClient::from_streams(
+            Box::new(std::io::sink()),
+            Box::new(std::io::empty()),
+            "Mock",
+        );
+        dap_session(runtime_name, client)
+    }
+
+    fn dap_session(runtime_name: &'static str, client: Arc<DapClient>) -> Arc<NativeDapSession> {
+        Arc::new(NativeDapSession::new(
+            NativeDapSessionConfig {
+                runtime_name,
+                tab_id: "t1".to_string(),
+                root_id: None,
+                script_path: PathBuf::from("main.go"),
+                temp_dir: PathBuf::new(),
+                single_thread_commands: true,
+                launch_timeout: Duration::from_secs(5),
+                command_timeout: Duration::from_secs(5),
+            },
+            client,
+            None,
+            vec![],
+            vec![],
+        ))
+    }
+
+    #[test]
+    fn a_stop_during_the_handover_ends_the_session() {
+        let (svc, _, _, root) = project("dap-handover");
+        let stop = || {
+            svc.handle_invoke("debugger:go:stop", &[json!("sid")])
+                .unwrap()
+                .unwrap()
+        };
+
+        // Just after the session is registered, while the preparation is still in scope.
+        let prep = svc.begin_dap_preparation("sid", "Go", None);
+        let session = idle_dap_session("Go");
+        svc.register_dap_session("sid", None, &prep, Arc::clone(&session))
+            .unwrap();
+        assert_eq!(stop()["kind"], "stopped");
+        assert!(session.is_stopped());
+        assert!(svc.dap_sessions.lock().unwrap().is_empty());
+        drop(prep);
+
+        // Just before: the stop took the preparation but has not raised its flag yet.
+        let prep = svc.begin_dap_preparation("sid", "Go", None);
+        svc.preparing_dap_sessions.lock().unwrap().remove("sid");
+        let session = idle_dap_session("Go");
+        let refused = svc
+            .register_dap_session("sid", None, &prep, Arc::clone(&session))
+            .unwrap_err();
+        assert_eq!(refused["kind"], "stopped");
+        assert!(session.is_stopped());
+        assert!(svc.dap_sessions.lock().unwrap().is_empty());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_new_session_ends_only_the_previous_one_of_its_runtime() {
+        let (svc, _, _, root) = project("dap-replace");
+        let sessions = [("rust-1", "Rust"), ("go-1", "Go"), ("go-2", "Go")].map(|(id, runtime)| {
+            let prep = svc.begin_dap_preparation(id, runtime, None);
+            let session = idle_dap_session(runtime);
+            svc.register_dap_session(id, None, &prep, Arc::clone(&session))
+                .unwrap();
+            session
+        });
+        assert_eq!(sessions.map(|s| s.is_stopped()), [false, true, false]);
+        svc.stop_all();
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn an_unverified_breakpoint_keeps_the_session_until_the_connection_fails() {
+        let (svc, _, _, root) = project("dap-unverified");
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            assert!(stream.read(&mut [0u8; 4096]).unwrap() > 0);
+            let body = json!({ "type": "response", "request_seq": 1, "success": true,
+                "body": { "breakpoints": [{ "verified": false, "line": 99 }] } })
+            .to_string();
+            write!(stream, "Content-Length: {}\r\n\r\n{body}", body.len()).unwrap();
+        });
+        let client = DapClient::connect_tcp(addr, Duration::from_secs(5), "Mock Go").unwrap();
+        svc.dap_sessions
+            .lock()
+            .unwrap()
+            .insert("sid".to_string(), dap_session("Go", client));
+        let sync = || {
+            svc.handle_invoke("debugger:go:sync-breakpoints", &[json!("sid"), json!([99])])
+                .unwrap()
+                .unwrap()
+        };
+        assert_eq!(sync()["kind"], "synced");
+        assert!(svc.dap_sessions.lock().unwrap().contains_key("sid"));
+        server.join().unwrap();
+        assert_eq!(sync()["reason"], "command-failed");
+        assert!(svc.dap_sessions.lock().unwrap().is_empty());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// Like Go, it skips a program whose file name excludes it from the build.
+    #[cfg(unix)]
+    const FAKE_DLV: &str = r#"#!/usr/bin/env python3
+import json, os, re, socket, sys
+if sys.argv[1] == "version":
+    sys.exit(0)
+server = socket.create_server(("127.0.0.1", 0))
+print("DAP server listening at: 127.0.0.1:%d" % server.getsockname()[1], flush=True)
+stream = server.accept()[0].makefile("rwb")
+def send(**message):
+    body = json.dumps(message).encode()
+    stream.write(b"Content-Length: %d\r\n\r\n" % len(body) + body)
+    stream.flush()
+while header := stream.readline():
+    stream.readline()
+    request = json.loads(stream.read(int(header.split(b":")[1])))
+    command, args, body, events = request["command"], request["arguments"], {}, []
+    if command == "launch":
+        launch = args
+        send(type="event", event="initialized")
+    elif command == "setBreakpoints":
+        name = os.path.basename(args["source"]["path"])
+        path = args["source"]["path"]
+        built = os.path.exists(path) and not re.search(r"^[_.(]|_(test|linux|darwin)\.go$", name)
+        body = {"breakpoints": [{"verified": built, "line": b["line"]} for b in args["breakpoints"]]}
+    elif command == "configurationDone":
+        if launch.get("outputMode") == "remote":
+            facts = [os.environ["GOTOOLCHAIN"], open("go.mod").read().split()[-1]]
+            events.append(dict(event="output", body={"output": " ".join(facts)}))
+        events.append(dict(event="stopped", body={"threadId": 1, "reason": "breakpoint"}))
+    elif command == "stackTrace":
+        body = {"stackFrames": [{"id": 1, "name": "main.main", "line": 4, "source": {"path": path}}]}
+    elif command == "scopes":
+        body = {"scopes": []}
+    send(type="response", request_seq=request["seq"], success=True, body=body)
+    for event in events:
+        send(type="event", **event)
+    if command == "disconnect":
+        break
+"#;
+
+    #[cfg(unix)]
+    #[test]
+    fn go_start_builds_any_tab_name_with_the_chosen_toolchain_and_shows_output() {
+        use std::os::unix::fs::PermissionsExt;
+        let (svc, _, _, root) = project("go-start");
+        let go = "#!/bin/sh\n[ \"$GOTOOLCHAIN\" = go9.9.9 ] && exit 1\n\
+                  echo \"go version ${GOTOOLCHAIN%.0} linux/amd64\"\n";
+        for (name, script) in [("dlv", FAKE_DLV), ("go", go)] {
+            fs::write(root.join(name), script).unwrap();
+            fs::set_permissions(root.join(name), fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let path = format!("{}:{}", root.display(), env::var("PATH").unwrap());
+        let start = |file_name: &str, toolchain: &str| {
+            let request = json!({
+                "sessionId": "sid", "tabId": "t", "source": "package main\n", "fileName": file_name,
+                "breakpoints": [4], "userEnv": { "PATH": path, "GOTOOLCHAIN": toolchain },
+            });
+            svc.handle_invoke("debugger:go:start", &[request])
+                .unwrap()
+                .unwrap()
+        };
+        for name in ["main_test.go", "srv_linux.go", "_x.go", "(copy).go"] {
+            let paused = start(name, "go1.77.0");
+            assert_eq!(paused["kind"], "paused", "{name}: {paused}");
+            assert_eq!(paused["frame"]["line"], 4, "{name}: {paused}");
+            assert_eq!(paused["output"], "go1.77.0 1.77", "{name}: {paused}");
+        }
+        assert_eq!(start("a.go", " ")["output"], "local 1.21");
+        let failed = start("a.go", "go9.9.9");
+        let message = failed["message"].as_str().unwrap_or_default();
+        assert!(message.contains("GOTOOLCHAIN=go9.9.9"), "{failed}");
+        svc.stop_all();
         let _ = fs::remove_dir_all(&root);
     }
 }

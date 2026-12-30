@@ -8,7 +8,7 @@ use std::net::{Shutdown, SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::Child;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -25,6 +25,7 @@ const MAX_OUTPUT_BYTES: usize = 1_000_000;
 const MAX_VALUE_LENGTH: usize = 4_096;
 const MAX_VARIABLES: usize = 100;
 const MAX_BUFFERED_TRANSITIONS: usize = 64;
+const KILL_GRACE: Duration = Duration::from_millis(1_500);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DapTransition {
@@ -41,6 +42,7 @@ struct DapInbox {
     closed: bool,
     close_reason: Option<String>,
     current_thread_id: Option<u64>,
+    debuggee_pid: Option<u32>,
     pause_generation: u64,
     output: String,
     output_truncated: bool,
@@ -129,7 +131,7 @@ impl DapClient {
         })
     }
 
-    pub fn send_request(&self, command: &str, args: Value) -> Result<u64, String> {
+    fn request_frame(&self, command: &str, args: Value) -> Result<(u64, String), String> {
         let seq = self.seq.fetch_add(1, Ordering::SeqCst);
         let payload = json!({
             "seq": seq,
@@ -142,6 +144,11 @@ impl DapClient {
             return Err(format!("{} request exceeded the message limit", self.label));
         }
         let frame = format!("Content-Length: {}\r\n\r\n{}", payload.len(), payload);
+        Ok((seq, frame))
+    }
+
+    pub fn send_request(&self, command: &str, args: Value) -> Result<u64, String> {
+        let (seq, frame) = self.request_frame(command, args)?;
         {
             let mut inbox = self.inbox.0.lock().expect("dap inbox mutex");
             inbox.pending_seqs.insert(seq);
@@ -171,6 +178,16 @@ impl DapClient {
         command: &str,
         timeout: Duration,
     ) -> Result<Value, String> {
+        self.wait_reply(seq, command, timeout)?
+    }
+
+    /// `Ok(Err(_))` is a refusal from the adapter; `Err(_)` means that no answer arrived.
+    fn wait_reply(
+        &self,
+        seq: u64,
+        command: &str,
+        timeout: Duration,
+    ) -> Result<Result<Value, String>, String> {
         let (lock, cv) = &*self.inbox;
         let deadline = Instant::now() + timeout;
         let mut guard = lock.lock().expect("dap inbox mutex");
@@ -183,9 +200,9 @@ impl DapClient {
                         .and_then(Value::as_str)
                         .filter(|s| !s.is_empty())
                         .unwrap_or("DAP request failed");
-                    return Err(err.to_string());
+                    return Ok(Err(err.to_string()));
                 }
-                return Ok(msg.get("body").cloned().unwrap_or(Value::Null));
+                return Ok(Ok(msg.get("body").cloned().unwrap_or(Value::Null)));
             }
             if guard.closed {
                 guard.pending_seqs.remove(&seq);
@@ -268,9 +285,9 @@ impl DapClient {
         }
     }
 
-    pub fn wait_transition(&self, timeout: Duration) -> Result<DapTransition, String> {
+    /// Has no limit, since the program decides how long it runs; `close` ends the wait.
+    pub fn wait_transition(&self) -> Result<DapTransition, String> {
         let (lock, cv) = &*self.inbox;
-        let deadline = Instant::now() + timeout;
         let mut guard = lock.lock().expect("dap inbox mutex");
         loop {
             if let Some(transition) = guard.transitions.pop_front() {
@@ -285,18 +302,7 @@ impl DapClient {
                     .clone()
                     .unwrap_or_else(|| format!("{} connection closed", self.label)));
             }
-            let now = Instant::now();
-            if now >= deadline {
-                return Err(format!(
-                    "{} transition timed out after {}ms",
-                    self.label,
-                    timeout.as_millis()
-                ));
-            }
-            let (next, _) = cv
-                .wait_timeout(guard, deadline - now)
-                .expect("dap inbox condvar");
-            guard = next;
+            guard = cv.wait(guard).expect("dap inbox condvar");
         }
     }
 
@@ -319,6 +325,16 @@ impl DapClient {
         guard.pause_generation = guard.pause_generation.wrapping_add(1);
     }
 
+    /// The program being debugged, until the adapter reports its end.
+    fn take_debuggee_pid(&self) -> Option<u32> {
+        self.inbox
+            .0
+            .lock()
+            .expect("dap inbox mutex")
+            .debuggee_pid
+            .take()
+    }
+
     pub fn drain_output(&self) -> (String, bool) {
         let mut guard = self.inbox.0.lock().expect("dap inbox mutex");
         let out = std::mem::take(&mut guard.output);
@@ -327,7 +343,9 @@ impl DapClient {
         (out.trim().to_string(), truncated)
     }
 
-    pub fn close(&self, reason: Option<String>) {
+    /// Returns the writer when it is idle, so the caller can still ask the adapter to exit.
+    /// Dropping the writer closes the connection.
+    pub fn close(&self, reason: Option<String>) -> Option<Box<dyn Write + Send>> {
         // Record the reason first: closing the socket makes the reader thread report its own EOF.
         let (lock, cv) = &*self.inbox;
         {
@@ -341,9 +359,10 @@ impl DapClient {
             cv.notify_all();
         }
         // Non-blocking try_lock avoids deadlocking if another thread is blocked inside write_all.
-        if let Ok(mut guard) = self.writer.try_lock() {
-            guard.take();
-        }
+        self.writer
+            .try_lock()
+            .ok()
+            .and_then(|mut guard| guard.take())
     }
 }
 
@@ -426,8 +445,12 @@ fn read_dap_loop(
                         guard.push_transition(DapTransition::Stopped { thread_id, reason });
                         cv.notify_all();
                     }
+                    "process" => {
+                        guard.debuggee_pid = ev_body.and_then(local_debuggee_pid);
+                    }
                     "terminated" | "exited" => {
                         guard.current_thread_id = None;
+                        guard.debuggee_pid = None;
                         guard.pause_generation = guard.pause_generation.wrapping_add(1);
                         if !guard.finished {
                             guard.finished = true;
@@ -441,6 +464,18 @@ fn read_dap_loop(
             _ => {}
         }
     }
+}
+
+/// Ids 0 and 1 are refused: signalling group 0 or -1 would reach far more than the program.
+fn local_debuggee_pid(body: &Map<String, Value>) -> Option<u32> {
+    if body.get("isLocalProcess").and_then(Value::as_bool) == Some(false) {
+        return None;
+    }
+    body.get("systemProcessId")
+        .and_then(Value::as_u64)
+        .and_then(|pid| i32::try_from(pid).ok())
+        .filter(|pid| *pid > 1)
+        .map(i32::cast_unsigned)
 }
 
 fn read_dap_headers<R: BufRead>(
@@ -536,7 +571,7 @@ pub struct NativeDapSession {
     command_timeout: Duration,
     client: Arc<DapClient>,
     child: Mutex<Option<Child>>,
-    child_pid: Mutex<Option<u32>>,
+    adapter_running: Arc<(Mutex<bool>, Condvar)>,
     breakpoints: Mutex<Vec<u64>>,
     watches: Mutex<Vec<String>>,
     last_pause_reason: Mutex<&'static str>,
@@ -552,7 +587,7 @@ impl NativeDapSession {
         breakpoints: Vec<u64>,
         watches: Vec<String>,
     ) -> Self {
-        let pid = child.as_ref().map(Child::id);
+        let adapter_running = Arc::new((Mutex::new(child.is_some()), Condvar::new()));
         let initial_reason = if breakpoints.is_empty() {
             "step"
         } else {
@@ -569,7 +604,7 @@ impl NativeDapSession {
             command_timeout: config.command_timeout,
             client,
             child: Mutex::new(child),
-            child_pid: Mutex::new(pid),
+            adapter_running,
             breakpoints: Mutex::new(breakpoints),
             watches: Mutex::new(watches),
             last_pause_reason: Mutex::new(initial_reason),
@@ -629,7 +664,7 @@ impl NativeDapSession {
         self.check_not_stopped()?;
 
         if !bps.is_empty() {
-            let verified = self.set_breakpoints_on_adapter(&bps)?;
+            let verified = self.set_breakpoints_on_adapter(&bps)??;
             if verified.is_empty() {
                 return Err(format!(
                     "{} did not verify any requested breakpoint",
@@ -654,29 +689,29 @@ impl NativeDapSession {
             .wait_response(launch_seq, "launch", self.launch_timeout)?;
         self.check_not_stopped()?;
 
-        self.client.wait_transition(self.launch_timeout)
+        self.client.wait_transition()
     }
 
-    pub fn set_breakpoints(&self, lines: Vec<u64>) -> Result<Vec<u64>, String> {
-        let verified = self.set_breakpoints_on_adapter(&lines)?;
-        if !lines.is_empty() && verified.is_empty() {
-            return Err(format!(
-                "{} did not verify any requested breakpoint",
-                self.runtime_name
-            ));
+    /// Fails only when the adapter does not answer. A line without code stays unverified, and a
+    /// refused request leaves the previous breakpoints in place.
+    pub fn set_breakpoints(&self, lines: &[u64]) -> Result<(), String> {
+        if let Ok(verified) = self.set_breakpoints_on_adapter(lines)? {
+            *self.breakpoints.lock().expect("dap bp mutex") = verified;
         }
-        *self.breakpoints.lock().expect("dap bp mutex") = verified.clone();
-        Ok(verified)
+        Ok(())
     }
 
-    fn set_breakpoints_on_adapter(&self, lines: &[u64]) -> Result<Vec<u64>, String> {
+    fn set_breakpoints_on_adapter(
+        &self,
+        lines: &[u64],
+    ) -> Result<Result<Vec<u64>, String>, String> {
         let name = self
             .script_path
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_else(|| "main".to_string());
         let bp_objs: Vec<Value> = lines.iter().map(|ln| json!({ "line": ln })).collect();
-        let body = self.client.request(
+        let seq = self.client.send_request(
             "setBreakpoints",
             json!({
                 "source": {
@@ -686,19 +721,19 @@ impl NativeDapSession {
                 "breakpoints": bp_objs,
                 "sourceModified": false,
             }),
-            self.command_timeout,
         )?;
-        let verified: Vec<u64> = body
-            .get("breakpoints")
-            .and_then(Value::as_array)
-            .map(|arr| {
-                arr.iter()
-                    .filter(|b| b.get("verified").and_then(Value::as_bool) == Some(true))
-                    .filter_map(|b| b.get("line").and_then(Value::as_u64))
-                    .collect()
-            })
-            .unwrap_or_default();
-        Ok(verified)
+        let reply = self
+            .client
+            .wait_reply(seq, "setBreakpoints", self.command_timeout)?;
+        Ok(reply.map(|body| {
+            body.get("breakpoints")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter(|b| b.get("verified").and_then(Value::as_bool) == Some(true))
+                .filter_map(|b| b.get("line").and_then(Value::as_u64))
+                .collect()
+        }))
     }
 
     pub fn step_command(&self, command: &str) -> Result<DapTransition, String> {
@@ -720,7 +755,7 @@ impl NativeDapSession {
         }
         self.client
             .request(dap_cmd, Value::Object(args), self.command_timeout)?;
-        self.client.wait_transition(self.command_timeout)
+        self.client.wait_transition()
     }
 
     /// Updates watches. Returns `Ok(None)` when running or when superseded by a newer pause/watch
@@ -927,21 +962,58 @@ impl NativeDapSession {
         self.client.drain_output()
     }
 
+    /// Ends the program and its adapter without waiting. Adapters start the program in its own
+    /// process group, so signalling the adapter's group alone leaves the program running.
     pub fn force_kill(&self) {
         self.stopped.store(true, Ordering::SeqCst);
-        if let Some(pid) = self.child_pid.lock().expect("dap pid mutex").take() {
-            kill_process_tree(pid);
-        }
-        self.client
+        let writer = self
+            .client
             .close(Some(format!("{} debugger stopped", self.runtime_name)));
+        let (adapter_alive, adapter_gone) = mpsc::channel::<()>();
+        if let Some(mut writer) = writer
+            && let Ok((_, frame)) = self
+                .client
+                .request_frame("disconnect", json!({ "terminateDebuggee": true }))
+        {
+            // A stuck adapter can block this write until the signals below end it.
+            thread::spawn(move || {
+                let _ = writer
+                    .write_all(frame.as_bytes())
+                    .and_then(|()| writer.flush());
+                let _ = adapter_gone.recv();
+            });
+        }
+        let Some(mut child) = self.child.lock().expect("dap child mutex").take() else {
+            return;
+        };
+        #[cfg(unix)]
+        {
+            if let Some(debuggee) = self.client.take_debuggee_pid() {
+                kill_process_tree(debuggee);
+            }
+            signal_group(child.id(), SIGTERM);
+        }
+        #[cfg(not(unix))]
+        kill_process_tree(child.id());
+        let client = Arc::clone(&self.client);
+        let adapter_running = Arc::clone(&self.adapter_running);
+        thread::spawn(move || {
+            reap_adapter(&mut child, &client);
+            drop(adapter_alive);
+            *adapter_running.0.lock().expect("dap adapter mutex") = false;
+            adapter_running.1.notify_all();
+        });
     }
 
+    /// `force_kill`, then a bounded wait for the adapter to leave the temporary folder.
     pub fn terminate(&self) {
         self.force_kill();
-        if let Some(mut child) = self.child.lock().expect("dap child mutex").take() {
-            let _ = child.kill();
-            let _ = child.wait();
-        }
+        let (lock, cv) = &*self.adapter_running;
+        drop(cv.wait_timeout_while(
+            lock.lock().expect("dap adapter mutex"),
+            KILL_GRACE * 2,
+            |running| *running,
+        ));
         if !self.temp_dir.as_os_str().is_empty() {
             let _ = fs::remove_dir_all(&self.temp_dir);
         }
@@ -960,6 +1032,45 @@ impl Drop for NativeDapSession {
     fn drop(&mut self) {
         self.terminate();
     }
+}
+
+#[cfg(unix)]
+const SIGTERM: i32 = 15;
+#[cfg(unix)]
+const SIGKILL: i32 = 9;
+
+#[cfg(unix)]
+fn signal_group(pid: u32, signal: i32) {
+    unsafe extern "C" {
+        fn kill(pid: i32, sig: i32) -> i32;
+    }
+    if let Ok(pgid) = i32::try_from(pid)
+        && pgid > 1
+    {
+        unsafe {
+            let _ = kill(-pgid, signal);
+        }
+    }
+}
+
+fn reap_adapter(child: &mut Child, client: &DapClient) {
+    let deadline = Instant::now() + KILL_GRACE;
+    while matches!(child.try_wait(), Ok(None)) {
+        if Instant::now() >= deadline {
+            // The adapter may have started the program after the stop.
+            if let Some(debuggee) = client.take_debuggee_pid() {
+                kill_process_tree(debuggee);
+            }
+            kill_process_tree(child.id());
+            let _ = child.kill();
+            let _ = child.wait();
+            return;
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    // The adapter's exit does not prove that its helpers left.
+    #[cfg(unix)]
+    signal_group(child.id(), SIGKILL);
 }
 
 fn same_source_path(left: &str, right: &Path) -> bool {
@@ -1199,8 +1310,8 @@ mod tests {
         );
         assert_eq!(session.drain_output().0, "boot");
 
-        let verified = session.set_breakpoints(vec![5, 6]).expect("sync bps");
-        assert_eq!(verified, vec![5, 6]);
+        session.set_breakpoints(&[5, 6]).expect("sync bps");
+        assert_eq!(*session.breakpoints.lock().unwrap(), [5, 6]);
 
         let t1 = session.step_command("step-over").expect("step-over");
         assert!(matches!(t1, DapTransition::Stopped { .. }));
@@ -1360,10 +1471,11 @@ mod tests {
                         );
                         // Stall until client disconnects via force_kill.
                     }
-                    "disconnect" => break,
+                    "disconnect" => return req["arguments"]["terminateDebuggee"] == true,
                     _ => break,
                 }
             }
+            false
         });
 
         let stream = TcpStream::connect(addr).unwrap();
@@ -1411,7 +1523,7 @@ mod tests {
         );
         assert!(session.is_stopped());
 
-        server.join().unwrap();
+        assert!(server.join().unwrap(), "the adapter was not asked to end");
     }
 
     #[test]
@@ -1436,7 +1548,7 @@ mod tests {
         let _ = client
             .request("initialize", json!({}), Duration::from_secs(2))
             .unwrap();
-        let err = client.wait_transition(Duration::from_secs(2)).unwrap_err();
+        let err = client.wait_transition().unwrap_err();
         assert!(err.contains("invalid JSON"), "{err}");
         server.join().unwrap();
 
@@ -1448,7 +1560,7 @@ mod tests {
             drop(stream);
         });
         let client2 = DapClient::connect_tcp(addr2, Duration::from_secs(2), "Mock").unwrap();
-        let err2 = client2.wait_transition(Duration::from_secs(2)).unwrap_err();
+        let err2 = client2.wait_transition().unwrap_err();
         assert!(err2.contains("closed"), "{err2}");
         server2.join().unwrap();
     }
@@ -1504,7 +1616,7 @@ mod tests {
     }
 
     #[test]
-    fn set_breakpoints_rejects_unverified_and_stores_only_verified_lines() {
+    fn unverified_or_refused_breakpoints_do_not_fail_the_session() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         let server = thread::spawn(move || {
@@ -1521,9 +1633,9 @@ mod tests {
                 };
                 write_dap_frame(
                     &mut stream,
-                    &json!({ "seq": call, "type": "response", "request_seq": req_seq, "command": "setBreakpoints", "success": true, "body": { "breakpoints": bps } }),
+                    &json!({ "seq": call, "type": "response", "request_seq": req_seq, "command": "setBreakpoints", "success": call != 3, "body": { "breakpoints": bps } }),
                 );
-                if call == 2 {
+                if call == 3 {
                     break;
                 }
             }
@@ -1546,14 +1658,211 @@ mod tests {
             vec![],
         );
 
-        let err = session.set_breakpoints(vec![99]).unwrap_err();
-        assert!(err.contains("did not verify"), "{err}");
+        session.set_breakpoints(&[99]).unwrap();
         assert!(!session.has_breakpoints());
-
-        let verified = session.set_breakpoints(vec![5, 99]).unwrap();
-        assert_eq!(verified, vec![5]);
-        assert!(session.has_breakpoints());
+        session.set_breakpoints(&[5, 99]).unwrap();
+        assert_eq!(*session.breakpoints.lock().unwrap(), [5]);
+        session
+            .set_breakpoints(&[7])
+            .expect("refused by the adapter");
+        assert_eq!(*session.breakpoints.lock().unwrap(), [5]);
 
         server.join().unwrap();
+        session
+            .set_breakpoints(&[5])
+            .expect_err("the connection is gone");
+    }
+
+    fn mock_session(
+        client: Arc<DapClient>,
+        child: Option<Child>,
+        timeout: Duration,
+    ) -> NativeDapSession {
+        NativeDapSession::new(
+            NativeDapSessionConfig {
+                runtime_name: "Go",
+                tab_id: "tab-1".to_string(),
+                root_id: None,
+                script_path: PathBuf::from("main.go"),
+                temp_dir: PathBuf::new(),
+                single_thread_commands: true,
+                launch_timeout: timeout,
+                command_timeout: timeout,
+            },
+            client,
+            child,
+            vec![],
+            vec![],
+        )
+    }
+
+    #[test]
+    fn a_program_may_run_longer_than_the_adapter_reply_limits() {
+        const REPLY_LIMIT: Duration = Duration::from_millis(1_000);
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut launch = Value::Null;
+            while let Some(req) = read_dap_frame(&mut reader) {
+                let command = req["command"].as_str().unwrap_or("").to_string();
+                let mut answer = |seq: &Value| {
+                    let reply = json!({ "type": "response", "request_seq": seq, "success": true });
+                    write_dap_frame(&mut stream, &reply);
+                };
+                if command == "launch" {
+                    launch = req["seq"].clone();
+                    let event = json!({ "type": "event", "event": "initialized" });
+                    write_dap_frame(&mut stream, &event);
+                    continue;
+                }
+                answer(&req["seq"]);
+                if command == "configurationDone" {
+                    answer(&launch);
+                }
+                if command == "configurationDone" || command == "continue" {
+                    thread::sleep(REPLY_LIMIT * 3 / 2);
+                    let event = json!({ "type": "event", "event": "stopped", "body": { "threadId": 1, "reason": "breakpoint" } });
+                    write_dap_frame(&mut stream, &event);
+                }
+            }
+        });
+        let client = DapClient::connect_tcp(addr, Duration::from_secs(5), "Mock Go").unwrap();
+        let session = mock_session(client, None, REPLY_LIMIT);
+        let started = session.start("go", Map::new(), Some("main.main"));
+        assert!(
+            matches!(started, Ok(DapTransition::Stopped { .. })),
+            "{started:?}"
+        );
+        let stepped = session.step_command("continue");
+        assert!(
+            matches!(stepped, Ok(DapTransition::Stopped { .. })),
+            "{stepped:?}"
+        );
+        drop(session);
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn only_a_real_local_process_is_taken_as_the_program() {
+        let pid = |body: Value| local_debuggee_pid(body.as_object().unwrap());
+        assert_eq!(pid(json!({ "systemProcessId": 4321 })), Some(4321));
+        for unsafe_id in [json!(0), json!(1), json!(-1), json!(4_294_967_295_u64)] {
+            assert_eq!(pid(json!({ "systemProcessId": unsafe_id })), None);
+        }
+        assert_eq!(
+            pid(json!({ "systemProcessId": 4321, "isLocalProcess": false })),
+            None
+        );
+    }
+
+    #[cfg(unix)]
+    fn spawn_in_own_group(script: &str) -> Child {
+        use std::os::unix::process::CommandExt;
+        let mut child = std::process::Command::new("sh")
+            .args(["-c", &format!("{script}; while :; do sleep 0.1; done")])
+            .stdout(std::process::Stdio::piped())
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        // One line proves that the script reached its loop.
+        BufReader::new(child.stdout.as_mut().unwrap())
+            .read_line(&mut String::new())
+            .unwrap();
+        child
+    }
+
+    #[cfg(unix)]
+    fn is_alive(pid: u32) -> bool {
+        std::process::Command::new("kill")
+            .args(["-0", &pid.to_string()])
+            .stderr(std::process::Stdio::null())
+            .status()
+            .unwrap()
+            .success()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_stop_reaches_the_program_outside_the_adapter_group() {
+        let mut program = spawn_in_own_group("echo ready");
+        let program_pid = program.id();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            for event in [
+                json!({ "type": "event", "event": "process", "body": { "systemProcessId": program_pid } }),
+                json!({ "type": "event", "event": "stopped", "body": { "threadId": 1 } }),
+            ] {
+                write_dap_frame(&mut stream, &event);
+            }
+            stream
+        });
+        let client = DapClient::connect_tcp(addr, Duration::from_secs(5), "Mock Go").unwrap();
+        client.wait_transition().unwrap();
+        let _stream = server.join().unwrap();
+        // The adapter ignores the polite signal, so it also needs the forced one.
+        let adapter = spawn_in_own_group("trap '' TERM; echo ready");
+        let adapter_pid = adapter.id();
+        let session = mock_session(client, Some(adapter), Duration::from_secs(5));
+
+        let started = Instant::now();
+        session.force_kill();
+        assert!(started.elapsed() < KILL_GRACE);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while program.try_wait().unwrap().is_none() {
+            if Instant::now() > deadline {
+                kill_process_tree(program_pid);
+                panic!("the program outlived the stop");
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        session.terminate();
+        assert!(!is_alive(adapter_pid));
+    }
+
+    #[test]
+    fn a_blocked_write_does_not_hold_up_a_stop() {
+        struct Stuck(mpsc::Sender<()>, mpsc::Receiver<()>);
+        impl Write for Stuck {
+            fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+                let _ = self.0.send(());
+                let _ = self.1.recv();
+                Err(std::io::ErrorKind::BrokenPipe.into())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        for already_writing in [false, true] {
+            let (entered_tx, entered) = mpsc::channel();
+            let (release, release_rx) = mpsc::channel();
+            let client = DapClient::from_streams(
+                Box::new(Stuck(entered_tx, release_rx)),
+                Box::new(std::io::empty()),
+                "Mock",
+            );
+            let writing = already_writing.then(|| {
+                let client = Arc::clone(&client);
+                let handle = thread::spawn(move || client.send_request("threads", json!({})));
+                entered.recv().unwrap();
+                handle
+            });
+            let session = mock_session(client, None, Duration::from_secs(5));
+            let (done_tx, done) = mpsc::channel();
+            let stopper = thread::spawn(move || {
+                session.terminate();
+                let _ = done_tx.send(());
+            });
+            let stopped = done.recv_timeout(Duration::from_secs(5));
+            drop(release);
+            assert!(stopped.is_ok(), "already writing: {already_writing}");
+            stopper.join().unwrap();
+            if let Some(handle) = writing {
+                handle.join().unwrap().unwrap_err();
+            }
+        }
     }
 }
