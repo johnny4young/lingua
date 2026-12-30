@@ -575,31 +575,58 @@ pub struct ProgramOutput {
 #[derive(Default)]
 struct Received {
     bytes: Vec<u8>,
+    /// What came before the markers already seen, out of reach of the trimming.
+    completed: Vec<u8>,
+    markers_sent: u64,
+    markers_seen: u64,
     truncated: bool,
+}
+
+impl Received {
+    fn push(&mut self, chunk: &[u8], marker: &[u8]) {
+        // Only the new bytes can finish a marker.
+        let mut from = (self.bytes.len() + 1).saturating_sub(marker.len());
+        self.bytes.extend_from_slice(chunk);
+        while let Some(at) = self.bytes[from..]
+            .windows(marker.len())
+            .position(|part| part == marker)
+        {
+            let rest = self.bytes.split_off(from + at + marker.len());
+            self.bytes.truncate(from + at);
+            self.completed.append(&mut self.bytes);
+            self.bytes = rest;
+            self.markers_seen += 1;
+            from = 0;
+        }
+        // Trimming at twice the limit avoids moving the whole buffer for every chunk.
+        if self.bytes.len() > MAX_OUTPUT_BYTES * 2 {
+            let excess = self.bytes.len() - MAX_OUTPUT_BYTES;
+            self.bytes.drain(..excess);
+            self.truncated = true;
+        }
+    }
 }
 
 impl ProgramOutput {
     pub fn open() -> std::io::Result<Self> {
         let (mut reader, writer) = std::io::pipe()?;
         let received = Arc::new((Mutex::new(Received::default()), Condvar::new()));
+        let marker = format!("\0{}\0", generate_uuid_v4()).into_bytes();
         let sink = Arc::clone(&received);
+        let sink_marker = marker.clone();
         thread::spawn(move || {
             let mut chunk = [0u8; 8192];
             while let Ok(n @ 1..) = reader.read(&mut chunk) {
-                let mut guard = sink.0.lock().expect("program output mutex");
-                guard.bytes.extend_from_slice(&chunk[..n]);
-                // Trimming at twice the limit avoids moving the whole buffer for every chunk.
-                if guard.bytes.len() > MAX_OUTPUT_BYTES * 2 {
-                    let excess = guard.bytes.len() - MAX_OUTPUT_BYTES;
-                    guard.bytes.drain(..excess);
-                    guard.truncated = true;
-                }
+                sink.0
+                    .lock()
+                    .expect("program output mutex")
+                    .push(&chunk[..n], &sink_marker);
                 sink.1.notify_all();
             }
         });
         Ok(Self {
             writer,
-            marker: format!("\0{}\0", generate_uuid_v4()).into_bytes(),
+            marker,
             received,
         })
     }
@@ -624,24 +651,27 @@ impl ProgramOutput {
     /// Everything written before this call, and whether the start of it was dropped.
     pub fn take(&self) -> (String, bool) {
         let (lock, cv) = &*self.received;
-        let position = |bytes: &[u8]| {
-            bytes
-                .windows(self.marker.len())
-                .rposition(|part| part == self.marker)
+        let target = {
+            let mut guard = lock.lock().expect("program output mutex");
+            guard.markers_sent += 1;
+            guard.markers_sent
         };
         let _ = (&self.writer).write_all(&self.marker);
-        let (mut guard, _) = cv
+        let (mut guard, wait) = cv
             .wait_timeout_while(
                 lock.lock().expect("program output mutex"),
                 MARKER_TIMEOUT,
-                |received| position(&received.bytes).is_none(),
+                |received| received.markers_seen < target,
             )
             .expect("program output condvar");
-        let end = position(&guard.bytes).unwrap_or(guard.bytes.len());
-        let text = String::from_utf8_lossy(&guard.bytes[..end]).into_owned();
-        let next = guard.bytes.len().min(end + self.marker.len());
-        guard.bytes.drain(..next);
-        (text, std::mem::take(&mut guard.truncated))
+        let mut bytes = std::mem::take(&mut guard.completed);
+        if wait.timed_out() {
+            bytes.append(&mut guard.bytes);
+        }
+        (
+            String::from_utf8_lossy(&bytes).into_owned(),
+            std::mem::take(&mut guard.truncated),
+        )
     }
 }
 
@@ -1961,6 +1991,21 @@ mod tests {
         }
         assert_eq!(left_behind, None);
         assert!(ended, "the program outlived its adapter");
+    }
+
+    #[test]
+    fn a_flood_after_the_marker_does_not_drop_it() {
+        let marker = b"\0mark\0";
+        let mut received = Received::default();
+        received.push(b"last line\0ma", marker);
+        assert_eq!(received.markers_seen, 0);
+        received.push(b"rk\0", marker);
+        for _ in 0..4 {
+            received.push(&vec![b'y'; MAX_OUTPUT_BYTES], marker);
+        }
+        assert_eq!(received.markers_seen, 1);
+        assert_eq!(received.completed, b"last line");
+        assert!(received.bytes.len() <= MAX_OUTPUT_BYTES * 2);
     }
 
     #[test]
