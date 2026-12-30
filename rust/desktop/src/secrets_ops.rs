@@ -1,15 +1,17 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::env;
 use std::fs;
-use std::io::Read;
+use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{Ordering, compiler_fence};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard, mpsc};
+use std::thread;
+use std::time::Duration;
 
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use crate::ipc::write_private_file_atomic;
+use crate::ipc::{generate_uuid_v4, write_private_file_atomic};
 
 struct SecretString(String);
 
@@ -36,6 +38,11 @@ const MAX_INDEX_BYTES: usize = 256 * 1024;
 const MAIN_ONLY_PREFIX: &str = "db.";
 const SECRETS_DIR_NAME: &str = "secrets";
 const INDEX_FILE_NAME: &str = "index.json";
+const INDEX_LOCK_NAME: &str = "index.lock";
+/// First credential of a value split over several, followed by `slot:count:nonce`.
+const CHUNK_HEADER: &str = "lingua-chunked-v1:";
+/// The OS store is probed at startup, so a stuck provider may not hold the window back.
+const PROBE_TIMEOUT: Duration = Duration::from_secs(4);
 
 pub fn is_valid_secret_value(val: &str) -> bool {
     val.encode_utf16().count() <= MAX_SECRET_VALUE_LENGTH
@@ -43,6 +50,14 @@ pub fn is_valid_secret_value(val: &str) -> bool {
 
 pub trait KeyringBackend: Send + Sync {
     fn backend_name(&self) -> &'static str;
+    /// Whether the store can keep secrets at all; must never ask the user to unlock it.
+    fn is_available(&self) -> bool {
+        true
+    }
+    /// Largest value of one credential in UTF-16 units, when the OS has such a limit.
+    fn max_value_units(&self) -> Option<usize> {
+        None
+    }
     fn set(&self, service: &str, account: &str, value: &str) -> Result<(), String>;
     fn get(&self, service: &str, account: &str) -> Result<Option<String>, String>;
     fn delete(&self, service: &str, account: &str) -> Result<bool, String>;
@@ -59,6 +74,19 @@ impl KeyringBackend for OsKeyringBackend {
         } else {
             "secret-service"
         }
+    }
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    fn is_available(&self) -> bool {
+        // Nothing is stored under this account, so the search has no item to unlock. `NoEntry`
+        // proves that a provider answered and that it has the default collection writes need.
+        self.get("dev.linguacode.lingua-rust.probe", "availability")
+            .is_ok()
+    }
+
+    fn max_value_units(&self) -> Option<usize> {
+        // CRED_MAX_CREDENTIAL_BLOB_SIZE is 2560 bytes.
+        cfg!(target_os = "windows").then_some(1280)
     }
 
     fn set(&self, service: &str, account: &str, value: &str) -> Result<(), String> {
@@ -82,6 +110,157 @@ impl KeyringBackend for OsKeyringBackend {
             Err(keyring::Error::NoEntry) => Ok(false),
             Err(err) => Err(err.to_string()),
         }
+    }
+}
+
+fn answers_in_time(backend: &Arc<dyn KeyringBackend>, limit: Duration) -> bool {
+    let (tx, rx) = mpsc::channel();
+    let backend = Arc::clone(backend);
+    thread::spawn(move || tx.send(backend.is_available()));
+    rx.recv_timeout(limit).unwrap_or(false)
+}
+
+/// Splits on character boundaries into pieces of at most `limit` UTF-16 units.
+fn split_units(value: &str, limit: usize) -> Vec<&str> {
+    let mut pieces = Vec::new();
+    let (mut start, mut units) = (0, 0);
+    for (at, ch) in value.char_indices() {
+        if units + ch.len_utf16() > limit {
+            pieces.push(&value[start..at]);
+            (start, units) = (at, 0);
+        }
+        units += ch.len_utf16();
+    }
+    pieces.push(&value[start..]);
+    pieces
+}
+
+/// A surrogate pair can leave one unit of each piece unused.
+fn max_chunks(limit: usize) -> usize {
+    MAX_SECRET_VALUE_LENGTH.div_ceil(limit - 1)
+}
+
+fn parse_chunk_header(raw: &str) -> Option<(char, usize)> {
+    let mut parts = raw.strip_prefix(CHUNK_HEADER)?.split(':');
+    let slot = match parts.next()? {
+        "a" => 'a',
+        "b" => 'b',
+        _ => return None,
+    };
+    Some((slot, parts.next()?.parse().ok()?))
+}
+
+/// One secret in the OS store. A value over the credential limit goes into the slot that is not in
+/// use, and rewriting the header credential switches to it, so a failed write keeps the old value.
+struct StoredValue<'a> {
+    backend: &'a dyn KeyringBackend,
+    service: &'a str,
+    id: &'a str,
+}
+
+impl StoredValue<'_> {
+    /// `~` cannot appear in a secret id, so a chunk never collides with another secret.
+    fn chunk_account(&self, slot: char, n: usize) -> String {
+        format!("{}~{slot}{n}", self.id)
+    }
+
+    fn clear_slot(&self, slot: char, limit: usize) -> Result<(), String> {
+        for n in 0..max_chunks(limit) {
+            self.backend
+                .delete(self.service, &self.chunk_account(slot, n))?;
+        }
+        Ok(())
+    }
+
+    /// On error the old value is intact; `Err(true)` means that new pieces were left behind.
+    fn write(&self, value: &str) -> Result<(), bool> {
+        let Some(limit) = self.backend.max_value_units() else {
+            return self
+                .backend
+                .set(self.service, self.id, value)
+                .map_err(|_| false);
+        };
+        let current = self
+            .backend
+            .get(self.service, self.id)
+            .map_err(|_| false)?
+            .map(SecretString);
+        let used = current.and_then(|raw| parse_chunk_header(raw.as_str()));
+        let pieces = split_units(value, limit);
+        if pieces.len() == 1 && !value.starts_with(CHUNK_HEADER) {
+            self.backend
+                .set(self.service, self.id, value)
+                .map_err(|_| false)?;
+        } else {
+            let slot = if used.is_some_and(|(slot, _)| slot == 'a') {
+                'b'
+            } else {
+                'a'
+            };
+            self.clear_slot(slot, limit).map_err(|_| false)?;
+            let header = format!(
+                "{CHUNK_HEADER}{slot}:{}:{}",
+                pieces.len(),
+                generate_uuid_v4()
+            );
+            pieces
+                .iter()
+                .enumerate()
+                .try_for_each(|(n, piece)| {
+                    self.backend
+                        .set(self.service, &self.chunk_account(slot, n), piece)
+                })
+                .and_then(|()| self.backend.set(self.service, self.id, &header))
+                .map_err(|_| self.clear_slot(slot, limit).is_err())?;
+        }
+        // Nothing points at the old pieces now; the next write or delete retries what stays.
+        if let Some((slot, _)) = used {
+            let _ = self.clear_slot(slot, limit);
+        }
+        Ok(())
+    }
+
+    fn read(&self) -> Result<Option<String>, String> {
+        let header = self.backend.get(self.service, self.id)?;
+        let Some(limit) = self.backend.max_value_units() else {
+            return Ok(header);
+        };
+        let Some(mut header) = header else {
+            return Ok(None);
+        };
+        // An overwrite can replace the pieces mid-read; an unchanged header proves it did not.
+        for _ in 0..3 {
+            let Some((slot, count)) = parse_chunk_header(&header) else {
+                return Ok(Some(header));
+            };
+            let mut pieces = Vec::new();
+            for n in 0..count.min(max_chunks(limit)) {
+                let piece = self
+                    .backend
+                    .get(self.service, &self.chunk_account(slot, n))?;
+                pieces.extend(piece.map(SecretString));
+            }
+            let Some(now) = self.backend.get(self.service, self.id)? else {
+                return Ok(None);
+            };
+            if now == header {
+                if pieces.len() != count {
+                    break;
+                }
+                return Ok(Some(pieces.iter().map(SecretString::as_str).collect()));
+            }
+            header = now;
+        }
+        Err("incomplete secret".to_string())
+    }
+
+    fn purge(&self) -> Result<(), String> {
+        self.backend.delete(self.service, self.id)?;
+        if let Some(limit) = self.backend.max_value_units() {
+            self.clear_slot('a', limit)?;
+            self.clear_slot('b', limit)?;
+        }
+        Ok(())
     }
 }
 
@@ -181,45 +360,50 @@ fn should_use_os_keyring(allow_os_keyring: bool) -> bool {
     true
 }
 
-fn load_index(index_path: &Path) -> BTreeSet<String> {
-    let Ok(file) = fs::File::open(index_path) else {
-        return BTreeSet::new();
+/// `Ok(None)` when there is no index yet. Anything unexpected is an error, because writing the ids
+/// that could be read would drop the rest.
+fn load_index(index_path: &Path) -> Result<Option<BTreeSet<String>>, String> {
+    let file = match fs::File::open(index_path) {
+        Ok(file) => file,
+        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(err) => return Err(err.to_string()),
     };
     let mut raw = String::new();
-    if file
-        .take((MAX_INDEX_BYTES + 1) as u64)
+    file.take((MAX_INDEX_BYTES + 1) as u64)
         .read_to_string(&mut raw)
-        .is_err()
-        || raw.len() > MAX_INDEX_BYTES
-    {
-        return BTreeSet::new();
-    }
-    let Ok(Value::Object(obj)) = serde_json::from_str::<Value>(&raw) else {
-        return BTreeSet::new();
-    };
-    let Some(ids) = obj.get("ids").and_then(Value::as_array) else {
-        return BTreeSet::new();
-    };
+        .map_err(|err| err.to_string())?;
+    let damaged = || "damaged secret index".to_string();
+    let parsed: Value = serde_json::from_str(&raw).map_err(|_| damaged())?;
+    let ids = parsed["ids"]
+        .as_array()
+        .filter(|ids| parsed["version"] == 1 && ids.len() <= MAX_SECRETS)
+        .ok_or_else(damaged)?;
     ids.iter()
-        .filter_map(Value::as_str)
-        .filter(|id| is_valid_secret_id(id))
-        .take(MAX_SECRETS)
-        .map(str::to_string)
-        .collect()
+        .map(|id| {
+            id.as_str()
+                .filter(|id| is_valid_secret_id(id))
+                .map(str::to_string)
+        })
+        .collect::<Option<_>>()
+        .map(Some)
+        .ok_or_else(damaged)
+}
+
+fn create_index_dir(index_path: &Path) -> Result<(), String> {
+    let Some(parent) = index_path.parent() else {
+        return Ok(());
+    };
+    fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(parent, fs::Permissions::from_mode(0o700))
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(())
 }
 
 fn persist_index(index_path: &Path, ids: &BTreeSet<String>) -> Result<(), String> {
-    if let Some(parent) = index_path.parent()
-        && !parent.as_os_str().is_empty()
-    {
-        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(parent, fs::Permissions::from_mode(0o700))
-                .map_err(|e| e.to_string())?;
-        }
-    }
     let payload = json!({
         "version": 1,
         "ids": ids.iter().collect::<Vec<_>>(),
@@ -233,7 +417,10 @@ pub struct SecretVault {
     index_path: Option<PathBuf>,
     backend: Option<Arc<dyn KeyringBackend>>,
     /// Persisted secret IDs (never values) so `list` and `has` never prompt the OS keychain.
+    /// Never held across a keychain call, which can wait on an unlock prompt.
     persisted_ids: Mutex<BTreeSet<String>>,
+    /// Serializes writes, keychain calls included.
+    write_lock: Mutex<()>,
     /// In-memory secrets for session-only mode.
     session_entries: Mutex<BTreeMap<String, SecretString>>,
 }
@@ -252,28 +439,92 @@ impl SecretVault {
             index_path: None,
             backend: None,
             persisted_ids: Mutex::new(BTreeSet::new()),
+            write_lock: Mutex::new(()),
             session_entries: Mutex::new(BTreeMap::new()),
         }
     }
 
     /// Persistent vault backed by the OS keychain when available, falling back to session-only mode.
     pub fn new(user_data_dir: &Path, allow_os_keyring: bool) -> Self {
-        if !should_use_os_keyring(allow_os_keyring) {
-            return Self::session_only();
-        }
-        Self::with_backend(user_data_dir, Arc::new(OsKeyringBackend))
+        let backend: Option<Arc<dyn KeyringBackend>> =
+            should_use_os_keyring(allow_os_keyring).then(|| Arc::new(OsKeyringBackend) as _);
+        Self::open(user_data_dir, backend, PROBE_TIMEOUT)
     }
 
-    pub fn with_backend(user_data_dir: &Path, backend: Arc<dyn KeyringBackend>) -> Self {
+    /// A session vault still knows the ids an earlier keychain session left on this profile.
+    fn open(
+        user_data_dir: &Path,
+        backend: Option<Arc<dyn KeyringBackend>>,
+        probe_timeout: Duration,
+    ) -> Self {
         let index_path = user_data_dir.join(SECRETS_DIR_NAME).join(INDEX_FILE_NAME);
-        let persisted_ids = load_index(&index_path);
+        let persisted_ids = load_index(&index_path).ok().flatten().unwrap_or_default();
         Self {
             service_name: profile_service_name(user_data_dir),
             index_path: Some(index_path),
-            backend: Some(backend),
+            backend: backend.filter(|backend| answers_in_time(backend, probe_timeout)),
             persisted_ids: Mutex::new(persisted_ids),
+            write_lock: Mutex::new(()),
             session_entries: Mutex::new(BTreeMap::new()),
         }
+    }
+
+    #[cfg(test)]
+    pub fn with_backend(user_data_dir: &Path, backend: Arc<dyn KeyringBackend>) -> Self {
+        Self::open(user_data_dir, Some(backend), PROBE_TIMEOUT)
+    }
+
+    fn cached_ids(&self) -> MutexGuard<'_, BTreeSet<String>> {
+        self.persisted_ids.lock().expect("persisted_ids mutex")
+    }
+
+    /// The ids on disk, where another instance may have written since; the cache if there is no file.
+    fn read_ids(&self) -> Result<BTreeSet<String>, String> {
+        let on_disk = match &self.index_path {
+            Some(path) => load_index(path)?,
+            None => None,
+        };
+        Ok(on_disk.unwrap_or_else(|| self.cached_ids().clone()))
+    }
+
+    fn write_ids(&self, ids: &BTreeSet<String>) -> Result<(), String> {
+        self.index_path
+            .as_ref()
+            .map_or(Ok(()), |path| persist_index(path, ids))
+    }
+
+    /// Keeps other instances on this profile out of the index until the file is dropped.
+    fn lock_index(&self) -> Result<Option<fs::File>, String> {
+        let Some(path) = &self.index_path else {
+            return Ok(None);
+        };
+        create_index_dir(path)?;
+        let file = fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(path.with_file_name(INDEX_LOCK_NAME))
+            .map_err(|err| err.to_string())?;
+        file.lock().map_err(|err| err.to_string())?;
+        Ok(Some(file))
+    }
+
+    fn stored<'a>(&'a self, backend: &'a Arc<dyn KeyringBackend>, id: &'a str) -> StoredValue<'a> {
+        StoredValue {
+            backend: backend.as_ref(),
+            service: &self.service_name,
+            id,
+        }
+    }
+
+    /// Every id the OS store may hold under `base`, itself included, in either mode.
+    pub fn stored_ids_under(&self, base: &str) -> Result<Vec<String>, String> {
+        let mut ids: Vec<String> = self.read_ids()?.into_iter().collect();
+        ids.retain(|id| {
+            id.strip_prefix(base)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
+        });
+        Ok(ids)
     }
 
     pub fn is_encrypted(&self) -> bool {
@@ -319,30 +570,25 @@ impl SecretVault {
             return Err("invalid-value");
         }
         if let Some(ref backend) = self.backend {
-            let mut ids = self.persisted_ids.lock().expect("persisted_ids mutex");
-            let was_present = ids.contains(id);
-            if !was_present && ids.len() >= MAX_SECRETS {
+            let _write = self.write_lock.lock().expect("vault write mutex");
+            let _index = self.lock_index().map_err(|_| "write-failed")?;
+            let mut ids = self.read_ids().map_err(|_| "write-failed")?;
+            let is_new = !ids.contains(id);
+            if is_new && ids.len() >= MAX_SECRETS {
                 return Err("write-failed");
             }
-            backend
-                .set(&self.service_name, id, val)
-                .map_err(|_| "write-failed")?;
-            let needs_index_write =
-                !was_present || self.index_path.as_ref().is_some_and(|p| !p.is_file());
-            if needs_index_write {
-                let mut next = ids.clone();
-                next.insert(id.to_string());
-                if let Some(ref path) = self.index_path
-                    && persist_index(path, &next).is_err()
-                {
-                    // Only roll back newly created entries; never delete a previously valid secret.
-                    if !was_present {
-                        let _ = backend.delete(&self.service_name, id);
-                    }
-                    return Err("write-failed");
-                }
-                *ids = next;
+            // The id goes first: an id without a value is harmless, a value without an id is lost.
+            ids.insert(id.to_string());
+            if is_new || self.index_path.as_ref().is_some_and(|p| !p.is_file()) {
+                self.write_ids(&ids).map_err(|_| "write-failed")?;
             }
+            let written = self.stored(backend, id).write(val);
+            if is_new && written == Err(false) {
+                ids.remove(id);
+                let _ = self.write_ids(&ids);
+            }
+            *self.cached_ids() = ids;
+            written.map_err(|_| "write-failed")?;
             Ok("encrypted")
         } else {
             let mut entries = self.session_entries.lock().expect("secrets mutex");
@@ -361,10 +607,7 @@ impl SecretVault {
             return None;
         }
         if let Some(ref backend) = self.backend {
-            match backend.get(&self.service_name, id) {
-                Ok(Some(val)) => Some(val),
-                _ => None,
-            }
+            self.stored(backend, id).read().ok().flatten()
         } else {
             self.session_entries
                 .lock()
@@ -380,10 +623,7 @@ impl SecretVault {
             return false;
         }
         if self.backend.is_some() {
-            self.persisted_ids
-                .lock()
-                .expect("persisted_ids mutex")
-                .contains(id)
+            self.cached_ids().contains(id)
         } else {
             self.session_entries
                 .lock()
@@ -393,7 +633,8 @@ impl SecretVault {
     }
 
     /// Main-process delete (allows `db.*`). Idempotent for valid absent IDs; returns `Err` when
-    /// the OS keyring or index persistence fails so callers never assume a secret was purged.
+    /// the OS keyring or index persistence fails, or a session vault cannot reach the stored copy,
+    /// so callers never assume a secret was purged.
     pub fn delete_internal(&self, id: &str) -> Result<bool, &'static str> {
         if !is_valid_secret_id(id) {
             return Err("invalid-id");
@@ -402,20 +643,21 @@ impl SecretVault {
             .lock()
             .expect("secrets mutex")
             .remove(id);
-        if let Some(ref backend) = self.backend {
-            let mut ids = self.persisted_ids.lock().expect("persisted_ids mutex");
-            backend
-                .delete(&self.service_name, id)
-                .map_err(|_| "delete-failed")?;
-            if ids.contains(id) {
-                let mut next = ids.clone();
-                next.remove(id);
-                if let Some(ref path) = self.index_path {
-                    persist_index(path, &next).map_err(|_| "write-failed")?;
-                }
-                *ids = next;
-            }
+        let _write = self.write_lock.lock().expect("vault write mutex");
+        let known = self.read_ids().map_err(|_| "delete-failed")?;
+        if !known.contains(id) {
+            *self.cached_ids() = known;
+            return Ok(true);
         }
+        let backend = self.backend.as_ref().ok_or("delete-failed")?;
+        let _index = self.lock_index().map_err(|_| "delete-failed")?;
+        self.stored(backend, id)
+            .purge()
+            .map_err(|_| "delete-failed")?;
+        let mut ids = self.read_ids().map_err(|_| "write-failed")?;
+        ids.remove(id);
+        self.write_ids(&ids).map_err(|_| "write-failed")?;
+        *self.cached_ids() = ids;
         Ok(true)
     }
 
@@ -433,13 +675,7 @@ impl SecretVault {
         {
             merged.insert(key.clone());
         }
-        for key in self
-            .persisted_ids
-            .lock()
-            .expect("persisted_ids mutex")
-            .iter()
-            .filter(|k| k.starts_with(prefix))
-        {
+        for key in self.cached_ids().iter().filter(|k| k.starts_with(prefix)) {
             merged.insert(key.clone());
         }
         merged.into_iter().collect()
@@ -509,6 +745,25 @@ pub(crate) mod test_support {
         pub entries: Mutex<BTreeMap<(String, String), String>>,
         pub fail_writes: Mutex<bool>,
         pub fail_deletes: Mutex<bool>,
+        /// Writes allowed before the keychain locks.
+        pub writes_left: Mutex<Option<usize>>,
+        /// Largest value one credential takes, in UTF-16 units.
+        pub limit: Option<usize>,
+        pub calls: Mutex<Vec<String>>,
+        /// A test that holds this keeps every write waiting, like an unlock prompt.
+        pub prompt: Mutex<()>,
+    }
+
+    impl MockKeyringBackend {
+        pub fn values(&self) -> Vec<String> {
+            let mut values: Vec<String> = self.entries.lock().unwrap().values().cloned().collect();
+            values.sort();
+            values
+        }
+
+        fn log(&self, op: &str, account: &str) {
+            self.calls.lock().unwrap().push(format!("{op} {account}"));
+        }
     }
 
     impl KeyringBackend for MockKeyringBackend {
@@ -516,9 +771,27 @@ pub(crate) mod test_support {
             "mock-keychain"
         }
 
+        fn max_value_units(&self) -> Option<usize> {
+            self.limit
+        }
+
         fn set(&self, service: &str, account: &str, value: &str) -> Result<(), String> {
+            self.log("set", account);
+            let _prompt = self.prompt.lock().expect("prompt mutex");
             if *self.fail_writes.lock().expect("fail_writes mutex") {
                 return Err("keychain locked".to_string());
+            }
+            if let Some(left) = self.writes_left.lock().unwrap().as_mut() {
+                if *left == 0 {
+                    return Err("keychain locked".to_string());
+                }
+                *left -= 1;
+            }
+            if self
+                .limit
+                .is_some_and(|limit| value.encode_utf16().count() > limit)
+            {
+                return Err("value too long".to_string());
             }
             self.entries.lock().expect("mock entries").insert(
                 (service.to_string(), account.to_string()),
@@ -528,6 +801,7 @@ pub(crate) mod test_support {
         }
 
         fn get(&self, service: &str, account: &str) -> Result<Option<String>, String> {
+            self.log("get", account);
             Ok(self
                 .entries
                 .lock()
@@ -537,6 +811,7 @@ pub(crate) mod test_support {
         }
 
         fn delete(&self, service: &str, account: &str) -> Result<bool, String> {
+            self.log("delete", account);
             if *self.fail_deletes.lock().expect("fail_deletes mutex") {
                 return Err("keychain locked".to_string());
             }
@@ -554,7 +829,6 @@ pub(crate) mod test_support {
 mod tests {
     use super::test_support::MockKeyringBackend;
     use super::*;
-    use crate::ipc::generate_uuid_v4;
 
     #[test]
     fn stores_lists_and_deletes_renderer_secrets_while_blocking_db_namespace() {
@@ -747,7 +1021,7 @@ mod tests {
     }
 
     #[test]
-    fn updating_existing_secret_does_not_delete_it_if_index_persist_fails() {
+    fn updating_existing_secret_keeps_the_old_value_if_the_index_is_unusable() {
         let user_data = env::temp_dir().join(format!("lingua-kr-update-{}", generate_uuid_v4()));
         fs::create_dir_all(&user_data).unwrap();
         let mock = Arc::new(MockKeyringBackend::default());
@@ -755,7 +1029,7 @@ mod tests {
             SecretVault::with_backend(&user_data, Arc::clone(&mock) as Arc<dyn KeyringBackend>);
         assert_eq!(vault.set_internal("ai.api-key", "old-val"), Ok("encrypted"));
 
-        // Replace secrets/index.json with a directory so persist_index fails.
+        // A folder in the way makes the index unusable.
         let index_path = user_data.join("secrets/index.json");
         fs::remove_file(&index_path).unwrap();
         fs::create_dir_all(&index_path).unwrap();
@@ -765,7 +1039,7 @@ mod tests {
             Err("write-failed")
         );
         assert!(vault.has_internal("ai.api-key"));
-        assert_eq!(vault.get_internal("ai.api-key").as_deref(), Some("new-val"));
+        assert_eq!(vault.get_internal("ai.api-key").as_deref(), Some("old-val"));
 
         let _ = fs::remove_dir_all(&user_data);
     }
@@ -799,5 +1073,208 @@ mod tests {
             & 0o777;
         assert_eq!(mode, 0o700);
         let _ = fs::remove_dir_all(&user_data);
+    }
+
+    fn temp_profile(label: &str) -> PathBuf {
+        let dir = env::temp_dir().join(format!("lingua-kr-{label}-{}", generate_uuid_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn vault_on(dir: &Path, mock: &Arc<MockKeyringBackend>) -> SecretVault {
+        SecretVault::with_backend(dir, Arc::clone(mock) as Arc<dyn KeyringBackend>)
+    }
+
+    #[test]
+    fn a_session_vault_shows_earlier_ids_and_never_claims_to_delete_them() {
+        let dir = temp_profile("session");
+        let mock = Arc::new(MockKeyringBackend::default());
+        vault_on(&dir, &mock)
+            .set_internal("ai.api-key", "kept")
+            .unwrap();
+
+        let session = SecretVault::new(&dir, false);
+        assert_eq!(session.list_internal("ai."), ["ai.api-key"]);
+        assert!(!session.has_internal("ai.api-key"));
+        assert_eq!(
+            session.delete_renderer(&[json!("ai.api-key")]),
+            json!({ "ok": false })
+        );
+        assert_eq!(session.set_internal("ai.other", "temp"), Ok("session"));
+        assert_eq!(session.delete_internal("ai.other"), Ok(true));
+        assert!(vault_on(&dir, &mock).has_internal("ai.api-key"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn deleting_an_unknown_id_leaves_the_keychain_alone() {
+        let dir = temp_profile("absent");
+        let mock = Arc::new(MockKeyringBackend::default());
+        *mock.fail_deletes.lock().unwrap() = true;
+        assert_eq!(vault_on(&dir, &mock).delete_internal("ai.none"), Ok(true));
+        assert!(mock.calls.lock().unwrap().is_empty());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_pending_keychain_prompt_does_not_block_readers() {
+        let dir = temp_profile("prompt");
+        let mock = Arc::new(MockKeyringBackend::default());
+        let vault = Arc::new(vault_on(&dir, &mock));
+        vault.set_internal("ai.first", "one").unwrap();
+        mock.calls.lock().unwrap().clear();
+
+        let prompt = mock.prompt.lock().unwrap();
+        let writer = std::thread::spawn({
+            let vault = Arc::clone(&vault);
+            move || vault.set_internal("ai.second", "two")
+        });
+        while mock.calls.lock().unwrap().is_empty() {
+            std::thread::yield_now();
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn({
+            let vault = Arc::clone(&vault);
+            move || {
+                tx.send((
+                    vault.has_internal("ai.first"),
+                    vault.list_internal("ai.").len(),
+                ))
+            }
+        });
+        let read = rx.recv_timeout(std::time::Duration::from_secs(5));
+        drop(prompt);
+        assert_eq!(writer.join().unwrap(), Ok("encrypted"));
+        assert!(read.is_ok_and(|(has, _)| has));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_damaged_index_is_kept_and_blocks_writes() {
+        for damaged in [
+            "{ not json",
+            "",
+            r#"{"version":1,"ids":["ai.good","../bad"]}"#,
+            r#"{"version":2,"ids":[]}"#,
+        ] {
+            let dir = temp_profile("damaged");
+            let mock = Arc::new(MockKeyringBackend::default());
+            let index = dir.join("secrets/index.json");
+            fs::create_dir_all(index.parent().unwrap()).unwrap();
+            fs::write(&index, damaged).unwrap();
+            let vault = vault_on(&dir, &mock);
+            assert_eq!(vault.set_internal("ai.new", "v"), Err("write-failed"));
+            assert!(vault.delete_internal("ai.good").is_err());
+            assert_eq!(fs::read_to_string(&index).unwrap(), damaged);
+            assert!(mock.calls.lock().unwrap().is_empty());
+            let _ = fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[test]
+    fn two_instances_on_one_profile_keep_each_others_ids() {
+        let dir = temp_profile("shared");
+        let mock = Arc::new(MockKeyringBackend::default());
+        let (a, b) = (vault_on(&dir, &mock), vault_on(&dir, &mock));
+        std::thread::scope(|scope| {
+            for (name, vault) in [("a", &a), ("b", &b)] {
+                scope.spawn(move || {
+                    for n in 0..20 {
+                        vault.set_internal(&format!("ai.{name}{n}"), "v").unwrap();
+                    }
+                });
+            }
+        });
+        assert_eq!(vault_on(&dir, &mock).list_internal("ai.").len(), 40);
+
+        a.delete_internal("ai.a0").unwrap();
+        b.set_internal("ai.late", "v").unwrap();
+        assert!(!vault_on(&dir, &mock).has_internal("ai.a0"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn long_values_fit_a_backend_with_a_small_credential_limit() {
+        let dir = temp_profile("long");
+        let mock = Arc::new(MockKeyringBackend {
+            limit: Some(1280),
+            ..Default::default()
+        });
+        let vault = vault_on(&dir, &mock);
+        // An odd offset puts surrogate pairs across the 1280-unit boundary.
+        let long = format!("x{}", "\u{1F600}".repeat(MAX_SECRET_VALUE_LENGTH / 2 - 1));
+        let medium = "m".repeat(3000);
+        let marker = format!("{CHUNK_HEADER}a:9:fake");
+        for value in [&long, &medium, &marker, &"short".to_string(), &medium] {
+            assert_eq!(vault.set_internal("ai.api-key", value), Ok("encrypted"));
+            assert_eq!(vault.get_internal("ai.api-key").as_ref(), Some(value));
+        }
+        // Shrinking left no piece of a longer value behind.
+        assert_eq!(mock.entries.lock().unwrap().len(), 4);
+
+        // A keychain that locks at any point of an overwrite keeps the old value whole.
+        for writes in 0..4 {
+            *mock.writes_left.lock().unwrap() = Some(writes);
+            assert_eq!(
+                vault.set_internal("ai.api-key", &"n".repeat(3000)),
+                Err("write-failed")
+            );
+            assert_eq!(vault.get_internal("ai.api-key").as_ref(), Some(&medium));
+            assert_eq!(mock.entries.lock().unwrap().len(), 4);
+        }
+        *mock.writes_left.lock().unwrap() = None;
+
+        vault.delete_internal("ai.api-key").unwrap();
+        assert!(mock.entries.lock().unwrap().is_empty());
+
+        // Pieces that could not be cleaned up stay tracked, so a later delete removes them.
+        *mock.writes_left.lock().unwrap() = Some(2);
+        *mock.fail_deletes.lock().unwrap() = true;
+        let failed = vault.set_internal("ai.other", &medium);
+        assert_eq!(failed, Err("write-failed"));
+        assert_eq!(vault.get_internal("ai.other"), None);
+        *mock.fail_deletes.lock().unwrap() = false;
+        vault.delete_internal("ai.other").unwrap();
+        assert!(mock.entries.lock().unwrap().is_empty());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    struct ProbedBackend(Box<dyn Fn() -> bool + Send + Sync>);
+
+    impl KeyringBackend for ProbedBackend {
+        fn backend_name(&self) -> &'static str {
+            "probed"
+        }
+        fn is_available(&self) -> bool {
+            (self.0)()
+        }
+        fn set(&self, _: &str, _: &str, _: &str) -> Result<(), String> {
+            Ok(())
+        }
+        fn get(&self, _: &str, _: &str) -> Result<Option<String>, String> {
+            Ok(None)
+        }
+        fn delete(&self, _: &str, _: &str) -> Result<bool, String> {
+            Ok(false)
+        }
+    }
+
+    #[test]
+    fn a_store_without_a_working_provider_falls_back_to_the_session() {
+        let dir = temp_profile("probe");
+        let mode = |limit: Duration, probe: Box<dyn Fn() -> bool + Send + Sync>| {
+            let vault = SecretVault::open(&dir, Some(Arc::new(ProbedBackend(probe))), limit);
+            assert_eq!(vault.set_internal("ai.api-key", "v"), Ok(vault.mode_str()));
+            vault.mode_str()
+        };
+        let long = Duration::from_secs(5);
+        assert_eq!(mode(long, Box::new(|| false)), "session");
+        let hangs = Box::new(|| {
+            thread::sleep(Duration::from_secs(1));
+            true
+        });
+        assert_eq!(mode(Duration::from_millis(50), hangs), "session");
+        assert_eq!(mode(long, Box::new(|| true)), "encrypted");
+        let _ = fs::remove_dir_all(&dir);
     }
 }
