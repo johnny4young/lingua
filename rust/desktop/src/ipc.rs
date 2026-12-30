@@ -103,7 +103,7 @@ impl DesktopState {
             Arc::clone(&dialogs),
         ));
         let http = Arc::new(HttpService::new(Arc::clone(&push)));
-        let secrets = Arc::new(SecretVault::new());
+        let secrets = Arc::new(SecretVault::new(&user_data_dir, smoke_probe.is_none()));
         let project_tests = Arc::new(ProjectTestsService::new(
             Arc::clone(&sandbox),
             Arc::clone(&push),
@@ -138,6 +138,7 @@ impl DesktopState {
             sandbox,
             dialogs,
             Arc::clone(&license),
+            Arc::clone(&secrets),
         ));
         Self {
             user_data_dir,

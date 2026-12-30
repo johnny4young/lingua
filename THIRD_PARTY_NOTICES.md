@@ -90,6 +90,7 @@ release ships yet.
 | `fancy-regex` | MIT |
 | `getrandom` | MIT OR Apache-2.0 |
 | `icu_normalizer` | Unicode-3.0 |
+| `keyring` | MIT OR Apache-2.0 |
 | `muda` | Apache-2.0 OR MIT |
 | `notify` | CC0-1.0 |
 | `open` | MIT |

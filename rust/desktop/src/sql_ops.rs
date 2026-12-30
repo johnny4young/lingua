@@ -14,6 +14,7 @@ use crate::fs_permissions::{FsSandbox, normalize_lexical_path, user_home_dir};
 use crate::http_ops::{is_blocked_hostname, is_private_ip};
 use crate::ipc::{generate_uuid_v4, write_private_file_atomic};
 use crate::license_ops::LicenseService;
+use crate::secrets_ops::SecretVault;
 
 const CONNECTIONS_FILE: &str = "sql-connections.json";
 /// Paid plans have no limit.
@@ -55,11 +56,20 @@ pub struct SqlService {
     sandbox: Arc<FsSandbox>,
     dialogs: Arc<dyn DialogBackend>,
     license: Arc<LicenseService>,
+    secrets: Arc<SecretVault>,
     mounted_folder: Mutex<Option<MountedFolder>>,
     saved_connections: Mutex<Vec<Value>>,
     adhoc_connections: Mutex<Vec<Value>>,
     session_secrets: Mutex<HashMap<String, StoredSecrets>>,
     trusted_host_keys: Mutex<HashMap<String, String>>,
+}
+
+fn db_secret_id(conn_id: &str) -> String {
+    format!("db.{conn_id}")
+}
+
+fn db_ssh_secret_id(conn_id: &str) -> String {
+    format!("db.{conn_id}.ssh")
 }
 
 impl SqlService {
@@ -68,6 +78,7 @@ impl SqlService {
         sandbox: Arc<FsSandbox>,
         dialogs: Arc<dyn DialogBackend>,
         license: Arc<LicenseService>,
+        secrets: Arc<SecretVault>,
     ) -> Self {
         let saved = load_connections(&user_data_dir);
         Self {
@@ -75,6 +86,7 @@ impl SqlService {
             sandbox,
             dialogs,
             license,
+            secrets,
             mounted_folder: Mutex::new(None),
             saved_connections: Mutex::new(saved),
             adhoc_connections: Mutex::new(Vec::new()),
@@ -238,10 +250,13 @@ impl SqlService {
     fn decorate_view(&self, conn: &Value) -> Value {
         let id = conn.get("id").and_then(Value::as_str).unwrap_or("");
         let secrets = self.session_secrets.lock().expect("sql secrets mutex");
-        let (has_pw, has_ssh) = secrets
+        let (sess_pw, sess_ssh) = secrets
             .get(id)
             .map(|s| (s.database.is_some(), s.ssh.is_some()))
             .unwrap_or((false, false));
+        drop(secrets);
+        let has_pw = sess_pw || self.secrets.has_internal(&db_secret_id(id));
+        let has_ssh = sess_ssh || self.secrets.has_internal(&db_ssh_secret_id(id));
         let mut out = conn.clone();
         if let Some(obj) = out.as_object_mut() {
             obj.insert("hasPassword".to_string(), Value::Bool(has_pw));
@@ -277,7 +292,7 @@ impl SqlService {
             "adhoc": adhoc,
             "used": used,
             "limit": self.saved_limit(),
-            "vault": "session",
+            "vault": self.secrets.mode_str(),
         })
     }
 
@@ -335,11 +350,12 @@ impl SqlService {
         );
         record.insert("updatedAt".to_string(), Value::String(now));
         let val = Value::Object(record);
-        let keeps_password = val["passwordMode"] != "none";
-        let keeps_ssh_secret = matches!(
-            val["ssh"]["secretMode"].as_str(),
-            Some("keychain" | "session")
-        );
+        let password_mode = val["passwordMode"].as_str().unwrap_or("keychain");
+        let ssh_secret_mode = val["ssh"]["secretMode"].as_str();
+        let keeps_password = password_mode != "none";
+        let keeps_ssh_secret = matches!(ssh_secret_mode, Some("keychain" | "session"));
+        let persist_password = password_mode == "keychain" && self.secrets.is_encrypted();
+        let persist_ssh = ssh_secret_mode == Some("keychain") && self.secrets.is_encrypted();
 
         let mut next = guard.clone();
         if let Some(slot) = next
@@ -354,18 +370,48 @@ impl SqlService {
         *guard = next;
         drop(guard);
 
+        let db_key = db_secret_id(&id);
+        let ssh_key = db_ssh_secret_id(&id);
+        if target_changed {
+            self.secrets.delete_internal(&db_key);
+            self.secrets.delete_internal(&ssh_key);
+        }
+        if !keeps_password || !persist_password {
+            self.secrets.delete_internal(&db_key);
+        }
+        if !keeps_ssh_secret || !persist_ssh {
+            self.secrets.delete_internal(&ssh_key);
+        }
+
+        let password = password.filter(|_| keeps_password);
+        let ssh_password = ssh_password.filter(|_| keeps_ssh_secret);
+        if let Some(pw) = password
+            && persist_password
+            && self.secrets.set_internal(&db_key, pw).is_err()
+        {
+            return Ok(json!({ "ok": false, "reason": "vault-failed" }));
+        }
+        if let Some(spw) = ssh_password
+            && persist_ssh
+            && self.secrets.set_internal(&ssh_key, spw).is_err()
+        {
+            return Ok(json!({ "ok": false, "reason": "vault-failed" }));
+        }
+
         {
             let mut secrets = self.session_secrets.lock().expect("sql secrets mutex");
             if target_changed {
                 secrets.remove(&id);
             }
             if let Some(entry) = secrets.get_mut(&id) {
-                entry.database.take_if(|_| !keeps_password);
-                entry.ssh.take_if(|_| !keeps_ssh_secret);
+                entry
+                    .database
+                    .take_if(|_| !keeps_password || persist_password);
+                entry.ssh.take_if(|_| !keeps_ssh_secret || persist_ssh);
             }
-            let password = password.filter(|_| keeps_password);
-            let ssh_password = ssh_password.filter(|_| keeps_ssh_secret);
-            if password.is_some() || ssh_password.is_some() {
+            let session_pw = password.filter(|_| !persist_password);
+            let session_ssh = ssh_password.filter(|_| !persist_ssh);
+            if session_pw.is_some() || session_ssh.is_some() {
                 if secrets.len() >= MAX_SESSION_SECRETS
                     && !secrets.contains_key(&id)
                     && let Some(oldest) = secrets.keys().next().cloned()
@@ -373,10 +419,10 @@ impl SqlService {
                     secrets.remove(&oldest);
                 }
                 let entry = secrets.entry(id).or_default();
-                if let Some(pw) = password {
+                if let Some(pw) = session_pw {
                     entry.database = Some(pw.to_string());
                 }
-                if let Some(spw) = ssh_password {
+                if let Some(spw) = session_ssh {
                     entry.ssh = Some(spw.to_string());
                 }
             }
@@ -419,6 +465,8 @@ impl SqlService {
             .lock()
             .expect("sql secrets mutex")
             .remove(id);
+        self.secrets.delete_internal(&db_secret_id(id));
+        self.secrets.delete_internal(&db_ssh_secret_id(id));
         Ok(json!({ "ok": removed_saved || removed_adhoc }))
     }
 
@@ -1190,6 +1238,7 @@ mod tests {
             sandbox,
             dialogs,
             free_license(&user_data),
+            Arc::new(SecretVault::session_only()),
         );
 
         // sql-local reports available: false so renderer uses DuckDB-WASM.
@@ -1339,6 +1388,7 @@ mod tests {
             sandbox,
             dialogs,
             free_license(&user_data),
+            Arc::new(SecretVault::session_only()),
         );
 
         // allowPrivateHost: false blocks localhost and loopback IP.
@@ -1434,6 +1484,7 @@ Match host other
             sandbox,
             dialogs,
             free_license(user_data),
+            Arc::new(SecretVault::session_only()),
         )
     }
 
@@ -1547,6 +1598,7 @@ Match host other
             sandbox,
             dialogs,
             free_license(&user_data),
+            Arc::new(SecretVault::session_only()),
         );
         fs::create_dir_all(&user_data).unwrap();
         let db_path = user_data.join("sample.db");
@@ -1561,6 +1613,109 @@ Match host other
         let run = svc.handle_invoke("sql-db:execute", &args).unwrap().unwrap();
         assert_eq!(run["status"], "engine-load-failed");
         assert_eq!(run["engine"], "sqlite");
+        let _ = fs::remove_dir_all(&user_data);
+    }
+
+    #[test]
+    fn persists_sql_passwords_in_keyring_across_restart_and_clears_on_delete_or_target_change() {
+        use crate::secrets_ops::KeyringBackend;
+        use crate::secrets_ops::test_support::MockKeyringBackend;
+
+        let user_data = env::temp_dir().join(format!("lingua-sql-kr-{}", generate_uuid_v4()));
+        fs::create_dir_all(&user_data).unwrap();
+        let mock = Arc::new(MockKeyringBackend::default());
+
+        let make_svc = || {
+            let vault = Arc::new(SecretVault::with_backend(
+                &user_data,
+                Arc::clone(&mock) as Arc<dyn KeyringBackend>,
+            ));
+            let sandbox = Arc::new(FsSandbox::new(&user_data));
+            let dialogs: Arc<dyn DialogBackend> = Arc::new(NativeDialogBackend::new(None));
+            SqlService::new(
+                user_data.clone(),
+                sandbox,
+                dialogs,
+                free_license(&user_data),
+                vault,
+            )
+        };
+
+        let conn_id = {
+            let svc = make_svc();
+            let saved = svc
+                .handle_invoke(
+                    "sql-db:save",
+                    &[
+                        json!({
+                            "engine": "postgres",
+                            "name": "Prod",
+                            "host": "db.example.com",
+                            "port": 5432,
+                            "passwordMode": "keychain",
+                        }),
+                        Value::Null,
+                        json!("super-secret-pg"),
+                    ],
+                )
+                .unwrap()
+                .unwrap();
+            assert_eq!(saved["ok"], true);
+            assert_eq!(saved["connection"]["hasPassword"], true);
+            saved["connection"]["id"].as_str().unwrap().to_string()
+        };
+
+        // Restart SqlService with the same mock keyring: vault is encrypted and hasPassword persists.
+        let reopened = make_svc();
+        let catalog = reopened
+            .handle_invoke("sql-db:catalog", &[])
+            .unwrap()
+            .unwrap();
+        assert_eq!(catalog["vault"], "encrypted");
+        assert_eq!(catalog["connections"][0]["hasPassword"], true);
+
+        // Changing host clears the persisted credential to prevent leaking it to a new target.
+        let moved = reopened
+            .handle_invoke(
+                "sql-db:save",
+                &[
+                    json!({
+                        "engine": "postgres",
+                        "name": "Prod",
+                        "host": "evil.example.com",
+                        "port": 5432,
+                        "passwordMode": "keychain",
+                    }),
+                    json!(conn_id),
+                    Value::Null,
+                ],
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(moved["ok"], true);
+        assert_eq!(moved["connection"]["hasPassword"], false);
+
+        // Re-save password and verify delete removes it from the keyring.
+        let _ = reopened
+            .handle_invoke(
+                "sql-db:save",
+                &[
+                    json!({
+                        "engine": "postgres",
+                        "name": "Prod",
+                        "host": "evil.example.com",
+                        "port": 5432,
+                        "passwordMode": "keychain",
+                    }),
+                    json!(conn_id),
+                    json!("second-secret"),
+                ],
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(reopened.delete(&[json!(conn_id)]).unwrap()["ok"], true);
+        assert!(mock.entries.lock().unwrap().is_empty());
+
         let _ = fs::remove_dir_all(&user_data);
     }
 }
