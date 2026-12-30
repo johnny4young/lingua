@@ -164,8 +164,13 @@ impl StoredValue<'_> {
         format!("{}~{slot}{n}", self.id)
     }
 
+    /// Pieces are written upwards and deleted downwards, so piece 0 is there while any piece is.
     fn clear_slot(&self, slot: char, limit: usize) -> Result<(), String> {
-        for n in 0..max_chunks(limit) {
+        let first = self.chunk_account(slot, 0);
+        if self.backend.get(self.service, &first)?.is_none() {
+            return Ok(());
+        }
+        for n in (0..max_chunks(limit)).rev() {
             self.backend
                 .delete(self.service, &self.chunk_account(slot, n))?;
         }
@@ -187,10 +192,11 @@ impl StoredValue<'_> {
             .map(SecretString);
         let used = current.and_then(|raw| parse_chunk_header(raw.as_str()));
         let pieces = split_units(value, limit);
-        if pieces.len() == 1 && !value.starts_with(CHUNK_HEADER) {
+        let slot = if pieces.len() == 1 && !value.starts_with(CHUNK_HEADER) {
             self.backend
                 .set(self.service, self.id, value)
                 .map_err(|_| false)?;
+            None
         } else {
             let slot = if used.is_some_and(|(slot, _)| slot == 'a') {
                 'b'
@@ -212,10 +218,13 @@ impl StoredValue<'_> {
                 })
                 .and_then(|()| self.backend.set(self.service, self.id, &header))
                 .map_err(|_| self.clear_slot(slot, limit).is_err())?;
-        }
-        // Nothing points at the old pieces now; the next write or delete retries what stays.
-        if let Some((slot, _)) = used {
-            let _ = self.clear_slot(slot, limit);
+            Some(slot)
+        };
+        // Nothing points at the other pieces now; the next write or delete retries what stays.
+        for stale in ['a', 'b'] {
+            if Some(stale) != slot {
+                let _ = self.clear_slot(stale, limit);
+            }
         }
         Ok(())
     }
@@ -389,6 +398,19 @@ fn load_index(index_path: &Path) -> Result<Option<BTreeSet<String>>, String> {
         .ok_or_else(damaged)
 }
 
+/// Waits for every other app instance on this profile. The lock ends when the file is dropped.
+/// Lock order: the connection catalog first, then the secret index.
+pub fn lock_across_instances(path: &Path) -> Result<fs::File, String> {
+    let file = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(path)
+        .map_err(|err| err.to_string())?;
+    file.lock().map_err(|err| err.to_string())?;
+    Ok(file)
+}
+
 fn create_index_dir(index_path: &Path) -> Result<(), String> {
     let Some(parent) = index_path.parent() else {
         return Ok(());
@@ -498,20 +520,20 @@ impl SecretVault {
             .map_or(Ok(()), |path| persist_index(path, ids))
     }
 
-    /// Keeps other instances on this profile out of the index until the file is dropped.
     fn lock_index(&self) -> Result<Option<fs::File>, String> {
         let Some(path) = &self.index_path else {
             return Ok(None);
         };
         create_index_dir(path)?;
-        let file = fs::OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .open(path.with_file_name(INDEX_LOCK_NAME))
-            .map_err(|err| err.to_string())?;
-        file.lock().map_err(|err| err.to_string())?;
-        Ok(Some(file))
+        lock_across_instances(&path.with_file_name(INDEX_LOCK_NAME)).map(Some)
+    }
+
+    /// Picks up ids that another instance stored.
+    pub fn refresh_ids(&self) {
+        let _write = self.write_lock.lock().expect("vault write mutex");
+        if let Ok(Some(ids)) = self.load_ids() {
+            *self.cached_ids() = ids;
+        }
     }
 
     fn stored<'a>(&'a self, backend: &'a Arc<dyn KeyringBackend>, id: &'a str) -> StoredValue<'a> {
@@ -647,6 +669,16 @@ impl SecretVault {
     /// the OS keyring or index persistence fails, or a session vault cannot reach the stored copy,
     /// so callers never assume a secret was purged.
     pub fn delete_internal(&self, id: &str) -> Result<bool, &'static str> {
+        self.delete_stored(id, false)
+    }
+
+    /// Deletes an id that a saved record names. The index can be lost, rebuilt or damaged, so what
+    /// it says about such an id does not count.
+    pub fn delete_named(&self, id: &str) -> Result<bool, &'static str> {
+        self.delete_stored(id, true)
+    }
+
+    fn delete_stored(&self, id: &str, named: bool) -> Result<bool, &'static str> {
         if !is_valid_secret_id(id) {
             return Err("invalid-id");
         }
@@ -655,32 +687,40 @@ impl SecretVault {
             .expect("secrets mutex")
             .remove(id);
         let _write = self.write_lock.lock().expect("vault write mutex");
-        let on_disk = self.load_ids().map_err(|_| "delete-failed")?;
-        // Only an index that exists can vouch that an unlisted id has no value.
-        let vouched = on_disk.is_some();
-        let known = on_disk.unwrap_or_else(|| self.cached_ids().clone());
-        let listed = known.contains(id);
-        if vouched && !listed {
-            *self.cached_ids() = known;
-            return Ok(true);
-        }
-        let Some(backend) = self.backend.as_ref() else {
-            // Passwords of saved connections are only ever stored in the keychain.
-            if listed || id.starts_with(MAIN_ONLY_PREFIX) {
-                return Err("delete-failed");
+        if !named {
+            let on_disk = self.load_ids().map_err(|_| "delete-failed")?;
+            // A missing index cannot vouch that an unlisted id has no value.
+            let vouched = on_disk.is_some();
+            let ids = on_disk.unwrap_or_else(|| self.cached_ids().clone());
+            if !ids.contains(id) && (vouched || self.backend.is_none()) {
+                *self.cached_ids() = ids;
+                return Ok(true);
             }
-            return Ok(true);
-        };
+        }
         let _index = self.lock_index().map_err(|_| "delete-failed")?;
-        self.stored(backend, id)
-            .purge()
-            .map_err(|_| "delete-failed")?;
-        let mut ids = self.read_ids().map_err(|_| "write-failed")?;
-        if ids.remove(id) {
+        let purged = self
+            .backend
+            .as_ref()
+            .is_some_and(|backend| self.stored(backend, id).purge().is_ok());
+        let outcome = if purged {
+            Ok(true)
+        } else {
+            Err("delete-failed")
+        };
+        let Ok(mut ids) = self.read_ids() else {
+            return outcome;
+        };
+        // The record may be about to drop this id, so the index keeps it for a retry.
+        let changed = if purged {
+            ids.remove(id)
+        } else {
+            named && ids.len() < MAX_SECRETS && ids.insert(id.to_string())
+        };
+        if changed {
             self.write_ids(&ids).map_err(|_| "write-failed")?;
         }
         *self.cached_ids() = ids;
-        Ok(true)
+        outcome
     }
 
     fn list_internal(&self, prefix: &str) -> Vec<String> {
@@ -769,6 +809,8 @@ pub(crate) mod test_support {
         pub fail_deletes: Mutex<bool>,
         /// Writes allowed before the keychain locks.
         pub writes_left: Mutex<Option<usize>>,
+        /// Existing credentials that can be deleted before the keychain locks.
+        pub deletes_left: Mutex<Option<usize>>,
         /// Largest value one credential takes, in UTF-16 units.
         pub limit: Option<usize>,
         pub calls: Mutex<Vec<String>>,
@@ -837,12 +879,17 @@ pub(crate) mod test_support {
             if *self.fail_deletes.lock().expect("fail_deletes mutex") {
                 return Err("keychain locked".to_string());
             }
-            Ok(self
-                .entries
-                .lock()
-                .expect("mock entries")
-                .remove(&(service.to_string(), account.to_string()))
-                .is_some())
+            let key = (service.to_string(), account.to_string());
+            let mut entries = self.entries.lock().expect("mock entries");
+            if entries.contains_key(&key)
+                && let Some(left) = self.deletes_left.lock().unwrap().as_mut()
+            {
+                if *left == 0 {
+                    return Err("keychain locked".to_string());
+                }
+                *left -= 1;
+            }
+            Ok(entries.remove(&key).is_some())
         }
     }
 }
@@ -1283,6 +1330,27 @@ mod tests {
         *mock.fail_deletes.lock().unwrap() = false;
         vault.delete_internal("ai.other").unwrap();
         assert!(mock.entries.lock().unwrap().is_empty());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_later_short_write_clears_the_pieces_an_earlier_one_left() {
+        let dir = temp_profile("pieces");
+        let mock = Arc::new(MockKeyringBackend {
+            limit: Some(1280),
+            ..Default::default()
+        });
+        let vault = vault_on(&dir, &mock);
+        // The keychain locks before the cleanup, and also half way through it.
+        for deletes in [0, 1] {
+            vault.set_internal("ai.api-key", &"m".repeat(3000)).unwrap();
+            *mock.deletes_left.lock().unwrap() = Some(deletes);
+            vault.set_internal("ai.api-key", "short").unwrap();
+            assert!(mock.entries.lock().unwrap().len() > 1);
+            *mock.deletes_left.lock().unwrap() = None;
+            vault.set_internal("ai.api-key", "again").unwrap();
+            assert_eq!(mock.values(), ["again"]);
+        }
         let _ = fs::remove_dir_all(&dir);
     }
 
