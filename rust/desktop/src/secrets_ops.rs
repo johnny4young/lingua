@@ -478,13 +478,18 @@ impl SecretVault {
         self.persisted_ids.lock().expect("persisted_ids mutex")
     }
 
-    /// The ids on disk, where another instance may have written since; the cache if there is no file.
+    /// The ids on disk, where another instance may have written since; `None` if the file is missing.
+    fn load_ids(&self) -> Result<Option<BTreeSet<String>>, String> {
+        match &self.index_path {
+            Some(path) => load_index(path),
+            None => Ok(Some(BTreeSet::new())),
+        }
+    }
+
     fn read_ids(&self) -> Result<BTreeSet<String>, String> {
-        let on_disk = match &self.index_path {
-            Some(path) => load_index(path)?,
-            None => None,
-        };
-        Ok(on_disk.unwrap_or_else(|| self.cached_ids().clone()))
+        Ok(self
+            .load_ids()?
+            .unwrap_or_else(|| self.cached_ids().clone()))
     }
 
     fn write_ids(&self, ids: &BTreeSet<String>) -> Result<(), String> {
@@ -607,6 +612,12 @@ impl SecretVault {
             return None;
         }
         if let Some(ref backend) = self.backend {
+            let ids = self
+                .read_ids()
+                .unwrap_or_else(|_| self.cached_ids().clone());
+            if !ids.contains(id) {
+                return None;
+            }
             self.stored(backend, id).read().ok().flatten()
         } else {
             self.session_entries
@@ -644,19 +655,30 @@ impl SecretVault {
             .expect("secrets mutex")
             .remove(id);
         let _write = self.write_lock.lock().expect("vault write mutex");
-        let known = self.read_ids().map_err(|_| "delete-failed")?;
-        if !known.contains(id) {
+        let on_disk = self.load_ids().map_err(|_| "delete-failed")?;
+        // Only an index that exists can vouch that an unlisted id has no value.
+        let vouched = on_disk.is_some();
+        let known = on_disk.unwrap_or_else(|| self.cached_ids().clone());
+        let listed = known.contains(id);
+        if vouched && !listed {
             *self.cached_ids() = known;
             return Ok(true);
         }
-        let backend = self.backend.as_ref().ok_or("delete-failed")?;
+        let Some(backend) = self.backend.as_ref() else {
+            // Passwords of saved connections are only ever stored in the keychain.
+            if listed || id.starts_with(MAIN_ONLY_PREFIX) {
+                return Err("delete-failed");
+            }
+            return Ok(true);
+        };
         let _index = self.lock_index().map_err(|_| "delete-failed")?;
         self.stored(backend, id)
             .purge()
             .map_err(|_| "delete-failed")?;
         let mut ids = self.read_ids().map_err(|_| "write-failed")?;
-        ids.remove(id);
-        self.write_ids(&ids).map_err(|_| "write-failed")?;
+        if ids.remove(id) {
+            self.write_ids(&ids).map_err(|_| "write-failed")?;
+        }
         *self.cached_ids() = ids;
         Ok(true)
     }
@@ -1110,9 +1132,34 @@ mod tests {
     fn deleting_an_unknown_id_leaves_the_keychain_alone() {
         let dir = temp_profile("absent");
         let mock = Arc::new(MockKeyringBackend::default());
+        let vault = vault_on(&dir, &mock);
+        vault.set_internal("ai.api-key", "v").unwrap();
+        mock.calls.lock().unwrap().clear();
         *mock.fail_deletes.lock().unwrap() = true;
-        assert_eq!(vault_on(&dir, &mock).delete_internal("ai.none"), Ok(true));
+        assert_eq!(vault.delete_internal("ai.none"), Ok(true));
+        assert_eq!(vault.get_internal("ai.none"), None);
         assert!(mock.calls.lock().unwrap().is_empty());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_lost_index_does_not_turn_a_surviving_value_into_a_reported_delete() {
+        let dir = temp_profile("lost");
+        let mock = Arc::new(MockKeyringBackend::default());
+        for id in ["ai.one", "ai.two"] {
+            vault_on(&dir, &mock).set_internal(id, "v").unwrap();
+        }
+        fs::remove_file(dir.join("secrets/index.json")).unwrap();
+
+        let vault = vault_on(&dir, &mock);
+        assert_eq!(vault.get_internal("ai.one"), None);
+        *mock.fail_deletes.lock().unwrap() = true;
+        assert_eq!(vault.delete_internal("ai.one"), Err("delete-failed"));
+        *mock.fail_deletes.lock().unwrap() = false;
+        // The first purge must not leave an empty index that vouches for the second value.
+        assert_eq!(vault.delete_internal("ai.one"), Ok(true));
+        assert_eq!(vault.delete_internal("ai.two"), Ok(true));
+        assert!(mock.values().is_empty());
         let _ = fs::remove_dir_all(&dir);
     }
 

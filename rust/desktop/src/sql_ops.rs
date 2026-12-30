@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::env;
 use std::fs;
 use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
@@ -416,11 +416,7 @@ impl SqlService {
                 refs.insert(kind.to_string(), json!(key));
             }
         }
-        let refs = Value::Object(refs);
-        let drops_secret = SECRET_KINDS
-            .iter()
-            .any(|kind| secret_ref(&previous, kind).is_some_and(|old| refs[kind] != old));
-        val[SECRET_IDS] = refs;
+        val[SECRET_IDS] = Value::Object(refs);
 
         if let Some(slot) = next
             .iter_mut()
@@ -439,14 +435,10 @@ impl SqlService {
             .lock()
             .expect("saved_connections mutex") = next;
 
-        // As in Electron, a keychain that refuses this does not undo the save: the old password has
-        // no owner left, and its id stays indexed for the next change or the delete to retry.
-        if drops_secret {
-            for key in self
-                .secrets
-                .stored_ids_under(&format!("db.{id}"))
-                .unwrap_or_default()
-            {
+        // As in Electron, a keychain that refuses this does not undo the save: nothing refers to
+        // these passwords, and every later save retries them. The reply has no field to report it.
+        if !previous.is_null() {
+            for key in self.stored_keys(&id, &previous).unwrap_or_default() {
                 if SECRET_KINDS
                     .iter()
                     .all(|kind| secret_ref(&val, kind) != Some(key.as_str()))
@@ -491,6 +483,22 @@ impl SqlService {
         Ok(json!({ "ok": true, "connection": self.decorate_view(&val) }))
     }
 
+    /// Every vault id that may hold a password of this connection, even if the index was lost.
+    fn stored_keys(&self, id: &str, conn: &Value) -> Result<BTreeSet<String>, String> {
+        let mut keys: BTreeSet<String> = self
+            .secrets
+            .stored_ids_under(&format!("db.{id}"))?
+            .into_iter()
+            .collect();
+        keys.extend(
+            SECRET_KINDS
+                .iter()
+                .filter_map(|kind| secret_ref(conn, kind))
+                .map(str::to_string),
+        );
+        Ok(keys)
+    }
+
     fn delete(&self, args: &[Value]) -> Result<Value, String> {
         let Some(id) = args
             .first()
@@ -505,21 +513,20 @@ impl SqlService {
             .lock()
             .expect("saved_connections mutex")
             .clone();
-        let mut next = saved.clone();
-        next.retain(|c| c.get("id").and_then(Value::as_str) != Some(id));
-        let removed_saved = next.len() != saved.len();
-        if removed_saved {
+        let is_target = |c: &Value| c.get("id").and_then(Value::as_str) == Some(id);
+        let target = saved.iter().find(|c| is_target(c));
+        let removed_saved = target.is_some();
+        if let Some(target) = target {
             // The record is the only way back to a password, so it stays until the purge works.
-            let purged = self
-                .secrets
-                .stored_ids_under(&format!("db.{id}"))
-                .is_ok_and(|keys| {
-                    keys.iter()
-                        .all(|key| self.secrets.delete_internal(key).is_ok())
-                });
+            let purged = self.stored_keys(id, target).is_ok_and(|keys| {
+                keys.iter()
+                    .all(|key| self.secrets.delete_internal(key).is_ok())
+            });
             if !purged {
                 return Ok(json!({ "ok": false }));
             }
+            let mut next = saved.clone();
+            next.retain(|c| !is_target(c));
             persist_connections(&self.user_data_dir, &next)?;
             *self
                 .saved_connections
@@ -2121,6 +2128,50 @@ Match host other
         // Without the keychain the purge is impossible too.
         let session = service_with(&user_data, SecretVault::new(&user_data, false));
         assert_eq!(session.delete(&args).unwrap(), json!({ "ok": false }));
+        assert_eq!(svc.delete(&args).unwrap(), json!({ "ok": true }));
+        assert!(mock.values().is_empty());
+        let _ = fs::remove_dir_all(&user_data);
+    }
+
+    #[test]
+    fn every_later_save_retries_the_passwords_left_behind() {
+        let (user_data, mock) = keychain_profile("stale");
+        let svc = keychain_service(&user_data, &mock);
+        let saved = svc
+            .save(&[in_keychain("Db"), Value::Null, json!("old-pw")])
+            .unwrap();
+        let id = saved["connection"]["id"].clone();
+        *mock.fail_deletes.lock().unwrap() = true;
+        svc.save(&[in_keychain("Db"), id.clone(), json!("new-pw")])
+            .unwrap();
+        let legacy = format!("db.{}", id.as_str().unwrap());
+        svc.secrets.set_internal(&legacy, "legacy-pw").unwrap();
+
+        let rename = [in_keychain("Renamed"), id];
+        assert_eq!(svc.save(&rename).unwrap()["ok"], true);
+        assert_eq!(mock.values(), ["legacy-pw", "new-pw", "old-pw"]);
+        *mock.fail_deletes.lock().unwrap() = false;
+        let renamed = svc.save(&rename).unwrap();
+        assert_eq!(renamed["connection"]["hasPassword"], true);
+        assert_eq!(mock.values(), ["new-pw"]);
+
+        mock.calls.lock().unwrap().clear();
+        svc.save(&rename).unwrap();
+        assert!(mock.calls.lock().unwrap().is_empty());
+        let _ = fs::remove_dir_all(&user_data);
+    }
+
+    #[test]
+    fn a_lost_index_does_not_orphan_the_password_of_a_deleted_connection() {
+        let (user_data, mock) = keychain_profile("lost");
+        let args = [in_keychain("Db"), Value::Null, json!("pw")];
+        let saved = keychain_service(&user_data, &mock).save(&args).unwrap();
+        let args = [saved["connection"]["id"].clone()];
+        fs::remove_file(user_data.join("secrets/index.json")).unwrap();
+
+        let session = service_with(&user_data, SecretVault::new(&user_data, false));
+        assert_eq!(session.delete(&args).unwrap(), json!({ "ok": false }));
+        let svc = keychain_service(&user_data, &mock);
         assert_eq!(svc.delete(&args).unwrap(), json!({ "ok": true }));
         assert!(mock.values().is_empty());
         let _ = fs::remove_dir_all(&user_data);
