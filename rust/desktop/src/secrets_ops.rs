@@ -689,10 +689,9 @@ impl SecretVault {
         let _write = self.write_lock.lock().expect("vault write mutex");
         if !named {
             let on_disk = self.load_ids().map_err(|_| "delete-failed")?;
-            // A missing index cannot vouch that an unlisted id has no value.
-            let vouched = on_disk.is_some();
             let ids = on_disk.unwrap_or_else(|| self.cached_ids().clone());
-            if !ids.contains(id) && (vouched || self.backend.is_none()) {
+            // A rebuilt index can miss older ids, so with a backend the keychain decides.
+            if !ids.contains(id) && self.backend.is_none() {
                 *self.cached_ids() = ids;
                 return Ok(true);
             }
@@ -1176,16 +1175,17 @@ mod tests {
     }
 
     #[test]
-    fn deleting_an_unknown_id_leaves_the_keychain_alone() {
+    fn deleting_an_unlisted_id_asks_the_keychain_but_reading_it_does_not() {
         let dir = temp_profile("absent");
         let mock = Arc::new(MockKeyringBackend::default());
         let vault = vault_on(&dir, &mock);
         vault.set_internal("ai.api-key", "v").unwrap();
         mock.calls.lock().unwrap().clear();
-        *mock.fail_deletes.lock().unwrap() = true;
-        assert_eq!(vault.delete_internal("ai.none"), Ok(true));
         assert_eq!(vault.get_internal("ai.none"), None);
         assert!(mock.calls.lock().unwrap().is_empty());
+        assert_eq!(vault.delete_internal("ai.none"), Ok(true));
+        *mock.fail_deletes.lock().unwrap() = true;
+        assert_eq!(vault.delete_internal("ai.none"), Err("delete-failed"));
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -1203,8 +1203,10 @@ mod tests {
         *mock.fail_deletes.lock().unwrap() = true;
         assert_eq!(vault.delete_internal("ai.one"), Err("delete-failed"));
         *mock.fail_deletes.lock().unwrap() = false;
-        // The first purge must not leave an empty index that vouches for the second value.
         assert_eq!(vault.delete_internal("ai.one"), Ok(true));
+        // Another write rebuilds the index without the second value, which must still be purged.
+        vault.set_internal("ai.new", "v").unwrap();
+        assert_eq!(vault.delete_internal("ai.new"), Ok(true));
         assert_eq!(vault.delete_internal("ai.two"), Ok(true));
         assert!(mock.values().is_empty());
         let _ = fs::remove_dir_all(&dir);
