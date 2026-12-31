@@ -81,6 +81,16 @@ impl SqlDriverError {
         }
     }
 
+    pub fn connect(step: &'static str, fix: &'static str, message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            step: Some(step),
+            fix: Some(fix),
+            cancelled: false,
+            timed_out: false,
+        }
+    }
+
     pub fn cancelled(message: impl Into<String>) -> Self {
         Self {
             message: message.into(),
@@ -1936,6 +1946,7 @@ pub enum SqliteAccess {
 struct RunControl {
     session_id: String,
     interrupt: Mutex<Option<InterruptHandle>>,
+    cancel_hook: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     cancelled: AtomicBool,
     timed_out: AtomicBool,
     settled: Mutex<bool>,
@@ -1947,6 +1958,7 @@ impl RunControl {
         Self {
             session_id: session_id.to_string(),
             interrupt: Mutex::new(None),
+            cancel_hook: Mutex::new(None),
             cancelled: AtomicBool::new(false),
             timed_out: AtomicBool::new(false),
             settled: Mutex::new(false),
@@ -1964,6 +1976,26 @@ impl RunControl {
         if let Some(handle) = self.interrupt.lock().expect("run interrupt").as_ref() {
             handle.interrupt();
         }
+        if let Some(hook) = self.cancel_hook.lock().expect("run cancel hook").take() {
+            thread::spawn(hook);
+        }
+    }
+
+    fn set_cancel_hook(&self, hook: Box<dyn FnOnce() + Send>) {
+        if self.is_stopped() {
+            thread::spawn(hook);
+            return;
+        }
+        *self.cancel_hook.lock().expect("run cancel hook") = Some(hook);
+        if self.is_stopped()
+            && let Some(h) = self.cancel_hook.lock().expect("run cancel hook").take()
+        {
+            thread::spawn(h);
+        }
+    }
+
+    fn clear_cancel_hook(&self) {
+        *self.cancel_hook.lock().expect("run cancel hook") = None;
     }
 
     /// Ends the timeout: the run has its first page, or was cancelled.
@@ -2177,8 +2209,15 @@ pub struct RegisteredRun<'a> {
 
 impl Drop for RegisteredRun<'_> {
     fn drop(&mut self) {
+        self.control.clear_cancel_hook();
         let mut state = self.manager.state.lock().expect("sql run state mutex");
         state.take_inflight(&self.id, &self.control);
+    }
+}
+
+impl RegisteredRun<'_> {
+    pub fn set_cancel_hook(&self, hook: Box<dyn FnOnce() + Send>) {
+        self.control.set_cancel_hook(hook);
     }
 }
 
@@ -2212,6 +2251,165 @@ impl SqlRunManager {
             id: run_id.to_string(),
             control,
         }
+    }
+
+    pub fn execute_http_run<F>(
+        &self,
+        run: &RegisteredRun<'_>,
+        engine: &'static str,
+        timeout_ms: u64,
+        work: F,
+    ) -> Result<Value, SqlDriverError>
+    where
+        F: FnOnce() -> Result<crate::sql_http::HttpQueryResult, SqlDriverError> + Send + 'static,
+    {
+        let started = Instant::now();
+        run.control.check()?;
+        // Close any prior open cursor for the same runId or sessionId.
+        {
+            let mut state = self.state.lock().expect("sql run state mutex");
+            let closed: Vec<OpenStreamRun> = state
+                .open_runs
+                .extract_if(|id, open| {
+                    *id == run.id || open.control.session_id == run.control.session_id
+                })
+                .map(|(_, open)| open)
+                .collect();
+            drop(state);
+            closed.into_iter().for_each(OpenStreamRun::abort);
+        }
+
+        let watchdog = Arc::clone(&run.control);
+        thread::spawn(move || watchdog.time_out_after(Duration::from_millis(timeout_ms)));
+
+        type HttpOutcome = Result<crate::sql_http::HttpQueryResult, SqlDriverError>;
+        let result_slot: Arc<(Mutex<Option<HttpOutcome>>, Condvar)> =
+            Arc::new((Mutex::new(None), Condvar::new()));
+        let worker_slot = Arc::clone(&result_slot);
+        let worker_ctrl = Arc::clone(&run.control);
+        thread::spawn(move || {
+            let outcome = work();
+            let (lock, cv) = &*worker_slot;
+            *lock.lock().expect("http result slot") = Some(outcome);
+            cv.notify_all();
+            worker_ctrl.settle();
+        });
+
+        let outcome = {
+            let (lock, cv) = &*result_slot;
+            let mut guard = lock.lock().expect("http result slot");
+            loop {
+                if let Some(res) = guard.take() {
+                    break res;
+                }
+                if let Err(stopped) = run.control.check() {
+                    break Err(stopped);
+                }
+                let (next, _) = cv
+                    .wait_timeout(guard, SESSION_WAIT_POLL)
+                    .expect("http result cv");
+                guard = next;
+            }
+        };
+        run.control.settle();
+        run.control.clear_cancel_hook();
+
+        let query_res = outcome?;
+        run.control.check()?;
+
+        let mut iter = query_res.rows.into_iter();
+        let mut pending_row = iter.next();
+        let mut next_row = move || -> Result<Option<Value>, rusqlite::Error> { Ok(iter.next()) };
+        let (page_rows, _bytes, done) = read_sqlite_page(
+            &mut next_row,
+            &mut pending_row,
+            MAX_RESULT_ROWS,
+            MAX_RESULT_PREVIEW_BYTES,
+        )
+        .map_err(|e| SqlDriverError::sql(e.to_string()))?;
+        let has_more = !done;
+        let row_count = page_rows.len();
+        let duration_ms = started.elapsed().as_millis() as u64;
+
+        let mut response = json!({
+            "status": if has_more { "too-large" } else { "success" },
+            "engine": engine,
+            "columns": query_res.columns,
+            "rows": page_rows,
+            "rowCount": row_count,
+            "tooLarge": has_more,
+            "rowCountIsLowerBound": has_more,
+            "hasMore": has_more,
+            "durationMs": duration_ms,
+            "phases": build_phases(None, query_res.execute_ms, None),
+        });
+        if let Some(affected) = query_res.affected_rows {
+            response["affectedRows"] = json!(affected);
+        }
+
+        if has_more {
+            let (cmd_tx, cmd_rx) = mpsc::sync_channel::<StreamCommand>(4);
+            let open_run = OpenStreamRun {
+                control: Arc::clone(&run.control),
+                wrote: false,
+                cmd_tx,
+            };
+            let control = Arc::clone(&run.control);
+            thread::spawn(move || {
+                while let Ok(cmd) = cmd_rx.recv() {
+                    match cmd {
+                        StreamCommand::Close => break,
+                        StreamCommand::Fetch {
+                            limit,
+                            max_bytes,
+                            reply,
+                        } => {
+                            if control.is_stopped() {
+                                let _ = reply.send(closed_sql_result());
+                                break;
+                            }
+                            match read_sqlite_page(
+                                &mut next_row,
+                                &mut pending_row,
+                                limit,
+                                max_bytes,
+                            ) {
+                                Ok((rows, bytes, page_done)) => {
+                                    let _ = reply.send(json!({
+                                        "rows": rows,
+                                        "done": page_done,
+                                        "bytes": bytes,
+                                    }));
+                                    if page_done {
+                                        break;
+                                    }
+                                }
+                                Err(err) => {
+                                    let _ = reply.send(json!({
+                                        "rows": [],
+                                        "done": true,
+                                        "bytes": 0,
+                                        "errorMessage": err.to_string(),
+                                    }));
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+            });
+            let mut state = self.state.lock().expect("sql run state mutex");
+            let current = state.take_inflight(&run.id, &run.control);
+            if current && !run.control.is_stopped() {
+                state.open_runs.insert(run.id.clone(), open_run);
+            } else {
+                drop(state);
+                open_run.abort();
+                return Err(SqlDriverError::cancelled("Query cancelled"));
+            }
+        }
+
+        Ok(response)
     }
 
     pub fn execute_sqlite(

@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::env;
 use std::fs;
 use std::io::ErrorKind;
@@ -21,10 +21,14 @@ use crate::license_ops::LicenseService;
 use crate::secrets_ops::{SecretVault, is_valid_secret_value, lock_across_instances};
 use crate::sql_engine::{
     GuardedConnection, MAX_PAGE_BYTES, MAX_PAGE_ROWS, MAX_QUERY_BYTES, ROW_EDIT_BUDGET_MS,
-    SqlDriver, SqlIntrospectRequest, SqlRunManager, SqliteAccess, SqliteDriver,
+    SqlDriver, SqlDriverError, SqlIntrospectRequest, SqlRunManager, SqliteAccess, SqliteDriver,
     build_row_edit_statements, closed_sql_result, edit_guard, failed_sql_run, is_valid_run_id,
     parse_introspect_request, parse_row_edit_changes, parse_run_options, row_edit_problem,
     row_edit_table_from_detail, run_guard,
+};
+use crate::sql_http::{
+    ClickHouseClient, D1Client, LibsqlClient, NeonClient, PinnedHttpTransport, SslConfig,
+    fresh_clickhouse_query_id,
 };
 use crate::sql_import::{
     ENV_FILES, LINGUA_EXPORT_FORMAT, MAX_ENV_BYTES, MAX_IMPORT_BYTES, checked_candidates,
@@ -82,6 +86,7 @@ pub struct SqlService {
     saved_connections: Mutex<Vec<Value>>,
     adhoc_connections: Mutex<Vec<Value>>,
     session_secrets: Mutex<HashMap<String, StoredSecrets>>,
+    keep_on_success: Mutex<HashSet<String>>,
     trusted_host_keys: Mutex<HashMap<String, String>>,
     mutation_lock: Mutex<()>,
     runs: SqlRunManager,
@@ -119,6 +124,7 @@ impl SqlService {
             saved_connections: Mutex::new(saved),
             adhoc_connections: Mutex::new(Vec::new()),
             session_secrets: Mutex::new(HashMap::new()),
+            keep_on_success: Mutex::new(HashSet::new()),
             trusted_host_keys: Mutex::new(HashMap::new()),
             mutation_lock: Mutex::new(()),
             runs: SqlRunManager::default(),
@@ -190,7 +196,7 @@ impl SqlService {
             "sql-db:fetch" => Some(Ok(self.fetch(args))),
             "sql-db:cancel" => Some(Ok(self.cancel(args))),
             "sql-db:close-run" => Some(Ok(self.close_run(args))),
-            "sql-db:estimate" => Some(Ok(Value::Null)),
+            "sql-db:estimate" => Some(Ok(self.estimate(args))),
             "sql-db:pick-file" => Some(Ok(self.pick_file(args))),
             "sql-db:introspect" => Some(Ok(self.introspect(args))),
             "sql-db:import-file" => Some(Ok(self.import_file(args))),
@@ -579,6 +585,10 @@ impl SqlService {
         }
 
         self.runs.close_connection(id);
+        self.keep_on_success
+            .lock()
+            .expect("keep_on_success mutex")
+            .remove(id);
         self.session_secrets
             .lock()
             .expect("sql secrets mutex")
@@ -660,6 +670,23 @@ impl SqlService {
             entry.ssh = Some(pw.to_string());
         } else {
             entry.database = Some(pw.to_string());
+        }
+        drop(secrets);
+        if kind != "ssh" {
+            let is_saved_keychain = self
+                .saved_connections
+                .lock()
+                .expect("saved_connections mutex")
+                .iter()
+                .any(|c| {
+                    c["id"].as_str() == Some(id) && c["passwordMode"].as_str() == Some("keychain")
+                });
+            let mut keep = self.keep_on_success.lock().expect("keep_on_success mutex");
+            if is_saved_keychain {
+                keep.insert(id.to_string());
+            } else {
+                keep.remove(id);
+            }
         }
         json!({ "ok": true })
     }
@@ -868,22 +895,26 @@ impl SqlService {
             });
         }
 
-        let unsupported = if engine == "d1" {
-            Some((
-                "resolve",
-                "Testing Cloudflare D1 is not supported in this shell.",
-            ))
-        } else if conn["ssh"].is_object() {
-            Some(("ssh", "SSH tunnels are not supported in this shell."))
-        } else {
-            None
-        };
-        if let Some((step, detail)) = unsupported {
+        if conn["ssh"].is_object() {
             return json!({
                 "ok": false,
                 "totalMs": started.elapsed().as_millis() as u64,
-                "steps": [{ "id": step, "status": "failed", "detail": detail }]
+                "steps": [{ "id": "ssh", "status": "failed", "detail": "SSH tunnels are not supported in this shell." }]
             });
+        }
+
+        if is_http_sql_engine(engine) {
+            let explicit_pw = target
+                .get("password")
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            let is_saved_target = target.get("connectionId").is_some();
+            return self.test_http_connection(
+                &conn,
+                explicit_pw.as_deref(),
+                is_saved_target,
+                started,
+            );
         }
 
         let host = conn
@@ -1074,6 +1105,111 @@ impl SqlService {
             );
         }
 
+        if is_http_sql_engine(engine) {
+            if conn["ssh"].is_object() {
+                return failed_sql_run(
+                    engine,
+                    started.elapsed().as_millis() as u64,
+                    "connection-failed",
+                    "SSH tunnels are not supported in this shell.",
+                    Some("ssh-unreachable"),
+                );
+            }
+            if let Some(obj) = conn.as_object()
+                && self.draft_has_blocked_path(obj)
+            {
+                return failed_sql_run(
+                    engine,
+                    started.elapsed().as_millis() as u64,
+                    "blocked-target",
+                    "This file is in a protected folder.",
+                    Some("blocked-path"),
+                );
+            }
+            let host_read_write =
+                !options.force_read_only && options.read_write_confirm.is_some() && writes;
+            let timeout = Duration::from_millis(options.timeout_ms);
+            let prepared = match self.prepare_http_engine(&conn, None, guarded.read_only, timeout) {
+                Ok(p) => p,
+                Err(err) => {
+                    let status =
+                        if err.fix == Some("blocked-host") || err.fix == Some("blocked-path") {
+                            "blocked-target"
+                        } else {
+                            "connection-failed"
+                        };
+                    return failed_sql_run(
+                        engine,
+                        started.elapsed().as_millis() as u64,
+                        status,
+                        &err.message,
+                        err.fix,
+                    );
+                }
+            };
+            let used_pw = prepared.password.clone();
+            let engine_static: &'static str = match engine {
+                "d1" => "d1",
+                "libsql" => "libsql",
+                "neon" => "neon",
+                _ => "clickhouse",
+            };
+            let sql_owned = sql.to_string();
+            let run_outcome = match prepared.driver {
+                HttpSqlDriver::D1(client) => {
+                    self.runs
+                        .execute_http_run(&run, engine_static, options.timeout_ms, move || {
+                            client.run(&sql_owned, host_read_write)
+                        })
+                }
+                HttpSqlDriver::Libsql(client) => {
+                    self.runs
+                        .execute_http_run(&run, engine_static, options.timeout_ms, move || {
+                            client.run(&sql_owned, host_read_write)
+                        })
+                }
+                HttpSqlDriver::Neon(client) => {
+                    self.runs
+                        .execute_http_run(&run, engine_static, options.timeout_ms, move || {
+                            client.run(&sql_owned, host_read_write)
+                        })
+                }
+                HttpSqlDriver::ClickHouse(client) => {
+                    let qid = fresh_clickhouse_query_id();
+                    run.set_cancel_hook(client.make_kill_hook(qid.clone()));
+                    self.runs
+                        .execute_http_run(&run, engine_static, options.timeout_ms, move || {
+                            client.run_with_query_id(&sql_owned, host_read_write, &qid)
+                        })
+                }
+            };
+            return match run_outcome {
+                Ok(res) => {
+                    self.keep_asked_password(&conn, used_pw.as_deref());
+                    res
+                }
+                Err(mut err) => {
+                    self.forget_refused_password(&conn, &mut err);
+                    let status = if err.timed_out {
+                        "timeout"
+                    } else if err.cancelled {
+                        "cancelled"
+                    } else if err.step.is_some() {
+                        "connection-failed"
+                    } else {
+                        "sql-error"
+                    };
+                    failed_sql_run(
+                        engine,
+                        started.elapsed().as_millis() as u64,
+                        status,
+                        &err.message,
+                        err.fix,
+                    )
+                }
+            };
+        }
+
         failed_sql_run(
             engine,
             started.elapsed().as_millis() as u64,
@@ -1132,6 +1268,42 @@ impl SqlService {
         json!({ "ok": true })
     }
 
+    fn estimate(&self, args: &[Value]) -> Value {
+        let conn_id = args.first().and_then(Value::as_str).unwrap_or("");
+        let Some(sql) = args
+            .get(1)
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty() && s.len() <= MAX_QUERY_BYTES)
+        else {
+            return Value::Null;
+        };
+        let Some(conn) = self.lookup_target(&json!({ "connectionId": conn_id })) else {
+            return Value::Null;
+        };
+        let engine = conn["engine"].as_str().unwrap_or("");
+        if !matches!(engine, "neon" | "clickhouse") || conn["ssh"].is_object() {
+            return Value::Null;
+        }
+        if let Some(obj) = conn.as_object()
+            && self.draft_has_blocked_path(obj)
+        {
+            return Value::Null;
+        }
+        let Ok(prepared) = self.prepare_http_engine(&conn, None, true, Duration::from_secs(15))
+        else {
+            return Value::Null;
+        };
+        let est = match prepared.driver {
+            HttpSqlDriver::Neon(client) => client.estimate_rows(sql),
+            HttpSqlDriver::ClickHouse(client) => client.estimate_rows(sql),
+            _ => Ok(None),
+        };
+        match est {
+            Ok(Some(rows)) => json!(rows),
+            _ => Value::Null,
+        }
+    }
+
     fn introspect(&self, args: &[Value]) -> Value {
         let conn_id = args.first().and_then(Value::as_str).unwrap_or("");
         let Some(conn) = self.lookup_target(&json!({ "connectionId": conn_id })) else {
@@ -1162,6 +1334,53 @@ impl SqlService {
             return match driver.introspect(&req, Instant::now() + INTROSPECT_BUDGET) {
                 Ok(val) => val,
                 Err(err) => {
+                    let mut out = json!({ "errorMessage": err.message });
+                    if let Some(fix) = err.fix {
+                        out["fix"] = Value::String(fix.to_string());
+                    }
+                    out
+                }
+            };
+        }
+        if is_http_sql_engine(engine) {
+            if conn["ssh"].is_object() {
+                return json!({
+                    "errorMessage": "SSH tunnels are not supported in this shell.",
+                    "fix": "ssh-unreachable",
+                });
+            }
+            if let Some(obj) = conn.as_object()
+                && self.draft_has_blocked_path(obj)
+            {
+                return json!({
+                    "errorMessage": "This file is in a protected folder.",
+                    "fix": "blocked-path",
+                });
+            }
+            let prepared = match self.prepare_http_engine(&conn, None, true, INTROSPECT_BUDGET) {
+                Ok(p) => p,
+                Err(err) => {
+                    let mut out = json!({ "errorMessage": err.message });
+                    if let Some(fix) = err.fix {
+                        out["fix"] = Value::String(fix.to_string());
+                    }
+                    return out;
+                }
+            };
+            let used_pw = prepared.password.clone();
+            let res = match prepared.driver {
+                HttpSqlDriver::D1(client) => client.introspect(&req),
+                HttpSqlDriver::Libsql(client) => client.introspect(&req),
+                HttpSqlDriver::Neon(client) => client.introspect(&req),
+                HttpSqlDriver::ClickHouse(client) => client.introspect(&req),
+            };
+            return match res {
+                Ok(val) => {
+                    self.keep_asked_password(&conn, used_pw.as_deref());
+                    val
+                }
+                Err(mut err) => {
+                    self.forget_refused_password(&conn, &mut err);
                     let mut out = json!({ "errorMessage": err.message });
                     if let Some(fix) = err.fix {
                         out["fix"] = Value::String(fix.to_string());
@@ -1278,11 +1497,478 @@ impl SqlService {
             };
         }
 
+        if matches!(guarded.engine.as_str(), "libsql" | "neon") {
+            if let Some(obj) = conn.as_object()
+                && self.draft_has_blocked_path(obj)
+            {
+                return json!({
+                    "ok": false,
+                    "reason": "failed",
+                    "message": "This file is in a protected folder.",
+                    "fix": "blocked-path",
+                });
+            }
+            let budget = Duration::from_millis(ROW_EDIT_BUDGET_MS);
+            let prepared = match self.prepare_http_engine(&conn, None, false, budget) {
+                Ok(p) => p,
+                Err(err) => {
+                    let mut out = json!({
+                        "ok": false,
+                        "reason": "failed",
+                        "message": err.message,
+                    });
+                    if let Some(fix) = err.fix {
+                        out["fix"] = Value::String(fix.to_string());
+                    }
+                    return out;
+                }
+            };
+            let used_pw = prepared.password.clone();
+            let detail_req = SqlIntrospectRequest::Detail {
+                schema: schema.to_string(),
+                name: table_name.to_string(),
+                kind: "table".to_string(),
+                signature: None,
+            };
+            let detail_res = match &prepared.driver {
+                HttpSqlDriver::Libsql(client) => client.introspect(&detail_req),
+                HttpSqlDriver::Neon(client) => client.introspect(&detail_req),
+                _ => unreachable!(),
+            };
+            let detail_val = match detail_res {
+                Ok(v) => v,
+                Err(mut err) => {
+                    self.forget_refused_password(&conn, &mut err);
+                    let mut out = json!({
+                        "ok": false,
+                        "reason": "failed",
+                        "message": err.message,
+                    });
+                    if let Some(fix) = err.fix {
+                        out["fix"] = Value::String(fix.to_string());
+                    }
+                    return out;
+                }
+            };
+            let Some(table) = row_edit_table_from_detail(
+                &guarded.engine,
+                schema,
+                table_name,
+                &detail_val["detail"],
+            ) else {
+                return json!({ "ok": false, "reason": "not-editable" });
+            };
+            if row_edit_problem(&table, &changes).is_some() {
+                return json!({ "ok": false, "reason": "invalid" });
+            }
+            let stmts = build_row_edit_statements(&table, &changes);
+            let deadline = Instant::now() + budget;
+            let apply_res = match &prepared.driver {
+                HttpSqlDriver::Libsql(client) => client.apply_edits(&stmts, deadline),
+                HttpSqlDriver::Neon(client) => client.apply_edits(&stmts),
+                _ => unreachable!(),
+            };
+            return match apply_res {
+                Ok(applied) => {
+                    self.keep_asked_password(&conn, used_pw.as_deref());
+                    json!({ "ok": true, "applied": applied })
+                }
+                Err(err) => {
+                    let mut driver_err = SqlDriverError {
+                        message: err.message.clone(),
+                        step: None,
+                        fix: err.fix,
+                        cancelled: false,
+                        timed_out: false,
+                    };
+                    self.forget_refused_password(&conn, &mut driver_err);
+                    let mut out = json!({
+                        "ok": false,
+                        "reason": "failed",
+                        "message": err.message,
+                    });
+                    if let Some(fix) = driver_err.fix {
+                        out["fix"] = Value::String(fix.to_string());
+                    }
+                    if let Some(edit) = err.edit {
+                        out["edit"] = edit.to_json();
+                    }
+                    out
+                }
+            };
+        }
+
         json!({
             "ok": false,
             "reason": "failed",
             "message": format!("Row edits for {} are not yet wired in the Rust desktop shell.", guarded.engine),
         })
+    }
+
+    fn resolve_db_password(
+        &self,
+        conn: &Value,
+        explicit: Option<&str>,
+    ) -> Result<Option<String>, SqlDriverError> {
+        if let Some(pw) = explicit {
+            return Ok(Some(pw.to_string()));
+        }
+        let mode = conn["passwordMode"].as_str().unwrap_or("none");
+        if mode == "none" {
+            return Ok(None);
+        }
+        let id = conn["id"].as_str().unwrap_or("");
+        if let Some(pw) = self
+            .session_secrets
+            .lock()
+            .expect("sql secrets mutex")
+            .get(id)
+            .and_then(|s| s.database.clone())
+        {
+            return Ok(Some(pw));
+        }
+        if mode == "keychain"
+            && let Some(key) = secret_ref(conn, "database")
+            && let Some(pw) = self.secrets.get_internal(key)
+        {
+            return Ok(Some(pw));
+        }
+        Err(SqlDriverError::connect(
+            "auth",
+            "password-needed",
+            "This connection needs its password.",
+        ))
+    }
+
+    fn forget_refused_password(&self, conn: &Value, err: &mut SqlDriverError) {
+        if err.fix != Some("auth") {
+            return;
+        }
+        let id = conn["id"].as_str().unwrap_or("");
+        if id.is_empty() {
+            return;
+        }
+        let mode = conn["passwordMode"].as_str().unwrap_or("none");
+        let was_asked = self
+            .keep_on_success
+            .lock()
+            .expect("keep_on_success mutex")
+            .remove(id);
+        if mode == "session" || was_asked {
+            let mut secrets = self.session_secrets.lock().expect("sql secrets mutex");
+            if let Some(entry) = secrets.get_mut(id) {
+                entry.database = None;
+                if entry.ssh.is_none() {
+                    secrets.remove(id);
+                }
+            }
+            err.fix = Some("password-needed");
+        }
+    }
+
+    fn keep_asked_password(&self, conn: &Value, used_pw: Option<&str>) {
+        let Some(used) = used_pw else { return };
+        let id = conn["id"].as_str().unwrap_or("");
+        if id.is_empty() || !self.secrets.is_encrypted() {
+            return;
+        }
+        let should_keep = self
+            .keep_on_success
+            .lock()
+            .expect("keep_on_success mutex")
+            .remove(id);
+        if !should_keep {
+            return;
+        }
+        let typed = self
+            .session_secrets
+            .lock()
+            .expect("sql secrets mutex")
+            .get(id)
+            .and_then(|s| s.database.clone());
+        if typed.as_deref() != Some(used) {
+            return;
+        }
+        let _mutation = self.mutation_lock.lock().expect("sql mutation mutex");
+        let Ok((_lock, mut next)) = self.begin_change() else {
+            return;
+        };
+        let Some(idx) = next.iter().position(|c| c["id"].as_str() == Some(id)) else {
+            return;
+        };
+        if next[idx]["passwordMode"].as_str() != Some("keychain") {
+            return;
+        }
+        let Some(curr_obj) = next[idx].as_object() else {
+            return;
+        };
+        if !same_connection_target(conn, curr_obj) {
+            return;
+        }
+        let key = fresh_secret_id(id, "database");
+        if self.secrets.set_internal(&key, used).is_err() {
+            return;
+        }
+        let previous = next[idx].clone();
+        if !next[idx][SECRET_IDS].is_object() {
+            next[idx][SECRET_IDS] = json!({});
+        }
+        next[idx][SECRET_IDS]["database"] = json!(key);
+        if persist_connections(&self.user_data_dir, &next).is_err() {
+            let _ = self.secrets.delete_internal(&key);
+            return;
+        }
+        let updated = next[idx].clone();
+        *self
+            .saved_connections
+            .lock()
+            .expect("saved_connections mutex") = next;
+        let _ = self.purge_unreferenced(id, &previous, &updated);
+        let mut secrets = self.session_secrets.lock().expect("sql secrets mutex");
+        if let Some(entry) = secrets.get_mut(id) {
+            if entry.database.as_deref() == Some(used) {
+                entry.database = None;
+            }
+            if entry.database.is_none() && entry.ssh.is_none() {
+                secrets.remove(id);
+            }
+        }
+    }
+
+    fn prepare_http_engine(
+        &self,
+        conn: &Value,
+        explicit_password: Option<&str>,
+        read_only: bool,
+        timeout: Duration,
+    ) -> Result<PreparedHttpEngine, SqlDriverError> {
+        let engine = conn["engine"].as_str().unwrap_or("");
+        let (host, port, secure, ssl) = http_endpoint_for(conn)?;
+        let allow_private = conn["allowPrivateHost"].as_bool().unwrap_or(true);
+        if !allow_private && is_blocked_hostname(&host) {
+            return Err(SqlDriverError::connect(
+                "policy",
+                "blocked-host",
+                "Private or loopback host blocked by policy.",
+            ));
+        }
+        let resolve_start = Instant::now();
+        let addrs = resolve_host_with_timeout(&host, port, DNS_LOOKUP_TIMEOUT)
+            .map_err(|msg| SqlDriverError::connect("resolve", "dns", msg))?;
+        let resolve_ms = resolve_start.elapsed().as_millis() as u64;
+        if addrs.is_empty() {
+            return Err(SqlDriverError::connect(
+                "resolve",
+                "dns",
+                "No addresses returned.",
+            ));
+        }
+        let is_private = addrs.iter().any(|a| is_private_ip(a.ip()));
+        if !allow_private && is_private {
+            return Err(SqlDriverError::connect(
+                "policy",
+                "blocked-host",
+                "Host resolves to a private or loopback IP blocked by policy.",
+            ));
+        }
+        if engine == "libsql" && !secure && !is_private {
+            return Err(SqlDriverError::connect(
+                "policy",
+                "blocked-host",
+                format!(
+                    "{host} is a public address, and a libSQL token goes over plain HTTP only to a private or local server. Turn TLS on."
+                ),
+            ));
+        }
+        let password = self.resolve_db_password(conn, explicit_password)?;
+        let first_addr = addrs[0];
+        let driver = match engine {
+            "d1" => {
+                let acc = conn["d1"]["accountId"].as_str().unwrap_or("");
+                let db = conn["d1"]["databaseId"].as_str().unwrap_or("");
+                if acc.is_empty() || db.is_empty() {
+                    return Err(SqlDriverError::connect(
+                        "auth",
+                        "database",
+                        "This D1 connection has no account or database id.",
+                    ));
+                }
+                let transport = PinnedHttpTransport::new(&host, port, addrs, true, &ssl, timeout)?;
+                HttpSqlDriver::D1(D1Client::new(
+                    transport,
+                    acc,
+                    db,
+                    password.as_deref().unwrap_or(""),
+                    read_only,
+                ))
+            }
+            "libsql" => {
+                let transport =
+                    PinnedHttpTransport::new(&host, port, addrs, secure, &ssl, timeout)?;
+                HttpSqlDriver::Libsql(LibsqlClient::new(transport, password.as_deref(), read_only))
+            }
+            "neon" => {
+                let db_host = conn["host"].as_str().unwrap_or("");
+                let transport = PinnedHttpTransport::new(&host, port, addrs, true, &ssl, timeout)?;
+                HttpSqlDriver::Neon(NeonClient::new(
+                    transport,
+                    db_host,
+                    conn["database"].as_str(),
+                    conn["user"].as_str(),
+                    password.as_deref(),
+                    read_only,
+                ))
+            }
+            "clickhouse" => HttpSqlDriver::ClickHouse(ClickHouseClient::connect(
+                &host,
+                port,
+                addrs,
+                &ssl,
+                conn["user"].as_str(),
+                password.as_deref(),
+                conn["database"].as_str(),
+                read_only,
+                timeout,
+            )?),
+            _ => {
+                return Err(SqlDriverError::sql(format!(
+                    "Unsupported HTTP SQL engine: {engine}"
+                )));
+            }
+        };
+        Ok(PreparedHttpEngine {
+            driver,
+            host,
+            port,
+            first_addr,
+            resolve_ms,
+            is_private,
+            ssl_mode: ssl.mode,
+            password,
+        })
+    }
+
+    fn test_http_connection(
+        &self,
+        conn: &Value,
+        explicit_password: Option<&str>,
+        is_saved_target: bool,
+        started: Instant,
+    ) -> Value {
+        let prepared = match self.prepare_http_engine(
+            conn,
+            explicit_password,
+            conn["readOnly"].as_bool().unwrap_or(true),
+            Duration::from_secs(30),
+        ) {
+            Ok(p) => p,
+            Err(mut err) => {
+                if is_saved_target {
+                    self.forget_refused_password(conn, &mut err);
+                }
+                return json!({
+                    "ok": false,
+                    "totalMs": started.elapsed().as_millis() as u64,
+                    "steps": [{
+                        "id": err.step.unwrap_or("server"),
+                        "status": "failed",
+                        "detail": err.message,
+                        "fix": err.fix.unwrap_or("unknown"),
+                    }]
+                });
+            }
+        };
+
+        let mut steps = vec![
+            json!({
+                "id": "resolve",
+                "status": "ok",
+                "ms": prepared.resolve_ms,
+                "detail": format!("{} → {}", prepared.host, prepared.first_addr.ip()),
+            }),
+            json!({
+                "id": "policy",
+                "status": "ok",
+                "ms": 0,
+                "detail": if prepared.is_private { "private" } else { "public" },
+            }),
+        ];
+
+        let ver_start = Instant::now();
+        let (encrypted, version_res) = match &prepared.driver {
+            HttpSqlDriver::D1(c) => (true, c.version()),
+            HttpSqlDriver::Libsql(c) => (prepared.ssl_mode != "disable", c.version()),
+            HttpSqlDriver::Neon(c) => (true, c.version()),
+            HttpSqlDriver::ClickHouse(c) => (c.is_secure(), c.version()),
+        };
+        let ver_ms = ver_start.elapsed().as_millis() as u64;
+
+        match version_res {
+            Ok(server_version) => {
+                steps.push(json!({
+                    "id": "tcp",
+                    "status": "ok",
+                    "ms": 0,
+                    "detail": format!("{}:{}", prepared.first_addr.ip(), prepared.port),
+                }));
+                if encrypted {
+                    steps.push(json!({
+                        "id": "tls",
+                        "status": "ok",
+                        "detail": prepared.ssl_mode,
+                    }));
+                } else {
+                    steps.push(json!({
+                        "id": "tls",
+                        "status": "skipped",
+                        "detail": prepared.ssl_mode,
+                    }));
+                }
+                steps.push(json!({
+                    "id": "auth",
+                    "status": "ok",
+                    "ms": ver_ms,
+                    "detail": conn["user"].as_str().unwrap_or(""),
+                }));
+                let ro = conn["readOnly"].as_bool().unwrap_or(true);
+                let detail = if ro {
+                    format!("{server_version} · read-only")
+                } else {
+                    server_version.clone()
+                };
+                steps.push(json!({
+                    "id": "server",
+                    "status": "ok",
+                    "ms": ver_ms,
+                    "detail": detail,
+                }));
+                if is_saved_target {
+                    self.keep_asked_password(conn, prepared.password.as_deref());
+                }
+                json!({
+                    "ok": true,
+                    "totalMs": started.elapsed().as_millis() as u64,
+                    "serverVersion": server_version,
+                    "steps": steps,
+                })
+            }
+            Err(mut err) => {
+                if is_saved_target {
+                    self.forget_refused_password(conn, &mut err);
+                }
+                steps.push(json!({
+                    "id": err.step.unwrap_or("server"),
+                    "status": "failed",
+                    "detail": err.message,
+                    "fix": err.fix.unwrap_or("unknown"),
+                }));
+                json!({
+                    "ok": false,
+                    "totalMs": started.elapsed().as_millis() as u64,
+                    "steps": steps,
+                })
+            }
+        }
     }
 
     fn import_readable(&self, source: &str, file: &Path) -> bool {
@@ -1417,6 +2103,107 @@ impl SqlService {
             "ok": ok,
             "count": if ok { count } else { 0 },
         })
+    }
+}
+
+enum HttpSqlDriver {
+    D1(D1Client),
+    Libsql(LibsqlClient),
+    Neon(NeonClient),
+    ClickHouse(ClickHouseClient),
+}
+
+struct PreparedHttpEngine {
+    driver: HttpSqlDriver,
+    host: String,
+    port: u16,
+    first_addr: SocketAddr,
+    resolve_ms: u64,
+    is_private: bool,
+    ssl_mode: String,
+    password: Option<String>,
+}
+
+fn is_http_sql_engine(engine: &str) -> bool {
+    matches!(engine, "d1" | "libsql" | "neon" | "clickhouse")
+}
+
+fn http_endpoint_for(conn: &Value) -> Result<(String, u16, bool, SslConfig), SqlDriverError> {
+    let engine = conn["engine"].as_str().unwrap_or("");
+    let ssl_obj = conn.get("ssl").and_then(Value::as_object);
+    let ssl_mode = ssl_obj
+        .and_then(|s| s.get("mode"))
+        .and_then(Value::as_str)
+        .unwrap_or("verify-full")
+        .to_string();
+    let ssl = SslConfig {
+        mode: ssl_mode.clone(),
+        ca_path: ssl_obj
+            .and_then(|s| s.get("caPath"))
+            .and_then(Value::as_str)
+            .map(str::to_string),
+        cert_path: ssl_obj
+            .and_then(|s| s.get("certPath"))
+            .and_then(Value::as_str)
+            .map(str::to_string),
+        key_path: ssl_obj
+            .and_then(|s| s.get("keyPath"))
+            .and_then(Value::as_str)
+            .map(str::to_string),
+    };
+    match engine {
+        "d1" => Ok((
+            "api.cloudflare.com".to_string(),
+            443,
+            true,
+            SslConfig::default(),
+        )),
+        "neon" => {
+            let db_host = conn["host"].as_str().unwrap_or("").trim();
+            if db_host.is_empty() {
+                return Err(SqlDriverError::connect("resolve", "dns", "Host is empty."));
+            }
+            let api_host = match db_host.find('.') {
+                Some(dot) => format!("api.{}", &db_host[dot + 1..]),
+                None => db_host.to_string(),
+            };
+            Ok((api_host, 443, true, SslConfig::default()))
+        }
+        "libsql" => {
+            let host = conn["host"].as_str().unwrap_or("").trim();
+            if host.is_empty() {
+                return Err(SqlDriverError::connect("resolve", "dns", "Host is empty."));
+            }
+            let secure = ssl_mode != "disable";
+            let port = conn["port"]
+                .as_u64()
+                .and_then(valid_port)
+                .unwrap_or(if secure { 443 } else { 8080 });
+            let libsql_ssl = SslConfig {
+                mode: if secure {
+                    "verify-full".to_string()
+                } else {
+                    "disable".to_string()
+                },
+                ..Default::default()
+            };
+            Ok((host.to_string(), port, secure, libsql_ssl))
+        }
+        "clickhouse" => {
+            let host = conn["host"].as_str().unwrap_or("").trim();
+            if host.is_empty() {
+                return Err(SqlDriverError::connect("resolve", "dns", "Host is empty."));
+            }
+            let secure = ssl_mode != "disable";
+            let port = conn["port"]
+                .as_u64()
+                .and_then(valid_port)
+                .unwrap_or(if secure { 8443 } else { 8123 });
+            Ok((host.to_string(), port, secure, ssl))
+        }
+        _ => Err(SqlDriverError::sql(format!(
+            "Unsupported HTTP SQL engine: {engine}"
+        ))),
     }
 }
 
@@ -2377,13 +3164,26 @@ Match host other
     }
 
     #[test]
-    fn a_test_through_ssh_or_d1_says_it_is_unsupported() {
+    fn a_test_through_ssh_says_it_is_unsupported_and_d1_needs_a_token() {
         let user_data = env::temp_dir().join(format!("lingua-sql-hop-{}", generate_uuid_v4()));
         let svc = free_service(&user_data);
         let mut tunnelled = postgres("Tunnel");
         tunnelled["host"] = json!("db.invalid");
         tunnelled["ssh"] =
             json!({ "host": "bastion.invalid", "port": 22, "user": "me", "auth": "agent" });
+        let ssh_res = svc
+            .handle_invoke("sql-db:test", &[json!({ "draft": tunnelled })])
+            .unwrap()
+            .unwrap();
+        assert_eq!(ssh_res["ok"], false);
+        assert!(
+            ssh_res["steps"][0]["detail"]
+                .as_str()
+                .unwrap()
+                .contains("not supported"),
+            "{ssh_res}"
+        );
+
         let d1 = json!({
             "engine": "d1",
             "name": "D1",
@@ -2393,15 +3193,267 @@ Match host other
                 "databaseId": "11111111-2222-3333-4444-555555555555"
             }
         });
-        for draft in [tunnelled, d1] {
-            let result = svc
-                .handle_invoke("sql-db:test", &[json!({ "draft": draft })])
+        let d1_res = svc
+            .handle_invoke("sql-db:test", &[json!({ "draft": d1 })])
+            .unwrap()
+            .unwrap();
+        assert_eq!(d1_res["ok"], false);
+        assert_eq!(d1_res["steps"][0]["fix"], "password-needed", "{d1_res}");
+        let _ = fs::remove_dir_all(&user_data);
+    }
+
+    #[test]
+    fn http_sql_engines_execute_paginate_introspect_edit_and_enforce_policy() {
+        use std::io::{BufRead, BufReader, Read, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = thread::spawn(move || {
+            for stream_res in listener.incoming() {
+                let Ok(mut stream) = stream_res else { break };
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut req_line = String::new();
+                if reader.read_line(&mut req_line).unwrap_or(0) == 0 {
+                    break;
+                }
+                let path = req_line
+                    .split_whitespace()
+                    .nth(1)
+                    .unwrap_or("/")
+                    .to_string();
+                let mut content_len = 0usize;
+                let mut auth_header = String::new();
+                let mut line = String::new();
+                loop {
+                    line.clear();
+                    if reader.read_line(&mut line).unwrap_or(0) == 0 {
+                        break;
+                    }
+                    let trimmed = line.trim_end_matches(['\r', '\n']);
+                    if trimmed.is_empty() {
+                        break;
+                    }
+                    if let Some((k, v)) = trimmed.split_once(':') {
+                        if k.trim().eq_ignore_ascii_case("content-length") {
+                            content_len = v.trim().parse().unwrap_or(0);
+                        } else if k.trim().eq_ignore_ascii_case("authorization") {
+                            auth_header = v.trim().to_string();
+                        }
+                    }
+                }
+                let mut body = vec![0u8; content_len];
+                if content_len > 0 {
+                    let _ = reader.read_exact(&mut body);
+                }
+                let body_str = String::from_utf8_lossy(&body).into_owned();
+                if path == "/__stop" {
+                    let _ = stream.write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok",
+                    );
+                    break;
+                }
+                let (status, resp_body) = if path.starts_with("/v2/pipeline") {
+                    if auth_header != "Bearer secret-tok" {
+                        (401, "unauthorized".to_string())
+                    } else {
+                        let parsed: Value = serde_json::from_str(&body_str).unwrap();
+                        let req0 = &parsed["requests"][0];
+                        let sql = req0["stmt"]["sql"].as_str().unwrap_or("");
+                        if sql.contains("sqlite_version") {
+                            (
+                                200,
+                                json!({ "baton": null, "base_url": null, "results": [
+                                    { "type": "ok", "response": { "type": "execute", "result": {
+                                        "cols": [{ "name": "v", "decltype": "TEXT" }],
+                                        "rows": [[{ "type": "text", "value": "3.46.0" }]],
+                                        "affected_row_count": 0
+                                    } } },
+                                    { "type": "ok", "response": { "type": "close" } }
+                                ] })
+                                .to_string(),
+                            )
+                        } else {
+                            let big = "a".repeat(60_000);
+                            let rows: Vec<Value> = (0..8)
+                                .map(|i| json!([{ "type": "integer", "value": i.to_string() }, { "type": "text", "value": big }]))
+                                .collect();
+                            (
+                                200,
+                                json!({ "baton": null, "base_url": null, "results": [
+                                    { "type": "ok", "response": { "type": "execute", "result": {
+                                        "cols": [{ "name": "id", "decltype": "INTEGER" }, { "name": "blob_txt", "decltype": "TEXT" }],
+                                        "rows": rows,
+                                        "affected_row_count": 0
+                                    } } },
+                                    { "type": "ok", "response": { "type": "close" } }
+                                ] })
+                                .to_string(),
+                            )
+                        }
+                    }
+                } else {
+                    // ClickHouse endpoint
+                    if body_str.contains("SELECT 1") {
+                        (200, "{\"1\":1}\n".to_string())
+                    } else if body_str.contains("SELECT version()") {
+                        (200, "{\"v\":\"24.10\"}\n".to_string())
+                    } else if body_str.starts_with("EXPLAIN ESTIMATE") {
+                        (200, "{\"rows\":\"77\"}\n".to_string())
+                    } else {
+                        (200, "[\"n\"]\n[\"UInt32\"]\n[99]\n".to_string())
+                    }
+                };
+                let raw = format!(
+                    "HTTP/1.1 {status} OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{resp_body}",
+                    resp_body.len()
+                );
+                let _ = stream.write_all(raw.as_bytes());
+                let _ = stream.flush();
+            }
+        });
+
+        let user_data = env::temp_dir().join(format!("lingua-sql-http-{}", generate_uuid_v4()));
+        let svc = free_service(&user_data);
+
+        // Save local libSQL over plain HTTP (allowed on loopback) without password yet.
+        let libsql_saved = svc
+            .handle_invoke(
+                "sql-db:save",
+                &[json!({
+                    "engine": "libsql",
+                    "name": "Local sqld",
+                    "host": "127.0.0.1",
+                    "port": addr.port(),
+                    "ssl": { "mode": "disable" },
+                    "readOnly": false,
+                    "passwordMode": "session"
+                })],
+            )
+            .unwrap()
+            .unwrap();
+        let libsql_id = libsql_saved["connection"]["id"].clone();
+
+        // Missing password -> password-needed.
+        let missing_pw = svc
+            .handle_invoke("sql-db:test", &[json!({ "connectionId": libsql_id })])
+            .unwrap()
+            .unwrap();
+        assert_eq!(missing_pw["ok"], false);
+        assert_eq!(missing_pw["steps"][0]["fix"], "password-needed");
+
+        // Wrong session password -> auth failure forgets session password and returns password-needed.
+        svc.handle_invoke(
+            "sql-db:session-password",
+            &[libsql_id.clone(), json!("wrong")],
+        )
+        .unwrap()
+        .unwrap();
+        let bad_pw = svc
+            .handle_invoke("sql-db:test", &[json!({ "connectionId": libsql_id })])
+            .unwrap()
+            .unwrap();
+        assert_eq!(bad_pw["ok"], false);
+        assert_eq!(
+            bad_pw["steps"].as_array().unwrap().last().unwrap()["fix"],
+            "password-needed"
+        );
+
+        // Good session password -> test succeeds, execute paginates >256 KiB via sql-db:fetch.
+        svc.handle_invoke(
+            "sql-db:session-password",
+            &[libsql_id.clone(), json!("secret-tok")],
+        )
+        .unwrap()
+        .unwrap();
+        let ok_test = svc
+            .handle_invoke("sql-db:test", &[json!({ "connectionId": libsql_id })])
+            .unwrap()
+            .unwrap();
+        assert_eq!(ok_test["ok"], true, "{ok_test}");
+        assert_eq!(ok_test["serverVersion"], "libSQL (SQLite 3.46.0)");
+
+        let paged = svc
+            .handle_invoke(
+                "sql-db:execute",
+                &[
+                    json!("ls1"),
+                    libsql_id.clone(),
+                    json!("SELECT id, blob_txt FROM big"),
+                    json!({ "timeoutMs": 5000 }),
+                ],
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(paged["status"], "too-large", "{paged}");
+        assert_eq!(paged["hasMore"], true);
+        let mut total = paged["rows"].as_array().unwrap().len();
+        loop {
+            let next = svc
+                .handle_invoke(
+                    "sql-db:fetch",
+                    &[json!("ls1"), json!(10), json!(MAX_PAGE_BYTES)],
+                )
                 .unwrap()
                 .unwrap();
-            assert_eq!(result["ok"], false);
-            let detail = result["steps"][0]["detail"].as_str().unwrap();
-            assert!(detail.contains("not supported"), "{result}");
+            total += next["rows"].as_array().unwrap().len();
+            if next["done"] == true {
+                break;
+            }
         }
+        assert_eq!(total, 8);
+
+        // ClickHouse test + execute + estimate.
+        let ch_saved = svc
+            .handle_invoke(
+                "sql-db:save",
+                &[json!({
+                    "engine": "clickhouse",
+                    "name": "Local CH",
+                    "host": "127.0.0.1",
+                    "port": addr.port(),
+                    "ssl": { "mode": "disable" },
+                    "readOnly": true,
+                    "passwordMode": "none"
+                })],
+            )
+            .unwrap()
+            .unwrap();
+        let ch_id = ch_saved["connection"]["id"].clone();
+        let ch_test = svc
+            .handle_invoke("sql-db:test", &[json!({ "connectionId": ch_id })])
+            .unwrap()
+            .unwrap();
+        assert_eq!(ch_test["ok"], true, "{ch_test}");
+        assert_eq!(ch_test["serverVersion"], "ClickHouse 24.10");
+        let ch_est = svc
+            .handle_invoke(
+                "sql-db:estimate",
+                &[ch_id.clone(), json!("SELECT * FROM t")],
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(ch_est, 77);
+        let ch_run = svc
+            .handle_invoke(
+                "sql-db:execute",
+                &[
+                    json!("ch1"),
+                    ch_id,
+                    json!("SELECT n FROM t"),
+                    json!({ "timeoutMs": 5000 }),
+                ],
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(ch_run["status"], "success", "{ch_run}");
+        assert_eq!(ch_run["rows"][0]["n"], 99);
+
+        if let Ok(mut s) = TcpStream::connect(addr) {
+            let _ = s.write_all(b"GET /__stop HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n");
+        }
+        server.join().unwrap();
+        svc.stop_all();
         let _ = fs::remove_dir_all(&user_data);
     }
 
