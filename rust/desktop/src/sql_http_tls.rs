@@ -60,7 +60,26 @@ fn read_certificates(path: &str, what: &str) -> Result<Vec<CertificateDer<'stati
     Ok(certs)
 }
 
+/// Refuses TLS settings no connection may be opened with, as `sslProblem` does in
+/// `src/shared/sqlConnections.ts`. ClickHouse is the only engine here that takes them.
+pub fn check_settings(ssl: &SslConfig) -> Result<(), SqlDriverError> {
+    if ssl.mode == "disable" {
+        return Ok(());
+    }
+    // Without the host name, the public roots would accept anyone's certificate.
+    if ssl.mode == "verify-ca" && ssl.ca_path.is_none() {
+        let message = "verify-ca needs a CA file. Choose one, or use verify-full.";
+        return Err(tls_error("tls-ca-needed", message));
+    }
+    if ssl.cert_path.is_some() != ssl.key_path.is_some() {
+        let message = "Choose both the client certificate and its key, or neither.";
+        return Err(tls_error("tls-client-pair", message));
+    }
+    Ok(())
+}
+
 fn client_config(ssl: &SslConfig) -> Result<ClientConfig, SqlDriverError> {
+    check_settings(ssl)?;
     let mut roots = RootCertStore::empty();
     let mut own = Vec::new();
     if let Some(path) = &ssl.ca_path {
@@ -518,15 +537,15 @@ mod tests {
             );
             assert_eq!(outcome(wrong_name, "verify-ca", &ca), connected);
         }
-        for mode in ["verify-full", "verify-ca"] {
+        for (mode, without_ca) in [
+            ("verify-full", "tls-untrusted"),
+            ("verify-ca", "tls-ca-needed"),
+        ] {
             assert_eq!(
                 outcome("db.internal", mode, &other_ca),
                 refused("tls-untrusted")
             );
-            assert_eq!(
-                outcome("db.internal", mode, &None),
-                refused("tls-untrusted")
-            );
+            assert_eq!(outcome("db.internal", mode, &None), refused(without_ca));
         }
         assert_eq!(outcome("other.internal", "require", &None), connected);
 
@@ -562,7 +581,7 @@ mod tests {
         let stolen_port = Fixture::serve_certificate(served, &other);
         for mode in ["verify-full", "verify-ca"] {
             assert_eq!(outcome("db.internal", port, mode, &own), connected);
-            for ca in [&renewed, &stranger, &None] {
+            for ca in [&renewed, &stranger] {
                 let result = outcome("db.internal", port, mode, ca);
                 assert_eq!(result, refused("tls-untrusted"), "{mode} {ca:?}");
             }
@@ -605,6 +624,9 @@ mod tests {
         assert_eq!(open(&cert, &other).unwrap_err(), Some("tls"));
         let raw = Some(raw.to_string_lossy().into_owned());
         assert_eq!(open(&raw, &own).unwrap_err(), Some("tls"));
+        for (cert, key) in [(&cert, &None), (&None, &own)] {
+            assert_eq!(open(cert, key).unwrap_err(), Some("tls"));
+        }
         let _ = fs::remove_dir_all(&fixture.dir);
     }
 }

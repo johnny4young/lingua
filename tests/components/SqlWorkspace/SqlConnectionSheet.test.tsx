@@ -181,6 +181,116 @@ describe('SqlConnectionSheet', () => {
     expect(screen.getByTestId('sql-connection-ssl-hint').textContent).toMatch(/SQL Server also checks the host name/);
   });
 
+  it('holds a pasted verify-ca URL until it has a CA file, except on SQL Server', async () => {
+    const user = userEvent.setup();
+    renderSheet();
+    const save = screen.getByTestId('sql-connection-save') as HTMLButtonElement;
+    const hint = () => screen.getByTestId('sql-connection-ssl-hint').textContent;
+    await user.click(screen.getByTestId('sql-connection-url'));
+    await user.paste('postgres://app@db.example.com/orders?sslmode=verify-ca');
+    expect(hint()).toBe('verify-ca needs a CA file. Choose one, or use verify-full.');
+    expect(save.disabled).toBe(true);
+    expect((screen.getByTestId('sql-connection-test') as HTMLButtonElement).disabled).toBe(true);
+    const ca = screen.getByTestId('sql-connection-file-ca');
+    expect(ca.getAttribute('aria-describedby')).toBe(screen.getByTestId('sql-connection-ssl-hint').id);
+
+    db.pickFile!.mockResolvedValue({ canceled: false, path: '/certs/ca.pem' });
+    await user.click(ca);
+    await waitFor(() => expect(save.disabled).toBe(false));
+    expect(hint()).toMatch(/against your CA file, not the host name/);
+    expect(ca.getAttribute('aria-describedby')).toBeNull();
+    await user.click(save);
+    await waitFor(() => expect(db.save).toHaveBeenCalledWith(expect.objectContaining({ ssl: { mode: 'verify-ca', caPath: '/certs/ca.pem' } }), undefined, undefined, undefined));
+
+    await user.click(screen.getByTestId('sql-connection-engine-sqlserver'));
+    await user.type(screen.getByTestId('sql-connection-host'), 'db.example.com');
+    await user.click(screen.getByTestId('sql-connection-ssl-verify-ca'));
+    expect(save.disabled).toBe(false);
+  });
+
+  it('opens a connection saved with half a client certificate, and lets either file be chosen or removed', async () => {
+    const user = userEvent.setup();
+    renderSheet({ kind: 'edit', connection: saved({ ssl: { certPath: '/certs/client.pem', mode: 'require' } }) });
+    const save = screen.getByTestId('sql-connection-save') as HTMLButtonElement;
+    const hint = screen.getByTestId('sql-connection-ssl-hint');
+    expect(screen.getByTestId('sql-connection-file-cert').textContent).toBe('client.pem');
+    expect(hint.textContent).toBe('Choose both the client certificate and its key, or neither.');
+    expect(screen.getByTestId('sql-connection-file-key').getAttribute('aria-describedby')).toBe(hint.id);
+    expect((screen.getByTestId('sql-connection-test') as HTMLButtonElement).disabled).toBe(true);
+    expect(save.disabled).toBe(false);
+
+    db.pickFile!.mockResolvedValue({ canceled: false, path: '/certs/client.key' });
+    await user.click(screen.getByTestId('sql-connection-file-key'));
+    await waitFor(() => expect((screen.getByTestId('sql-connection-test') as HTMLButtonElement).disabled).toBe(false));
+    await user.click(screen.getByRole('button', { name: 'Remove client.pem' }));
+    expect(save.disabled).toBe(true);
+    await user.click(screen.getByRole('button', { name: 'Remove client.key' }));
+    expect(save.disabled).toBe(false);
+  });
+
+  it('says a password is kept only while the connection still points at the same target', async () => {
+    const user = userEvent.setup();
+    renderSheet({ kind: 'edit', connection: saved({ ssl: { mode: 'verify-ca' } }) });
+    const placeholder = () => (screen.getByTestId('sql-connection-password') as HTMLInputElement).placeholder;
+    const kept = placeholder();
+    expect(kept).not.toBe('');
+    await user.type(screen.getByTestId('sql-connection-name'), '-eu');
+    expect(placeholder()).toBe(kept);
+
+    // Both fixes for the missing CA file change who the password goes to.
+    await user.click(screen.getByTestId('sql-connection-ssl-verify-full'));
+    expect(placeholder()).toBe('');
+    await user.click(screen.getByTestId('sql-connection-ssl-verify-ca'));
+    expect(placeholder()).toBe(kept);
+    db.pickFile!.mockResolvedValue({ canceled: false, path: '/certs/ca.pem' });
+    await user.click(screen.getByTestId('sql-connection-file-ca'));
+    await waitFor(() => expect(placeholder()).toBe(''));
+    await user.click(screen.getByRole('button', { name: 'Remove ca.pem' }));
+    expect(placeholder()).toBe(kept);
+  });
+
+  it('renames a connection saved with a TLS problem and marks it prod, but does not test it or save another problem', async () => {
+    const user = userEvent.setup();
+    renderSheet({ kind: 'edit', connection: saved({ ssl: { mode: 'verify-ca' } }) });
+    const save = screen.getByTestId('sql-connection-save') as HTMLButtonElement;
+    const hint = () => screen.getByTestId('sql-connection-ssl-hint').textContent;
+    expect(save.disabled).toBe(false);
+    expect((screen.getByTestId('sql-connection-test') as HTMLButtonElement).disabled).toBe(true);
+    expect(hint()).toMatch(/verify-ca needs a CA file/);
+
+    // Half a client certificate on top is a new problem, not the saved one.
+    db.pickFile!.mockResolvedValue({ canceled: false, path: '/certs/client.pem' });
+    await user.click(screen.getByTestId('sql-connection-file-cert'));
+    await waitFor(() => expect(save.disabled).toBe(true));
+    await user.click(screen.getByRole('button', { name: 'Remove client.pem' }));
+    await user.click(screen.getByTestId('sql-connection-engine-mysql'));
+    await user.type(screen.getByTestId('sql-connection-host'), 'db.internal');
+    await user.click(screen.getByTestId('sql-connection-ssl-verify-ca'));
+    expect(save.disabled).toBe(true);
+    await user.click(screen.getByTestId('sql-connection-engine-postgres'));
+    await user.type(screen.getByTestId('sql-connection-host'), 'db.internal');
+    await user.click(screen.getByTestId('sql-connection-ssl-verify-ca'));
+
+    const name = screen.getByTestId('sql-connection-name');
+    await user.clear(name);
+    await user.type(name, 'orders-eu');
+    await user.click(screen.getByTestId('sql-connection-env-prod'));
+    await user.click(save);
+    await waitFor(() =>
+      expect(db.save).toHaveBeenCalledWith(expect.objectContaining({ name: 'orders-eu', env: 'prod', readOnly: true, ssl: { mode: 'verify-ca' } }), 'c_1', undefined, undefined)
+    );
+  });
+
+  it('keeps the keyboard in the sheet after a file is removed', async () => {
+    const user = userEvent.setup();
+    const { onClose } = renderSheet({ kind: 'edit', connection: saved({ ssl: { mode: 'verify-full', caPath: '/certs/ca.pem' } }) });
+    screen.getByRole('button', { name: 'Remove ca.pem' }).focus();
+    await user.keyboard('{Enter}');
+    expect(document.activeElement).toBe(screen.getByTestId('sql-connection-file-ca'));
+    await user.keyboard('{Escape}');
+    expect(onClose).toHaveBeenCalledOnce();
+  });
+
   it('opens production read-only unless the switch was changed by hand', async () => {
     const user = userEvent.setup();
     renderSheet();

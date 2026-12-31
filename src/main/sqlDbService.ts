@@ -12,7 +12,7 @@ import { realpathSync } from 'node:fs';
 import path from 'node:path';
 import type { LicenseTier } from '../shared/license';
 import { dbConnectionCeilingForTier } from '../shared/entitlements';
-import { connectionSecretId, httpEndpoint, isFileSqlEngine, sameSshTarget, type SqlConnectionDraft, type SqlConnectionSsh, type SqlConnectionV1 } from '../shared/sqlConnections';
+import { connectionSecretId, httpEndpoint, isFileSqlEngine, sameConnectionTarget, sameSshTarget, SSL_PROBLEM_MESSAGE, sslProblem, type SqlConnectionDraft, type SqlConnectionSsh, type SqlConnectionV1 } from '../shared/sqlConnections';
 import {
   closedSqlResult,
   failedRun,
@@ -121,24 +121,6 @@ function realFile(file: string): string {
       return file;
     }
   }
-}
-
-/** A saved password belongs to one target; another host, user or TLS mode must be given it again. */
-function sameTarget(a: SqlConnectionDraft, b: SqlConnectionDraft): boolean {
-  return (
-    a.engine === b.engine &&
-    a.host === b.host &&
-    a.port === b.port &&
-    a.database === b.database &&
-    a.user === b.user &&
-    a.path === b.path &&
-    a.d1?.accountId === b.d1?.accountId &&
-    a.d1?.databaseId === b.d1?.databaseId &&
-    a.ssl?.mode === b.ssl?.mode &&
-    a.ssl?.caPath === b.ssl?.caPath &&
-    // A tunnel decides which machine answers for the database host.
-    sameSshTarget(a.ssh, b.ssh)
-  );
 }
 
 export function createSqlDbService(deps: SqlDbServiceDeps) {
@@ -264,6 +246,9 @@ export function createSqlDbService(deps: SqlDbServiceDeps) {
     explicitSsh?: string
   ): Promise<{ config: HostSessionConfig; resolved: Awaited<ReturnType<typeof resolve>> }> {
     if (pathProblem(entry)) throw new GuardError('blocked-target', 'blocked-path', 'This file is in a protected folder.');
+    // Before the lookup, the keychain and the tunnel, so nothing leaves for a server that cannot be checked.
+    const tls = sslProblem(entry);
+    if (tls) throw new GuardError('connection-failed', tls, SSL_PROBLEM_MESSAGE[tls]);
     const resolved = await resolve(entry);
     const endpoint = httpEndpoint(entry);
     // A token over plain HTTP stays on this machine or the local network.
@@ -358,7 +343,7 @@ export function createSqlDbService(deps: SqlDbServiceDeps) {
         const value = memory.get(entry.id);
         if (!keepOnSuccess.has(id) || value === undefined || value !== used) continue;
         keepOnSuccess.delete(id);
-        if (!current || !sameTarget(current, entry)) continue;
+        if (!current || !sameConnectionTarget(current, entry)) continue;
         if ((await deps.secrets.set(id, value)).ok) memory.delete(entry.id);
       }
     });
@@ -426,7 +411,7 @@ export function createSqlDbService(deps: SqlDbServiceDeps) {
     const before = id === undefined ? null : await deps.catalog.get(id);
     if (id !== undefined && !before) return { ok: false, reason: 'not-found' };
     // The old password goes before the new target is saved, so no run can pair the two.
-    if (before && secret === undefined && !sameTarget(before, draft)) {
+    if (before && secret === undefined && !sameConnectionTarget(before, draft)) {
       sessionPasswords.delete(before.id);
       await deps.secrets.delete(connectionSecretId(before.id));
     }
@@ -561,7 +546,9 @@ export function createSqlDbService(deps: SqlDbServiceDeps) {
                   : 'policy'
                 : guard.fix?.startsWith('ssh-')
                   ? 'ssh'
-                  : 'auth';
+                  : guard.fix?.startsWith('tls-')
+                    ? 'tls'
+                    : 'auth';
         steps.push({ id, status: 'failed', detail: guard.message, ...(guard.fix ? { fix: guard.fix } : {}) });
         return done(false);
       }
