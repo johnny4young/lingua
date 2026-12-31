@@ -2823,6 +2823,12 @@ pub(crate) mod tests {
                 &pg_err_payload("ERROR", "0A000", "COPY aborted"),
             );
             write_pg_frame(&mut s, b'Z', b"I");
+            // Handle the follow-up Sync from sync_and_drain so Windows does not RST before the read.
+            let (tag3, _) = read_pg_tagged(&mut s);
+            if tag3 == b'S' {
+                write_pg_frame(&mut s, b'Z', b"I");
+                let _ = read_pg_tagged(&mut s); // Terminate (b'X')
+            }
         });
         let mut c = PgClient::connect(&base_config(addr, None, "disable")).unwrap();
         let err = c.start_portal("COPY t FROM STDIN", false).err().unwrap();
@@ -2928,13 +2934,12 @@ pub(crate) mod tests {
         let stop = Arc::new(AtomicBool::new(false));
         let stop_srv = Arc::clone(&stop);
         let bh_srv = thread::spawn(move || {
-            let mut conn_n = 0;
+            let hung_once = Arc::new(AtomicBool::new(false));
             while let Ok((mut s, _)) = listener.accept() {
                 if stop_srv.load(Ordering::SeqCst) {
                     break;
                 }
-                conn_n += 1;
-                let n = conn_n;
+                let hung_flag = Arc::clone(&hung_once);
                 thread::spawn(move || {
                     let mut len_buf = [0u8; 4];
                     if s.read_exact(&mut len_buf).is_err() {
@@ -2950,17 +2955,21 @@ pub(crate) mod tests {
                     write_pg_frame(&mut s, b'R', &0_i32.to_be_bytes());
                     write_pg_frame(&mut s, b'K', &[0, 0, 0, 7, 0, 0, 0, 9]);
                     write_pg_frame(&mut s, b'Z', b"I");
-                    if n == 1 {
-                        // First connection hangs forever on the query.
+                    if !hung_flag.swap(true, Ordering::SeqCst) {
+                        // First query connection hangs until fallback socket shutdown.
                         thread::park_timeout(Duration::from_secs(5));
                         return;
                     }
-                    // Second connection responds normally.
+                    // Subsequent connection completes extended protocol cleanly (avoiding Winsock RST).
                     for _ in 0..5 {
                         let _ = read_pg_tagged(&mut s);
                     }
                     write_pg_frame(&mut s, b'C', b"SELECT 0\0");
+                    let _ = read_pg_tagged(&mut s); // Close
+                    let _ = read_pg_tagged(&mut s); // Sync
+                    write_pg_frame(&mut s, b'3', &[]);
                     write_pg_frame(&mut s, b'Z', b"I");
+                    let _ = read_pg_tagged(&mut s); // Terminate
                 });
             }
         });
