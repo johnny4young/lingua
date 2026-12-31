@@ -8,8 +8,9 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import i18next from 'i18next';
-import { strToU8 } from 'fflate';
+import { strToU8, zipSync } from 'fflate';
 import { packBundle } from '../../../src/shared/projectBundle';
+import type { WryWindowLike } from '../../../src/shared/wryDesktopTransport';
 
 const { importProjectBundle, exportProjectBundle } = vi.hoisted(() => ({
   importProjectBundle: vi.fn().mockResolvedValue(undefined),
@@ -91,6 +92,63 @@ describe('ProjectBundleImportOverlay', () => {
     ).toBe('malformed-zip');
     const cta = screen.getByTestId('project-bundle-import-cta') as HTMLButtonElement;
     expect(cta.disabled).toBe(true);
+  });
+
+  describe('with a name that Windows refuses', () => {
+    const originalLingua = window.lingua;
+
+    afterEach(() => {
+      window.lingua = originalLingua;
+      delete (window as WryWindowLike).__linguaDesktopBootstrap;
+    });
+
+    async function preview(platform: string, rustShell: boolean) {
+      window.lingua = { platform } as typeof window.lingua;
+      if (rustShell) (window as WryWindowLike).__linguaDesktopBootstrap = { platform };
+      render(<ProjectBundleImportOverlay onClose={vi.fn()} />);
+      const zip = zipSync({ 'index.js': strToU8('1'), 'aux.ts': strToU8('2') });
+      fireEvent.change(screen.getByTestId('project-bundle-import-file-input'), {
+        target: { files: [new File([zip], 'names.zip')] },
+      });
+      const cta = screen.getByTestId('project-bundle-import-cta') as HTMLButtonElement;
+      const reject = () => screen.queryByTestId('project-bundle-import-reject');
+      await waitFor(() => expect(reject() !== null || !cta.disabled).toBe(true));
+      return {
+        importable: !cta.disabled,
+        reason: reject()?.getAttribute('data-reason') ?? null,
+        skipped:
+          screen.queryByTestId('project-bundle-import-rejects')?.textContent?.includes('aux.ts') ??
+          false,
+      };
+    }
+
+    it('lists it as skipped in Electron on Windows', async () => {
+      expect(await preview('win32', false)).toEqual({
+        importable: true,
+        reason: null,
+        skipped: true,
+      });
+    });
+
+    it('refuses the archive in the Rust shell on Windows', async () => {
+      expect(await preview('win32', true)).toEqual({
+        importable: false,
+        reason: 'path-traversal',
+        skipped: false,
+      });
+    });
+
+    it.each([
+      ['darwin', false],
+      ['linux', true],
+      ['web', false],
+    ])('accepts it on %s (Rust shell: %s)', async (platform, rustShell) => {
+      expect(await preview(platform, rustShell)).toEqual({
+        importable: true,
+        reason: null,
+        skipped: false,
+      });
+    });
   });
 
   it('shows the reject banner when the selected file cannot be read', async () => {

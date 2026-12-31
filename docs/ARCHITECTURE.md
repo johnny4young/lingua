@@ -566,7 +566,9 @@ raw bytes through main; web reads `File.arrayBuffer()` through the FSA adapter.
 Both collectors use the shared archive budget and fail the whole export when a
 file is unreadable, a file or project is oversized, or the file-count cap or the
 limit of 32 nested folders is crossed. Silent omission is not allowed because it
-would turn a successful backup-looking artifact into data loss.
+would turn a successful backup-looking artifact into data loss. For the same
+reason a project file named `lingua-bundle.json` in the root, the name of the
+manifest, fails the export as `write-failed` in Electron and in the Rust shell.
 
 Import validates the compressed-byte cap before decoding, rejects unsafe or
 duplicate paths (compared case-insensitively, because macOS and Windows volumes
@@ -609,12 +611,17 @@ like any other name. The archives in
 
 Traversal, absolute paths, drive prefixes such as `a:b.txt`, `\`, NUL and
 repository metadata are refused on every platform, because a bundle travels
-between them. The Rust shell also refuses reserved device names, trailing dots
-or spaces and the characters Windows forbids when the import runs on Windows;
-Electron checks only `:` there. These differences remain:
+between them. When the import runs on Windows, both apps also refuse reserved
+device names, trailing dots or spaces and the characters Windows forbids;
+`tests/fixtures/project-bundle/entry-names.json` fixes the result of each name
+for both. The preview takes the platform from the bridge and recognizes the Rust
+shell by its bootstrap object, so it shows what the app that imports will do with
+an unsafe path. These differences remain:
 
-- Rust refuses the whole archive for an unsafe or oversized entry that Electron
-  skips and lists in the preview.
+- Rust refuses the whole archive for an unsafe path that Electron skips and
+  lists in the preview.
+- Rust also refuses the whole archive for an oversized entry, but the preview
+  lists it as skipped in both apps.
 - Rust also treats `.hg` and `.svn` as repository metadata, and refuses empty
   path segments that Electron ignores.
 - Electron refuses compressed data that goes on for more than 128 KiB after its
