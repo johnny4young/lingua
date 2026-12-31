@@ -1,11 +1,11 @@
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import net, { type AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { duplexPair, type Duplex } from 'node:stream';
 import tls from 'node:tls';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { CallContext } from '@electron-stagewright/host-supervisor';
 import type { SecretStore } from '../../src/main/secretStore';
 import { createConnectionCatalog } from '../../src/main/sqlConnectionCatalog';
@@ -16,7 +16,11 @@ import { SqlHostError } from '../../src/main/sqlHost/hostError';
 import { openMysql } from '../../src/main/sqlHost/mysql';
 import { openPostgres } from '../../src/main/sqlHost/postgres';
 import { openSqlServer } from '../../src/main/sqlHost/sqlserver';
-import type { SqlConnectionV1, SqlRemoteEngine } from '../../src/shared/sqlConnections';
+import type { HostSessionConfig } from '../../src/main/sqlHost/protocol';
+import { createTunnelPool } from '../../src/main/sqlHost/tunnel';
+import type { SqlConnectionV1, SqlRemoteEngine, SqlSslMode } from '../../src/shared/sqlConnections';
+import { classifyConnectError } from '../../src/shared/sqlDriver';
+import { startBastion, type Bastion } from '../integration/sshBastion';
 
 const hasOpenssl = (() => {
   try {
@@ -91,12 +95,16 @@ function tdsTransport(socket: net.Socket): Duplex {
   return server;
 }
 
+const DRIVERS = { postgres: openPostgres, mysql: openMysql, clickhouse: openClickHouse, sqlserver: openSqlServer };
+
 describe.skipIf(!hasOpenssl)('SQL connection TLS settings', () => {
   let dir = '';
   let identity: { key: Buffer; cert: Buffer };
   let trusted: string[] = [];
+  let bastion: Bastion;
 
-  beforeAll(() => {
+  beforeAll(async () => {
+    bastion = await startBastion();
     // A certificate every default client trusts, issued to a name that is not the database's.
     dir = mkdtempSync(path.join(tmpdir(), 'lingua-sql-tls-'));
     execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1', '-subj', '/CN=attacker.example', '-addext', 'subjectAltName=DNS:attacker.example', '-keyout', path.join(dir, 'key.pem'), '-out', path.join(dir, 'cert.pem')], { stdio: 'ignore' });
@@ -106,16 +114,59 @@ describe.skipIf(!hasOpenssl)('SQL connection TLS settings', () => {
   });
 
   afterAll(() => {
+    bastion.close();
     tls.setDefaultCACertificates(trusted);
     rmSync(dir, { recursive: true, force: true });
   });
 
+  /** A certificate from the test's own CA, for exactly these names. */
+  function issue(names: string) {
+    const file = (name: string) => path.join(dir, name);
+    const openssl = (...args: string[]) => execFileSync('openssl', args, { stdio: 'ignore' });
+    if (!existsSync(file('ca.pem'))) {
+      openssl('req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1', '-subj', '/CN=Lingua test CA', '-keyout', file('ca-key.pem'), '-out', file('ca.pem'));
+      openssl('req', '-newkey', 'rsa:2048', '-nodes', '-subj', '/CN=database', '-keyout', file('leaf-key.pem'), '-out', file('leaf.csr'));
+    }
+    writeFileSync(file('leaf.ext'), `subjectAltName=${names}\n`);
+    openssl('x509', '-req', '-in', file('leaf.csr'), '-CA', file('ca.pem'), '-CAkey', file('ca-key.pem'), '-CAcreateserial', '-days', '1', '-extfile', file('leaf.ext'), '-out', file('leaf.pem'));
+    return { key: readFileSync(file('leaf-key.pem')), cert: readFileSync(file('leaf.pem')) };
+  }
+
+  /** One sign-in to a server showing a certificate for `names`: how it failed, and whether the login was sent. */
+  async function signIn(engine: NetworkEngine, route: 'tunnel' | 'direct', host: string, names: string, mode: SqlSslMode) {
+    const server = await interceptor(engine, issue(names));
+    const config: HostSessionConfig = {
+      connectionId: 'c_tls',
+      engine,
+      servername: host,
+      port: server.port,
+      user: 'reader',
+      password: SECRET,
+      ssl: { mode, ...(mode === 'require' ? {} : { caPath: path.join(dir, 'ca.pem') }) },
+      readOnly: false,
+    };
+    const tunnel = route === 'tunnel' ? await createTunnelPool().acquire(bastion.ssh({ host: '127.0.0.1', port: server.port })) : null;
+    try {
+      const opened = tunnel ? DRIVERS[engine](config, tunnel.socket) : DRIVERS[engine]({ ...config, address: '127.0.0.1' });
+      const error = await opened.then(
+        () => null,
+        (reason: unknown) => reason
+      );
+      // The server hangs up on every login, so no attempt gets a session.
+      expect(error).toBeInstanceOf(Error);
+      return { fix: classifyConnectError(error).fix, loginSent: server.seen.plaintext !== '' };
+    } finally {
+      await tunnel?.release();
+      await server.close();
+    }
+  }
+
   /** A server that speaks each engine up to the sign-in and keeps what it can read inside TLS. */
-  async function interceptor(engine: NetworkEngine) {
+  async function interceptor(engine: NetworkEngine, shown = identity) {
     const seen = { connections: 0, plaintext: '' };
     const sockets = new Set<net.Socket>();
     const secure = (socket: net.Socket, transport: Duplex = socket) => {
-      const session = new tls.TLSSocket(transport as net.Socket, { isServer: true, ...identity });
+      const session = new tls.TLSSocket(transport as net.Socket, { isServer: true, ...shown });
       session.on('error', () => undefined);
       session.on('close', () => socket.destroy());
       session.on('data', (chunk: Buffer) => {
@@ -171,8 +222,7 @@ describe.skipIf(!hasOpenssl)('SQL connection TLS settings', () => {
     const unused = async () => {
       throw new Error('not a network engine');
     };
-    const drivers = { postgres: openPostgres, mysql: openMysql, clickhouse: openClickHouse, sqlserver: openSqlServer };
-    const host = createSqlHost({ ...drivers, sqlite: unused, duckdb: unused, libsql: unused, neon: unused, d1: unused } satisfies Record<SqlRemoteEngine, unknown>);
+    const host = createSqlHost({ ...DRIVERS, sqlite: unused, duckdb: unused, libsql: unused, neon: unused, d1: unused } satisfies Record<SqlRemoteEngine, unknown>);
     const handlers = host.handlers as unknown as Record<string, (...args: unknown[]) => Promise<unknown>>;
     const read: string[] = [];
     const secrets: SecretStore = {
@@ -258,5 +308,42 @@ describe.skipIf(!hasOpenssl)('SQL connection TLS settings', () => {
       dispose();
       await server.close();
     }
+  });
+
+  const LOCALHOST = 'DNS:localhost';
+  const names = [
+    { host: '10.20.30.40', cert: LOCALHOST, accepted: false },
+    { host: '10.20.30.40', cert: 'IP:10.20.30.41', accepted: false },
+    { host: '10.20.30.40', cert: 'DNS:localhost,IP:10.20.30.40', accepted: true },
+    { host: '2001:db8::5', cert: LOCALHOST, accepted: false },
+    { host: '2001:db8::5', cert: 'IP:2001:db8:0:0:0:0:0:5', accepted: true },
+    { host: 'db.example.com', cert: LOCALHOST, accepted: false },
+    { host: 'db.example.com', cert: 'DNS:db.example.com', accepted: true },
+  ];
+  // Not Postgres: the Node that runs this test refuses the IP server name it sends, before any check.
+  const identityCases = (['mysql', 'clickhouse', 'sqlserver'] as const).flatMap((engine) => (['tunnel', 'direct'] as const).flatMap((route) => names.map((name) => ({ engine, route, ...name }))));
+
+  it.each(identityCases)('$engine, $route: verify-full to $host with a certificate for $cert, accepted: $accepted', async ({ engine, route, host, cert, accepted }) => {
+    // Electron's Node leaves an IP target off the socket, unlike the Node that runs this test.
+    const connect = net.connect as (...args: unknown[]) => net.Socket;
+    const spy = vi.spyOn(net, 'connect').mockImplementation(((...args: unknown[]) => Object.assign(connect(...args), { _host: null })) as typeof net.connect);
+    try {
+      const result = await signIn(engine, route, host, cert, 'verify-full');
+      if (accepted) {
+        expect(result.loginSent).toBe(true);
+        expect(result.fix).not.toBe('tls-hostname');
+      } else expect(result).toEqual({ fix: 'tls-hostname', loginSent: false });
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it.each(['tunnel', 'direct'] as const)('mysql, %s: verify-ca checks the chain and not the name; require checks neither', async (route) => {
+    for (const host of ['10.20.30.40', 'db.example.com']) {
+      const result = await signIn('mysql', route, host, LOCALHOST, 'verify-ca');
+      expect(result.loginSent).toBe(true);
+      expect(result.fix).not.toBe('tls-hostname');
+    }
+    expect((await signIn('mysql', route, '10.20.30.40', LOCALHOST, 'require')).loginSent).toBe(true);
   });
 });

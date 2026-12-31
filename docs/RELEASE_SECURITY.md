@@ -43,8 +43,8 @@ release checklist.
   read only when `isSqlServerReadBatch` proves it is one query (anything else
   needs the typed name on read-only, production and Confirm every write
   connections), that ClickHouse's `readonly = 2` cannot be lifted from the
-  statement, that a ClickHouse certificate is checked against an IP-literal
-  host itself, that `verify-ca` without a CA file and half a client
+  statement, that a MySQL or ClickHouse certificate is checked against an
+  IP-literal host itself, directly and through a tunnel, that `verify-ca` without a CA file and half a client
   certificate are refused before any connection, that
   `prefer` falls back to plain text only when the server says it cannot do
   TLS (`tests/integration/sqlHostServerEngines.test.ts`,
