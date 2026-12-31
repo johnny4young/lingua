@@ -86,7 +86,9 @@ migration.
   `sql-db:fetch`/`sql-db:cancel`, `sql-db:introspect`, Neon/ClickHouse
   `sql-db:estimate`, and libSQL/Neon transactional `sql-db:apply-edits`), with
   Keychain/session credential lookup, `password-needed` recovery on auth
-  failure, and plain-HTTP libSQL restricted to private/local hosts.
+  failure, and plain-HTTP libSQL restricted to private/local hosts. Stop and
+  the timeout close the request's connection. ClickHouse rows are paged as they
+  arrive; the other three send an answer whole, up to 64 MiB.
 
 Known gaps against the Electron app:
 

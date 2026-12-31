@@ -18,6 +18,7 @@ mod runners;
 mod secrets_ops;
 mod sql_engine;
 mod sql_http;
+mod sql_http_tls;
 mod sql_import;
 mod sql_ops;
 mod terminal_ops;

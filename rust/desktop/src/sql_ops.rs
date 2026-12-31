@@ -1483,8 +1483,8 @@ impl SqlService {
                     "fix": "blocked-path",
                 });
             }
-            let budget = Duration::from_millis(ROW_EDIT_BUDGET_MS);
-            let prepared = match self.prepare_http_engine(&conn, None, false, budget) {
+            let mut prepared = match self.prepare_http_engine(&conn, None, false, INTROSPECT_BUDGET)
+            {
                 Ok(p) => p,
                 Err(err) => {
                     let mut out = json!({
@@ -1537,9 +1537,10 @@ impl SqlService {
                 return json!({ "ok": false, "reason": "invalid" });
             }
             let stmts = build_row_edit_statements(&table, &changes);
-            let deadline = Instant::now() + budget;
-            let apply_res = match &prepared.driver {
-                HttpSqlDriver::Libsql(client) => client.apply_edits(&stmts, deadline),
+            let apply_res = match &mut prepared.driver {
+                HttpSqlDriver::Libsql(client) => {
+                    client.apply_edits(&stmts, Duration::from_millis(ROW_EDIT_BUDGET_MS))
+                }
                 HttpSqlDriver::Neon(client) => client.apply_edits(&stmts),
                 _ => unreachable!(),
             };
@@ -2006,9 +2007,12 @@ impl HttpSqlDriver {
         control: &RunControl,
     ) -> Result<HttpQueryResult, SqlDriverError> {
         let query_id = fresh_clickhouse_query_id();
-        if let Self::ClickHouse(client) = self {
-            control.set_cancel_hook(client.make_kill_hook(query_id.clone()));
-        }
+        control.set_cancel_hook(match self {
+            Self::D1(client) => client.transport.stop_hook(),
+            Self::Libsql(client) => client.transport.stop_hook(),
+            Self::Neon(client) => client.transport.stop_hook(),
+            Self::ClickHouse(client) => client.stop_hook(query_id.clone()),
+        });
         // Stopped while it looked up the host or signed in: the statement is never sent.
         control.check()?;
         match self {
@@ -2067,7 +2071,7 @@ fn connect_http_engine(
         ));
     }
     let resolve_start = Instant::now();
-    let addrs = resolve_host_with_timeout(&host, port, DNS_LOOKUP_TIMEOUT)
+    let addrs = resolve_host_with_timeout(&host, port, DNS_LOOKUP_TIMEOUT.min(timeout))
         .map_err(|msg| SqlDriverError::connect("resolve", "dns", msg))?;
     let resolve_ms = resolve_start.elapsed().as_millis() as u64;
     if addrs.is_empty() {
@@ -2079,6 +2083,7 @@ fn connect_http_engine(
     }
     let is_private = check_http_addresses(engine, &host, secure, allow_private, &addrs)?;
     let password = password?;
+    let timeout = timeout.saturating_sub(resolve_start.elapsed());
     let first_addr = addrs[0];
     let driver = match engine {
         "d1" => {
@@ -2863,7 +2868,7 @@ mod tests {
     use std::time::UNIX_EPOCH;
 
     use crate::fs_ops::NativeDialogBackend;
-    use crate::sql_http::tests::{shutdown_mock, spawn_mock_http};
+    use crate::sql_http::tests::{read_request, shutdown_mock, spawn_mock_http};
 
     #[test]
     fn manages_sql_catalog_redacts_passwords_and_mounts_project_folders() {
@@ -3340,6 +3345,136 @@ Match host other
         assert_eq!(on_disk["connections"][1], newer);
         shutdown_mock(addr);
         server.join().unwrap();
+        let _ = fs::remove_dir_all(&user_data);
+    }
+
+    #[test]
+    fn a_table_clickhouse_denies_is_a_sql_error_and_the_password_stays() {
+        let denied = "Code: 497. DB::Exception: me: Not enough privileges. (ACCESS_DENIED)";
+        let (addr, server) = spawn_mock_http(move |_, _, body| {
+            let signing_in = body.starts_with("SELECT 1");
+            let (status, body) = if signing_in { (200, "") } else { (403, denied) };
+            (status, Vec::new(), body.to_string())
+        });
+        let user_data = env::temp_dir().join(format!("lingua-sql-deny-{}", generate_uuid_v4()));
+        let svc = free_service(&user_data);
+        let id = clickhouse_on(&svc, addr, "session");
+        svc.session_password(&[id.clone(), json!("right")]);
+        let options = json!({ "timeoutMs": 5000 });
+        let run = svc.execute(&[json!("r"), id.clone(), json!("SELECT * FROM t"), options]);
+        assert_eq!(run["status"], "sql-error", "{run}");
+        assert_eq!(run["errorMessage"], denied);
+        let explored = svc.introspect(&[id, json!({ "level": "schemas" })]);
+        assert_eq!(explored, json!({ "errorMessage": denied }));
+        assert_eq!(svc.session_secrets.lock().unwrap().len(), 1);
+        shutdown_mock(addr);
+        server.join().unwrap();
+        let _ = fs::remove_dir_all(&user_data);
+    }
+
+    /// Holds every request that contains `held` until the client leaves, and reports each step.
+    fn spawn_holding_server(held: &'static str) -> (SocketAddr, mpsc::Receiver<String>) {
+        use std::io::{BufReader, Read, Write};
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (seen_tx, seen) = mpsc::channel();
+        thread::spawn(move || {
+            while let Ok((stream, _)) = listener.accept() {
+                let seen_tx = seen_tx.clone();
+                thread::spawn(move || {
+                    let mut reader = BufReader::new(stream);
+                    let Some((_, _, body)) = read_request(&mut reader) else {
+                        return;
+                    };
+                    let holds = body.contains(held);
+                    let _ = seen_tx.send(if holds { "held".to_string() } else { body });
+                    if holds {
+                        let _ = reader.read(&mut [0u8; 1]);
+                        let _ = seen_tx.send("client left".to_string());
+                    } else {
+                        let answer =
+                            b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                        let _ = reader.get_mut().write_all(answer);
+                    }
+                });
+            }
+        });
+        (addr, seen)
+    }
+
+    #[test]
+    fn stop_and_the_timeout_close_the_connection_of_a_statement_already_sent() {
+        let user_data = env::temp_dir().join(format!("lingua-sql-left-{}", generate_uuid_v4()));
+        let svc = free_service(&user_data);
+        let wait = Duration::from_secs(5);
+        for (engine, timeout_ms, status) in [
+            ("libsql", 30_000, "cancelled"),
+            ("clickhouse", 30_000, "cancelled"),
+            ("libsql", 1_000, "timeout"),
+        ] {
+            let (addr, seen) = spawn_holding_server("INSERT");
+            let draft = json!({ "engine": engine, "name": "Db", "host": "127.0.0.1", "port": addr.port(),
+                "ssl": { "mode": "disable" }, "readOnly": false, "passwordMode": "none" });
+            let id = svc.save(&[draft]).unwrap()["connection"]["id"].clone();
+            let result = thread::scope(|scope| {
+                let options = json!({ "timeoutMs": timeout_ms });
+                let sql = json!("INSERT INTO t VALUES (1)");
+                let run = scope.spawn(|| svc.execute(&[json!("r"), id, sql, options]));
+                while seen.recv_timeout(wait).unwrap() != "held" {}
+                if status == "cancelled" {
+                    assert_eq!(svc.cancel(&[json!("r")])["cancelled"], true);
+                }
+                run.join().unwrap()
+            });
+            assert_eq!(result["status"], status, "{result}");
+            let mut after = vec![seen.recv_timeout(wait).unwrap()];
+            if engine == "clickhouse" {
+                after.push(seen.recv_timeout(wait).unwrap());
+                assert!(
+                    after.iter().any(|body| body.starts_with("KILL QUERY")),
+                    "{after:?}"
+                );
+            }
+            assert!(after.iter().any(|step| step == "client left"), "{after:?}");
+        }
+        let _ = fs::remove_dir_all(&user_data);
+    }
+
+    #[test]
+    fn a_clickhouse_result_of_any_size_is_paged_while_it_arrives() {
+        use std::io::{BufReader, Write};
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (left_tx, left) = mpsc::channel();
+        thread::spawn(move || {
+            while let Ok((stream, _)) = listener.accept() {
+                let mut reader = BufReader::new(stream);
+                let Some((_, _, body)) = read_request(&mut reader) else {
+                    continue;
+                };
+                let out = reader.get_mut();
+                let _ = out.write_all(b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n");
+                if !body.contains("endless") {
+                    continue;
+                }
+                let _ = out.write_all(b"[\"n\"]\n[\"UInt8\"]\n");
+                // Never ends by itself, so a client that reads it whole never answers.
+                while out.write_all(&b"[1]\n".repeat(1_000)).is_ok() {}
+                let _ = left_tx.send(());
+            }
+        });
+        let user_data = env::temp_dir().join(format!("lingua-sql-flow-{}", generate_uuid_v4()));
+        let svc = free_service(&user_data);
+        let id = clickhouse_on(&svc, addr, "none");
+        let options = json!({ "timeoutMs": 20_000 });
+        let page = svc.execute(&[json!("r"), id, json!("SELECT n FROM endless"), options]);
+        assert_eq!(page["status"], "too-large", "{}", page["errorMessage"]);
+        assert!(page["phases"]["fetchMs"].is_number());
+        let next = svc.fetch(&[json!("r"), json!(100), json!(MAX_PAGE_BYTES)]);
+        assert_eq!(next["rows"].as_array().unwrap().len(), 100);
+        assert_eq!(next["done"], false);
+        svc.close_run(&[json!("r")]);
+        left.recv_timeout(Duration::from_secs(5)).unwrap();
         let _ = fs::remove_dir_all(&user_data);
     }
 

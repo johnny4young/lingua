@@ -1950,11 +1950,13 @@ dependencies = [
  "regex",
  "rfd",
  "rusqlite",
+ "rustls",
  "serde_json",
  "sha2 0.10.9",
  "tao",
  "ureq",
  "url",
+ "webpki-roots",
  "wry",
  "zip",
 ]

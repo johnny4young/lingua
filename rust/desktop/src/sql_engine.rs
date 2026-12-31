@@ -2016,10 +2016,6 @@ impl RunControl {
         }
     }
 
-    fn clear_cancel_hook(&self) {
-        *self.cancel_hook.lock().expect("run cancel hook") = None;
-    }
-
     /// Ends the timeout: the run has its first page, or was cancelled.
     fn settle(&self) {
         *self.settled.lock().expect("run settled") = true;
@@ -2265,7 +2261,6 @@ pub struct RegisteredRun<'a> {
 
 impl Drop for RegisteredRun<'_> {
     fn drop(&mut self) {
-        self.control.clear_cancel_hook();
         let mut state = self.manager.state.lock().expect("sql run state mutex");
         state.take_inflight(&self.id, &self.control);
     }
@@ -2284,6 +2279,51 @@ impl Drop for EditTurn<'_> {
             *edits -= 1;
             if *edits == 0 {
                 state.edits.remove(&self.connection_id);
+            }
+        }
+    }
+}
+
+type RowPage = (Vec<Value>, usize, bool);
+
+struct HttpFirstPage {
+    columns: Vec<Value>,
+    affected_rows: Option<u64>,
+    phases: Value,
+    page: RowPage,
+}
+
+struct HttpRowPager {
+    rows: crate::sql_http::HttpRows,
+    pending: Option<Value>,
+}
+
+impl HttpRowPager {
+    fn page(&mut self, limit: usize, max_bytes: usize) -> Result<RowPage, SqlDriverError> {
+        let mut next_row = || self.rows.next().transpose();
+        read_page(&mut next_row, &mut self.pending, limit, max_bytes)
+    }
+
+    /// Answers `fetch` until the rows end or the run is closed.
+    fn serve(mut self, commands: &mpsc::Receiver<StreamCommand>, control: &RunControl) {
+        while let Ok(StreamCommand::Fetch {
+            limit,
+            max_bytes,
+            reply,
+        }) = commands.recv()
+        {
+            let page = self.page(limit, max_bytes);
+            let answer = match page {
+                _ if control.is_stopped() => closed_sql_result(),
+                Ok((rows, bytes, done)) => json!({ "rows": rows, "done": done, "bytes": bytes }),
+                Err(err) => {
+                    json!({ "rows": [], "done": true, "bytes": 0, "errorMessage": err.message })
+                }
+            };
+            let done = answer["done"] == true;
+            let _ = reply.send(answer);
+            if done {
+                break;
             }
         }
     }
@@ -2354,122 +2394,84 @@ impl SqlRunManager {
         let watchdog = Arc::clone(&run.control);
         thread::spawn(move || watchdog.time_out_after(Duration::from_millis(timeout_ms)));
 
-        type HttpOutcome = Result<crate::sql_http::HttpQueryResult, SqlDriverError>;
-        let result_slot: Arc<(Mutex<Option<HttpOutcome>>, Condvar)> =
-            Arc::new((Mutex::new(None), Condvar::new()));
-        let worker_slot = Arc::clone(&result_slot);
-        let worker_ctrl = Arc::clone(&run.control);
+        let (page_tx, page_rx) = mpsc::sync_channel(1);
+        let (cmd_tx, cmd_rx) = mpsc::sync_channel::<StreamCommand>(4);
+        let control = Arc::clone(&run.control);
         thread::spawn(move || {
-            let outcome = work(&worker_ctrl);
-            let (lock, cv) = &*worker_slot;
-            *lock.lock().expect("http result slot") = Some(outcome);
-            cv.notify_all();
-            worker_ctrl.settle();
+            let answer = work(&control).and_then(|answer| {
+                let fetching = Instant::now();
+                let mut rows = HttpRowPager {
+                    rows: answer.rows,
+                    pending: None,
+                };
+                let page = rows.page(MAX_RESULT_ROWS, MAX_RESULT_PREVIEW_BYTES)?;
+                let fetch_ms = answer
+                    .streamed
+                    .then(|| fetching.elapsed().as_secs_f64() * 1000.0);
+                let first = HttpFirstPage {
+                    columns: answer.columns,
+                    affected_rows: answer.affected_rows,
+                    phases: build_phases(None, answer.execute_ms, fetch_ms),
+                    page,
+                };
+                Ok((first, rows))
+            });
+            let (first, rest) = match answer {
+                Ok((first, rows)) => (Ok(first), Some(rows)),
+                Err(err) => (Err(err), None),
+            };
+            // The send fails when the run was stopped: nobody will page the rest.
+            if page_tx.send(first).is_ok()
+                && let Some(rows) = rest
+            {
+                rows.serve(&cmd_rx, &control);
+            }
         });
 
-        let outcome = {
-            let (lock, cv) = &*result_slot;
-            let mut guard = lock.lock().expect("http result slot");
-            loop {
-                if let Some(res) = guard.take() {
-                    break res;
+        let outcome = loop {
+            match page_rx.recv_timeout(SESSION_WAIT_POLL) {
+                Ok(outcome) => break outcome,
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    if let Err(stopped) = run.control.check() {
+                        break Err(stopped);
+                    }
                 }
-                if let Err(stopped) = run.control.check() {
-                    break Err(stopped);
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    break Err(SqlDriverError::sql(
+                        "The HTTP query worker stopped unexpectedly.",
+                    ));
                 }
-                let (next, _) = cv
-                    .wait_timeout(guard, SESSION_WAIT_POLL)
-                    .expect("http result cv");
-                guard = next;
             }
         };
         run.control.settle();
-        run.control.clear_cancel_hook();
+        // A stop closes the connection, and the request then fails for that reason alone.
+        let first = outcome.map_err(|err| run.control.check().err().unwrap_or(err))?;
 
-        let query_res = outcome?;
-
-        let mut iter = query_res.rows.into_iter();
-        let mut pending_row = iter.next();
-        let mut next_row = move || -> Result<Option<Value>, rusqlite::Error> { Ok(iter.next()) };
-        let (page_rows, _bytes, done) = read_sqlite_page(
-            &mut next_row,
-            &mut pending_row,
-            MAX_RESULT_ROWS,
-            MAX_RESULT_PREVIEW_BYTES,
-        )
-        .map_err(|e| SqlDriverError::sql(e.to_string()))?;
+        let (page_rows, _bytes, done) = first.page;
         let has_more = !done;
-        let row_count = page_rows.len();
-        let duration_ms = started.elapsed().as_millis() as u64;
-
         let mut response = json!({
             "status": if has_more { "too-large" } else { "success" },
             "engine": engine,
-            "columns": query_res.columns,
+            "columns": first.columns,
+            "rowCount": page_rows.len(),
             "rows": page_rows,
-            "rowCount": row_count,
             "tooLarge": has_more,
             "rowCountIsLowerBound": has_more,
             "hasMore": has_more,
-            "durationMs": duration_ms,
-            "phases": build_phases(None, query_res.execute_ms, None),
+            "durationMs": started.elapsed().as_millis() as u64,
+            "phases": first.phases,
         });
-        if let Some(affected) = query_res.affected_rows {
+        if let Some(affected) = first.affected_rows {
             response["affectedRows"] = json!(affected);
         }
 
         if has_more {
-            let (cmd_tx, cmd_rx) = mpsc::sync_channel::<StreamCommand>(4);
             let open_run = OpenStreamRun {
                 control: Arc::clone(&run.control),
                 wrote: writes,
                 in_transaction: false,
                 cmd_tx,
             };
-            let control = Arc::clone(&run.control);
-            thread::spawn(move || {
-                while let Ok(cmd) = cmd_rx.recv() {
-                    match cmd {
-                        StreamCommand::Close => break,
-                        StreamCommand::Fetch {
-                            limit,
-                            max_bytes,
-                            reply,
-                        } => {
-                            if control.is_stopped() {
-                                let _ = reply.send(closed_sql_result());
-                                break;
-                            }
-                            match read_sqlite_page(
-                                &mut next_row,
-                                &mut pending_row,
-                                limit,
-                                max_bytes,
-                            ) {
-                                Ok((rows, bytes, page_done)) => {
-                                    let _ = reply.send(json!({
-                                        "rows": rows,
-                                        "done": page_done,
-                                        "bytes": bytes,
-                                    }));
-                                    if page_done {
-                                        break;
-                                    }
-                                }
-                                Err(err) => {
-                                    let _ = reply.send(json!({
-                                        "rows": [],
-                                        "done": true,
-                                        "bytes": 0,
-                                        "errorMessage": err.to_string(),
-                                    }));
-                                    break;
-                                }
-                            }
-                        }
-                    }
-                }
-            });
             let mut state = self.state.lock().expect("sql run state mutex");
             let current = state.take_inflight(&run.id, &run.control);
             if current && !run.control.is_stopped() {
@@ -2892,7 +2894,7 @@ fn serve_sqlite_run(
     let exec_ms = exec_start.elapsed().as_secs_f64() * 1000.0;
     let fetch_start = Instant::now();
 
-    let (page_rows, _bytes, done) = read_sqlite_page(
+    let (page_rows, _bytes, done) = read_page(
         &mut next_row,
         &mut pending_row,
         MAX_RESULT_ROWS,
@@ -2951,7 +2953,7 @@ fn serve_sqlite_run(
                     let _ = reply.send(closed_sql_result());
                     break;
                 }
-                match read_sqlite_page(&mut next_row, &mut pending_row, limit, max_bytes) {
+                match read_page(&mut next_row, &mut pending_row, limit, max_bytes) {
                     // An error, so the rows kept never pass for the whole result.
                     Ok((rows, _, true)) if cut && rows.is_empty() => {
                         let _ = reply.send(json!({
@@ -3033,12 +3035,12 @@ fn read_written_rows(
     Ok((kept, cut))
 }
 
-fn read_sqlite_page(
-    next_row: &mut dyn FnMut() -> rusqlite::Result<Option<Value>>,
+fn read_page<E>(
+    next_row: &mut dyn FnMut() -> Result<Option<Value>, E>,
     pending_row: &mut Option<Value>,
     max_rows: usize,
     max_bytes: usize,
-) -> Result<(Vec<Value>, usize, bool), rusqlite::Error> {
+) -> Result<(Vec<Value>, usize, bool), E> {
     let mut rows = Vec::new();
     let mut bytes = 0usize;
     let mut exhausted = false;
@@ -3725,7 +3727,8 @@ mod tests {
                 gone.state.lock().unwrap().inflight.remove("r");
                 Ok(crate::sql_http::HttpQueryResult {
                     columns: vec![json!({ "name": "n", "type": "INTEGER" })],
-                    rows: (0..=MAX_RESULT_ROWS).map(|n| json!({ "n": n })).collect(),
+                    rows: Box::new((0..=MAX_RESULT_ROWS).map(|n| Ok(json!({ "n": n })))),
+                    streamed: false,
                     affected_rows: None,
                     execute_ms: 0.0,
                 })
@@ -3735,6 +3738,32 @@ mod tests {
         assert_eq!(run_http(true).unwrap()["status"], "too-large");
         assert!(run_http(false).unwrap_err().cancelled);
         assert!(mgr.state.lock().unwrap().open_runs.is_empty());
+    }
+
+    #[test]
+    fn an_http_worker_that_panics_fails_its_run_at_once() {
+        let mgr = SqlRunManager::default();
+        let run = mgr.register("r", "c1");
+        let work = |_: &RunControl| panic!("worker panic on purpose");
+        let failed = mgr.execute_http_run(&run, "neon", false, 5_000, work);
+        assert!(!failed.unwrap_err().timed_out);
+    }
+
+    #[test]
+    fn a_stop_still_reaches_the_server_after_its_run_has_answered() {
+        let mgr = SqlRunManager::default();
+        let run = mgr.register("r", "c1");
+        let (stopped_tx, stopped) = mpsc::channel();
+        let work = move |control: &RunControl| {
+            control.set_cancel_hook(Box::new(move || stopped_tx.send(()).unwrap()));
+            // Where `stop` is when it has set the flag and not yet taken the hook.
+            control.cancelled.store(true, Ordering::SeqCst);
+            Err(SqlDriverError::sql("closed"))
+        };
+        let answer = mgr.execute_http_run(&run, "clickhouse", true, 5_000, work);
+        assert!(answer.unwrap_err().cancelled);
+        run.control.cancel();
+        stopped.recv_timeout(Duration::from_secs(5)).unwrap();
     }
 
     #[test]

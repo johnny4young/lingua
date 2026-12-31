@@ -5,21 +5,22 @@
 //! - ClickHouse (HTTP(S) `JSONCompactEachRowWithNamesAndTypes` + `JSONEachRow`)
 //!
 //! Every request goes through a pinned `SocketAddr` resolver (`ureq` + `rustls`,
-//! no proxies, no redirects, 64 MiB response cap) so DNS rebinding cannot bypass
+//! no proxies, no redirects, 64 MiB cap on answers held whole) so DNS rebinding cannot bypass
 //! the `allowPrivateHost` check performed before connecting.
 
 use std::collections::{HashMap, HashSet};
-use std::fs;
-use std::io::Read;
+use std::io::{self, BufRead, BufReader, Read};
 use std::net::{IpAddr, SocketAddr};
-use std::path::Path;
-use std::sync::Arc;
+use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
+use regex::Regex;
+use rustls::{CertificateError, InvalidMessage};
 use serde_json::{Map, Number, Value, json};
-use ureq::tls::{Certificate, ClientCert, PrivateKey, RootCerts, TlsConfig};
+use ureq::http::Response;
 use ureq::unversioned::resolver::{ResolvedSocketAddrs, Resolver};
-use ureq::unversioned::transport::{DefaultConnector, NextTimeout};
+use ureq::unversioned::transport::{Connector, NextTimeout, TcpConnector};
+use ureq::{Body, Timeout};
 use url::Url;
 
 use crate::fs_ops::base64_encode;
@@ -29,10 +30,14 @@ use crate::sql_engine::{
     RowEditStatement, SqlDriverError, SqlEditError, SqlIntrospectRequest,
     is_write_sql_statement_on, sqlite_column_type,
 };
+use crate::sql_http_tls::PinnedTls;
 
 pub const MAX_HTTP_SQL_RESPONSE_BYTES: usize = 64 * 1024 * 1024;
 const EDIT_LOCK_WAIT_S: u64 = 10;
 const KILL_TIMEOUT: Duration = Duration::from_secs(5);
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+/// Longest ClickHouse error shown; the parser's own list of expected tokens comes at its end.
+const MAX_CLICKHOUSE_ERROR_BYTES: usize = 16 * 1024;
 const CATALOG_TIMEOUT_S: u64 = 25;
 const D1_NO_DATABASE: i64 = 7404;
 
@@ -62,14 +67,15 @@ impl Default for SslConfig {
     }
 }
 
-/// Pinned HTTP transport targeting one validated origin and resolved address list.
+/// Requests to one validated origin and its resolved addresses. Clones share the connections.
+#[derive(Clone)]
 pub struct PinnedHttpTransport {
-    origin: String,
-    expected_scheme: String,
-    expected_host: String,
-    expected_port: u16,
+    base: Url,
+    addrs: Vec<SocketAddr>,
+    tls: Option<PinnedTls>,
     agent: ureq::Agent,
-    secure: bool,
+    /// When everything sent through here has to be answered, however many requests it takes.
+    deadline: Instant,
 }
 
 #[derive(Debug, Clone)]
@@ -102,82 +108,94 @@ impl PinnedHttpTransport {
         addrs: Vec<SocketAddr>,
         secure: bool,
         ssl: &SslConfig,
-        timeout: Duration,
+        budget: Duration,
     ) -> Result<Self, SqlDriverError> {
+        let no_address = || SqlDriverError::connect("resolve", "dns", "No address to connect to.");
         if host.is_empty() || addrs.is_empty() {
-            return Err(SqlDriverError::connect(
-                "resolve",
-                "dns",
-                "No address to connect to.",
-            ));
+            return Err(no_address());
         }
-        let tls_config = build_tls_config(secure, ssl)?;
-        let config = ureq::Agent::config_builder()
-            .proxy(None)
-            .timeout_connect(Some(timeout.min(Duration::from_secs(15))))
-            .timeout_send_request(Some(timeout))
-            .timeout_recv_response(Some(timeout))
-            .timeout_recv_body(Some(timeout))
-            .max_redirects(0)
-            .http_status_as_error(false)
-            .tls_config(tls_config)
-            .build();
-        let agent = ureq::Agent::with_parts(
-            config,
-            DefaultConnector::default(),
-            PinnedAddrResolver { addrs },
-        );
         let scheme = if secure { "https" } else { "http" };
-        let host_url = format_host_for_url(host);
-        let origin = format!("{scheme}://{host_url}:{port}");
+        let base = Url::parse(&format!("{scheme}://{}:{port}", format_host_for_url(host)))
+            .map_err(|_| no_address())?;
+        let name = base.host().ok_or_else(no_address)?.to_owned();
+        let tls = secure.then(|| PinnedTls::new(&name, ssl)).transpose()?;
         Ok(Self {
-            origin,
-            expected_scheme: scheme.to_string(),
-            expected_host: host.to_ascii_lowercase(),
-            expected_port: port,
-            agent,
-            secure,
+            agent: pinned_agent(&addrs, tls.as_ref()),
+            base,
+            addrs,
+            tls,
+            deadline: Instant::now() + budget,
         })
     }
 
-    pub fn origin(&self) -> &str {
-        &self.origin
+    /// The same endpoint on connections of its own, which `abort` on this one leaves alone.
+    fn separate(&self, budget: Duration) -> Self {
+        Self {
+            agent: pinned_agent(&self.addrs, self.tls.as_ref()),
+            deadline: Instant::now() + budget,
+            ..self.clone()
+        }
+    }
+
+    pub fn restart_budget(&mut self, budget: Duration) {
+        self.deadline = Instant::now() + budget;
+    }
+
+    /// Closes the connections in use, so the server sees the client leave, and refuses new ones.
+    pub fn abort(&self) {
+        self.agent.clone().shutdown();
+    }
+
+    pub fn stop_hook(&self) -> Box<dyn FnOnce() + Send> {
+        let running = self.clone();
+        Box::new(move || running.abort())
+    }
+
+    pub fn origin(&self) -> String {
+        self.base.origin().ascii_serialization()
     }
 
     pub fn is_secure(&self) -> bool {
-        self.secure
+        self.tls.is_some()
     }
 
-    pub fn post(
+    fn send(
         &self,
         url: &str,
         headers: &[(&str, &str)],
         body: &str,
-    ) -> Result<HttpSqlResponse, SqlDriverError> {
+        deadline: Option<Instant>,
+    ) -> Result<Response<Body>, SqlDriverError> {
         let parsed = Url::parse(url).map_err(|e| SqlDriverError::sql(e.to_string()))?;
-        let parsed_host = parsed
-            .host_str()
-            .unwrap_or("")
-            .trim_matches(['[', ']'])
-            .to_ascii_lowercase();
-        let parsed_port = parsed.port_or_known_default().unwrap_or(0);
-        if parsed.scheme() != self.expected_scheme
-            || parsed_host != self.expected_host
-            || parsed_port != self.expected_port
-        {
+        if parsed.origin() != self.base.origin() {
             return Err(SqlDriverError::connect(
                 "policy",
                 "blocked-host",
                 "A request left the checked host.",
             ));
         }
-
         let mut req = self.agent.post(url);
         for (k, v) in headers {
             req = req.header(*k, *v);
         }
-        let response = req.send(body).map_err(|err| classify_ureq_error(&err))?;
+        if let Some(deadline) = deadline {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Err(SqlDriverError::timed_out());
+            }
+            req = req.config().timeout_global(Some(left)).build();
+        }
+        req.send(body).map_err(|err| classify_ureq_error(&err))
+    }
 
+    /// One answer held whole, whatever its status.
+    pub fn post(
+        &self,
+        url: &str,
+        headers: &[(&str, &str)],
+        body: &str,
+    ) -> Result<HttpSqlResponse, SqlDriverError> {
+        let response = self.send(url, headers, body, Some(self.deadline))?;
         let status = response.status().as_u16();
         let mut resp_headers = HashMap::new();
         for (name, value) in response.headers() {
@@ -185,34 +203,65 @@ impl PinnedHttpTransport {
                 resp_headers.insert(name.as_str().to_ascii_lowercase(), v.to_string());
             }
         }
-
-        let mut reader = response.into_body().into_reader();
         let mut buf = Vec::new();
-        let limit = (MAX_HTTP_SQL_RESPONSE_BYTES + 1) as u64;
-        reader
-            .by_ref()
-            .take(limit)
+        response
+            .into_body()
+            .into_reader()
+            .take((MAX_HTTP_SQL_RESPONSE_BYTES + 1) as u64)
             .read_to_end(&mut buf)
-            .map_err(|e| SqlDriverError::sql(e.to_string()))?;
+            .map_err(body_error)?;
         if buf.len() > MAX_HTTP_SQL_RESPONSE_BYTES {
             return Err(SqlDriverError::sql(format!(
                 "The answer is larger than {} MB, which this engine sends whole. Add a LIMIT to read it in parts.",
                 MAX_HTTP_SQL_RESPONSE_BYTES / (1024 * 1024)
             )));
         }
-        let text = String::from_utf8_lossy(&buf).into_owned();
-        if status == 401 || status == 403 {
-            return Err(SqlDriverError::connect(
-                "auth",
-                "auth",
-                format!("Authentication failed (HTTP {status}): {}", summary(&text)),
-            ));
-        }
         Ok(HttpSqlResponse {
             status,
             headers: resp_headers,
-            body: text,
+            body: String::from_utf8_lossy(&buf).into_owned(),
         })
+    }
+
+    /// `post` for the engines that send a token with every request: a refusal is a failed sign-in.
+    fn post_with_token(
+        &self,
+        url: &str,
+        headers: &[(&str, &str)],
+        body: &str,
+    ) -> Result<HttpSqlResponse, SqlDriverError> {
+        let resp = self.post(url, headers, body)?;
+        if matches!(resp.status, 401 | 403) {
+            let (status, detail) = (resp.status, summary(&resp.body));
+            let message = format!("Authentication failed (HTTP {status}): {detail}");
+            return Err(SqlDriverError::connect("auth", "auth", message));
+        }
+        Ok(resp)
+    }
+}
+
+fn pinned_agent(addrs: &[SocketAddr], tls: Option<&PinnedTls>) -> ureq::Agent {
+    let config = ureq::Agent::config_builder()
+        .proxy(None)
+        .timeout_connect(Some(CONNECT_TIMEOUT))
+        .max_redirects(0)
+        .http_status_as_error(false)
+        .build();
+    let resolver = PinnedAddrResolver {
+        addrs: addrs.to_vec(),
+    };
+    let tcp = ().chain(TcpConnector::default());
+    match tls {
+        Some(tls) => ureq::Agent::with_parts(config, tcp.chain(tls.clone()), resolver),
+        None => ureq::Agent::with_parts(config, tcp, resolver),
+    }
+}
+
+/// A body that stops arriving: the server had already accepted the request.
+fn body_error(err: io::Error) -> SqlDriverError {
+    match ureq::Error::from(err) {
+        ureq::Error::Timeout(_) => SqlDriverError::timed_out(),
+        err => SqlDriverError::sql(err.to_string()),
     }
 }
 
@@ -225,96 +274,29 @@ fn format_host_for_url(host: &str) -> String {
     }
 }
 
-fn build_tls_config(secure: bool, ssl: &SslConfig) -> Result<TlsConfig, SqlDriverError> {
-    if !secure {
-        return Ok(TlsConfig::builder().build());
-    }
-    let mut builder = TlsConfig::builder();
-    if let Some(ref ca_path) = ssl.ca_path {
-        let pem = fs::read(Path::new(ca_path)).map_err(|e| {
-            SqlDriverError::connect(
-                "tls",
-                "tls-untrusted",
-                format!("Could not read CA certificate: {e}"),
-            )
-        })?;
-        let certs: Vec<Certificate<'static>> = ureq::tls::parse_pem(&pem)
-            .filter_map(|item| match item.ok()? {
-                ureq::tls::PemItem::Certificate(c) => Some(c.to_owned()),
-                _ => None,
-            })
-            .collect();
-        if certs.is_empty() {
-            return Err(SqlDriverError::connect(
-                "tls",
-                "tls-untrusted",
-                "CA certificate file contained no PEM certificates.",
-            ));
-        }
-        builder = builder.root_certs(RootCerts::new_with_certs(&certs));
-    }
-    if let (Some(cert_path), Some(key_path)) = (&ssl.cert_path, &ssl.key_path) {
-        let cert_pem = fs::read(Path::new(cert_path)).map_err(|e| {
-            SqlDriverError::connect(
-                "tls",
-                "tls-untrusted",
-                format!("Could not read client certificate: {e}"),
-            )
-        })?;
-        let key_pem = fs::read(Path::new(key_path)).map_err(|e| {
-            SqlDriverError::connect(
-                "tls",
-                "tls-untrusted",
-                format!("Could not read client key: {e}"),
-            )
-        })?;
-        let certs: Vec<Certificate<'static>> = ureq::tls::parse_pem(&cert_pem)
-            .filter_map(|item| match item.ok()? {
-                ureq::tls::PemItem::Certificate(c) => Some(c.to_owned()),
-                _ => None,
-            })
-            .collect();
-        let key: PrivateKey<'static> = ureq::tls::parse_pem(&key_pem)
-            .find_map(|item| match item.ok()? {
-                ureq::tls::PemItem::PrivateKey(k) => Some(k.to_owned()),
-                _ => None,
-            })
-            .ok_or_else(|| {
-                SqlDriverError::connect(
-                    "tls",
-                    "tls-untrusted",
-                    "Client key file contained no PEM private key.",
-                )
-            })?;
-        if !certs.is_empty() {
-            builder = builder.client_cert(Some(ClientCert::new_with_certs(&certs, key)));
-        }
-    }
-    // `prefer`, `require`, and `verify-ca` (when hostname verification is skipped)
-    // match Electron's SSL modes; `verify-full` uses strict verification.
-    if matches!(ssl.mode.as_str(), "prefer" | "require") {
-        builder = builder.disable_verification(true);
-    }
-    Ok(builder.build())
-}
-
 fn classify_ureq_error(err: &ureq::Error) -> SqlDriverError {
     let msg = err.to_string();
-    let lower = msg.to_ascii_lowercase();
     match err {
+        // The server never answered the connection, so no query is running.
+        ureq::Error::Timeout(Timeout::Connect) => {
+            SqlDriverError::connect("tcp", "unreachable", "No answer from the server.")
+        }
         ureq::Error::Timeout(_) => SqlDriverError::timed_out(),
         ureq::Error::HostNotFound => SqlDriverError::connect("resolve", "dns", msg),
-        ureq::Error::Tls(_) => {
-            if lower.contains("notvalidforname")
-                || lower.contains("hostname")
-                || lower.contains("altname")
-            {
-                SqlDriverError::connect("tls", "tls-hostname", msg)
-            } else if is_plain_http_tls_error(&msg) {
-                SqlDriverError::connect("tls", "tls-unsupported", msg)
-            } else {
-                SqlDriverError::connect("tls", "tls-untrusted", msg)
-            }
+        ureq::Error::Rustls(tls) => {
+            let fix = match tls {
+                rustls::Error::InvalidCertificate(
+                    CertificateError::NotValidForName
+                    | CertificateError::NotValidForNameContext { .. },
+                ) => "tls-hostname",
+                rustls::Error::InvalidCertificate(_) => "tls-untrusted",
+                // A plain HTTP answer to the TLS hello; a reset or hang-up proves nothing.
+                rustls::Error::InvalidMessage(InvalidMessage::InvalidContentType) => {
+                    "tls-unsupported"
+                }
+                _ => "unknown",
+            };
+            SqlDriverError::connect("tls", fix, msg)
         }
         ureq::Error::Io(io_err) => {
             if matches!(
@@ -332,21 +314,6 @@ fn classify_ureq_error(err: &ureq::Error) -> SqlDriverError {
         }
         _ => SqlDriverError::connect("server", "unknown", msg),
     }
-}
-
-/// True when a TLS handshake received a plain HTTP reply rather than a network reset or EOF.
-pub fn is_plain_http_tls_error(message: &str) -> bool {
-    let lower = message.to_ascii_lowercase();
-    lower.contains("wrong version number")
-        || lower.contains("wrong_version_number")
-        || lower.contains("packet length too long")
-        || lower.contains("packet_length_too_long")
-        || lower.contains("invalidcontenttype")
-        || lower.contains("invalid content type")
-        || lower.contains("corruptmessage")
-        || lower.contains("received corrupt message")
-        || lower.contains("corrupt message")
-        || lower.contains("inappropriate message")
 }
 
 fn summary(body: &str) -> String {
@@ -392,13 +359,20 @@ fn row_object(names: &[String], values: Vec<Value>) -> Value {
     Value::Object(map)
 }
 
+pub type HttpRows = Box<dyn Iterator<Item = Result<Value, SqlDriverError>> + Send>;
+
 /// Result returned by any HTTP SQL engine `run()` before first-window paging.
-#[derive(Debug, Clone)]
 pub struct HttpQueryResult {
     pub columns: Vec<Value>,
-    pub rows: Vec<Value>,
+    pub rows: HttpRows,
+    /// The rows are still arriving, so reading them takes time of its own.
+    pub streamed: bool,
     pub affected_rows: Option<u64>,
     pub execute_ms: f64,
+}
+
+fn held_rows(rows: Vec<Value>) -> HttpRows {
+    Box::new(rows.into_iter().map(Ok))
 }
 
 // ------------------------------------------------ Shared SQLite catalog over HTTP
@@ -593,7 +567,7 @@ where
 type D1RawResult = (Vec<String>, Vec<Vec<Value>>, Option<u64>);
 
 pub struct D1Client {
-    transport: PinnedHttpTransport,
+    pub transport: PinnedHttpTransport,
     url: String,
     auth_header: String,
     read_only: bool,
@@ -607,7 +581,7 @@ impl D1Client {
         token: &str,
         read_only: bool,
     ) -> Self {
-        let origin = transport.origin().trim_end_matches('/');
+        let origin = transport.origin();
         let url = format!(
             "{origin}/client/v4/accounts/{}/d1/database/{}/raw",
             percent_encode_component(account_id),
@@ -631,7 +605,9 @@ impl D1Client {
             ("content-type", "application/json"),
             ("authorization", self.auth_header.as_str()),
         ];
-        let resp = self.transport.post(&self.url, &headers, &payload)?;
+        let resp = self
+            .transport
+            .post_with_token(&self.url, &headers, &payload)?;
         let answer = parse_json_response(&resp)?;
         let ok = answer.get("success").and_then(Value::as_bool) == Some(true);
         if !ok || resp.status != 200 {
@@ -734,7 +710,8 @@ impl D1Client {
         let affected_rows = if columns.is_empty() { changes } else { None };
         Ok(HttpQueryResult {
             columns,
-            rows,
+            rows: held_rows(rows),
+            streamed: false,
             affected_rows,
             execute_ms,
         })
@@ -780,7 +757,7 @@ fn d1_column_type(rows: &[Vec<Value>], idx: usize) -> &'static str {
 // --------------------------------------------------------- libSQL / Turso
 
 pub struct LibsqlClient {
-    transport: PinnedHttpTransport,
+    pub transport: PinnedHttpTransport,
     url: String,
     auth_header: Option<String>,
     read_only: bool,
@@ -788,7 +765,7 @@ pub struct LibsqlClient {
 
 impl LibsqlClient {
     pub fn new(transport: PinnedHttpTransport, token: Option<&str>, read_only: bool) -> Self {
-        let origin = transport.origin().trim_end_matches('/');
+        let origin = transport.origin();
         let url = format!("{origin}/v2/pipeline");
         Self {
             transport,
@@ -810,7 +787,7 @@ impl LibsqlClient {
         if let Some(ref auth) = self.auth_header {
             headers.push(("authorization", auth.as_str()));
         }
-        let resp = self.transport.post(&self.url, &headers, &body)?;
+        let resp = self.transport.post_with_token(&self.url, &headers, &body)?;
         if resp.status == 404 {
             return Err(SqlDriverError::sql(format!(
                 "No libSQL server answers at {} (HTTP 404).",
@@ -930,7 +907,8 @@ impl LibsqlClient {
         };
         Ok(HttpQueryResult {
             columns,
-            rows,
+            rows: held_rows(rows),
+            streamed: false,
             affected_rows,
             execute_ms,
         })
@@ -945,10 +923,13 @@ impl LibsqlClient {
     }
 
     pub fn apply_edits(
-        &self,
+        &mut self,
         statements: &[RowEditStatement],
-        deadline: Instant,
+        budget: Duration,
     ) -> Result<usize, SqlEditError> {
+        let deadline = Instant::now() + budget;
+        // A commit that starts in time still gets its answer.
+        self.transport.restart_budget(budget * 2);
         let mut steps = Vec::with_capacity(statements.len() + 1);
         steps.push(json!({ "stmt": { "sql": "BEGIN IMMEDIATE" } }));
         for (idx, stmt) in statements.iter().enumerate() {
@@ -1144,7 +1125,7 @@ fn hrana_rows_objects(result: &Value) -> Vec<Value> {
 // ------------------------------------------------------------- Neon Postgres
 
 pub struct NeonClient {
-    transport: PinnedHttpTransport,
+    pub transport: PinnedHttpTransport,
     url: String,
     connection_string: String,
     read_only: bool,
@@ -1159,7 +1140,7 @@ impl NeonClient {
         password: Option<&str>,
         read_only: bool,
     ) -> Self {
-        let origin = transport.origin().trim_end_matches('/');
+        let origin = transport.origin();
         let url = format!("{origin}/sql");
         let creds = match password {
             Some(pw) => format!(
@@ -1198,25 +1179,28 @@ impl NeonClient {
         }
         let resp = self
             .transport
-            .post(&self.url, &headers, &body.to_string())?;
+            .post_with_token(&self.url, &headers, &body.to_string())?;
         if resp.status == 200 {
             return parse_json_response(&resp);
         }
         if let Ok(err_json) = serde_json::from_str::<Value>(&resp.body)
             && let Some(msg) = err_json.get("message").and_then(Value::as_str)
         {
-            let code = err_json.get("code").and_then(Value::as_str).unwrap_or("");
-            if matches!(code, "28P01" | "28000")
-                || msg
-                    .to_ascii_lowercase()
-                    .contains("password authentication failed")
-            {
+            // Only without a SQLSTATE does the message decide: a query can name any relation.
+            let code = err_json.get("code").and_then(Value::as_str);
+            let refused = code.map_or_else(
+                || {
+                    msg.to_ascii_lowercase()
+                        .contains("password authentication failed")
+                },
+                |code| matches!(code, "28P01" | "28000"),
+            );
+            if refused {
                 return Err(SqlDriverError::connect("auth", "auth", msg));
             }
-            if code == "3D000"
-                || msg.to_ascii_lowercase().contains("does not exist")
-                    && msg.to_ascii_lowercase().contains("database")
-            {
+            static NO_DATABASE: LazyLock<Regex> =
+                LazyLock::new(|| Regex::new(r"(?i)\bdatabase \S+ does not exist").expect("regex"));
+            if code.map_or_else(|| NO_DATABASE.is_match(msg), |code| code == "3D000") {
                 return Err(SqlDriverError::connect("auth", "database", msg));
             }
             return Err(SqlDriverError::sql(msg));
@@ -1294,7 +1278,8 @@ impl NeonClient {
         };
         Ok(HttpQueryResult {
             columns,
-            rows,
+            rows: held_rows(rows),
+            streamed: false,
             affected_rows,
             execute_ms,
         })
@@ -1334,7 +1319,9 @@ impl NeonClient {
         )
     }
 
-    pub fn apply_edits(&self, statements: &[RowEditStatement]) -> Result<usize, SqlEditError> {
+    pub fn apply_edits(&mut self, statements: &[RowEditStatement]) -> Result<usize, SqlEditError> {
+        self.transport
+            .restart_budget(Duration::from_millis(ROW_EDIT_BUDGET_MS));
         let budget = ROW_EDIT_BUDGET_MS / 2;
         let mut queries = Vec::with_capacity(statements.len() + 3);
         queries.push(json!({
@@ -1513,19 +1500,7 @@ fn neon_rows_objects(result: &Value) -> Vec<Value> {
                                 .enumerate()
                                 .map(|(i, cell)| {
                                     let oid = oids.get(i).copied().unwrap_or(25);
-                                    // Text array elements from pg_get_indexdef (OID 1009) come back as `{a,b}`.
-                                    if oid == 1009
-                                        && let Some(raw) = cell.as_str()
-                                    {
-                                        Value::Array(
-                                            parse_pg_text_array(raw)
-                                                .into_iter()
-                                                .map(Value::String)
-                                                .collect(),
-                                        )
-                                    } else {
-                                        neon_cell(Some(cell), oid)
-                                    }
+                                    neon_cell(Some(cell), oid)
                                 })
                                 .collect()
                         })
@@ -1848,9 +1823,6 @@ where
                 .iter()
                 .map(|r| {
                     let cols: Vec<String> = match r.get("columns") {
-                        Some(Value::Array(arr)) => {
-                            arr.iter().map(|v| value_as_string(Some(v))).collect()
-                        }
                         Some(Value::String(s)) => parse_pg_text_array(s),
                         _ => Vec::new(),
                     };
@@ -1959,8 +1931,9 @@ where
 
 // -------------------------------------------------------------- ClickHouse
 
+#[derive(Clone)]
 pub struct ClickHouseClient {
-    transport: Arc<PinnedHttpTransport>,
+    transport: PinnedHttpTransport,
     auth_header: String,
     database: Option<String>,
     read_only: bool,
@@ -1977,7 +1950,7 @@ impl ClickHouseClient {
         password: Option<&str>,
         database: Option<&str>,
         read_only: bool,
-        timeout: Duration,
+        budget: Duration,
     ) -> Result<Self, SqlDriverError> {
         let user_str = user.filter(|u| !u.is_empty()).unwrap_or("default");
         let pw_str = password.unwrap_or("");
@@ -1985,34 +1958,21 @@ impl ClickHouseClient {
             "Basic {}",
             base64_encode(format!("{user_str}:{pw_str}").as_bytes())
         );
-        let try_secure = ssl.mode != "disable";
-        let first_transport =
-            PinnedHttpTransport::new(host, port, addrs.clone(), try_secure, ssl, timeout)?;
-        let client = Self {
-            transport: Arc::new(first_transport),
-            auth_header: auth_header.clone(),
-            database: database.filter(|d| !d.is_empty()).map(str::to_string),
-            read_only,
+        let deadline = Instant::now() + budget;
+        let open = |secure: bool| -> Result<Self, SqlDriverError> {
+            let left = deadline.saturating_duration_since(Instant::now());
+            let client = Self {
+                transport: PinnedHttpTransport::new(host, port, addrs.clone(), secure, ssl, left)?,
+                auth_header: auth_header.clone(),
+                database: database.filter(|d| !d.is_empty()).map(str::to_string),
+                read_only,
+            };
+            client.sign_in()?;
+            Ok(client)
         };
-        match client.ping_query() {
-            Ok(()) => Ok(client),
-            Err(err)
-                if ssl.mode == "prefer"
-                    && try_secure
-                    && (err.fix == Some("tls-unsupported")
-                        || is_plain_http_tls_error(&err.message)) =>
-            {
-                let plain = PinnedHttpTransport::new(host, port, addrs, false, ssl, timeout)?;
-                let fallback = Self {
-                    transport: Arc::new(plain),
-                    auth_header,
-                    database: database.filter(|d| !d.is_empty()).map(str::to_string),
-                    read_only,
-                };
-                fallback.ping_query()?;
-                Ok(fallback)
-            }
-            Err(err) => Err(err),
+        match open(ssl.mode != "disable") {
+            Err(err) if ssl.mode == "prefer" && err.fix == Some("tls-unsupported") => open(false),
+            opened => opened,
         }
     }
 
@@ -2035,34 +1995,52 @@ impl ClickHouseClient {
                 percent_encode_component(v)
             ));
         }
-        format!(
-            "{}/?{}",
-            self.transport.origin().trim_end_matches('/'),
-            pairs.join("&")
-        )
+        format!("{}/?{}", self.transport.origin(), pairs.join("&"))
     }
 
+    fn headers(&self) -> [(&str, &str); 3] {
+        [
+            ("authorization", self.auth_header.as_str()),
+            ("content-type", "text/plain; charset=utf-8"),
+            ("user-agent", "Lingua"),
+        ]
+    }
+
+    /// Once signed in, a refusal is about the statement: the password stays.
     fn send_sql(
         &self,
         sql: &str,
         extra_params: &[(&str, String)],
     ) -> Result<HttpSqlResponse, SqlDriverError> {
         let url = self.build_url(extra_params);
-        let headers = [
-            ("authorization", self.auth_header.as_str()),
-            ("content-type", "text/plain; charset=utf-8"),
-            ("user-agent", "Lingua"),
-        ];
-        let resp = self.transport.post(&url, &headers, sql)?;
+        let resp = self.transport.post(&url, &self.headers(), sql)?;
         if resp.status != 200 {
-            return Err(classify_clickhouse_error(resp.status, &resp.body));
+            return Err(SqlDriverError::sql(clickhouse_error(&resp)));
         }
         Ok(resp)
     }
 
-    fn ping_query(&self) -> Result<(), SqlDriverError> {
-        let _ = self.send_sql("SELECT 1 FORMAT JSONEachRow", &[])?;
-        Ok(())
+    fn sign_in(&self) -> Result<(), SqlDriverError> {
+        let url = self.build_url(&[]);
+        let resp = self
+            .transport
+            .post(&url, &self.headers(), "SELECT 1 FORMAT JSONEachRow")?;
+        if resp.status == 200 {
+            return Ok(());
+        }
+        let message = clickhouse_error(&resp);
+        let has = |text: &str| message.contains(text);
+        Err(if has("UNKNOWN_DATABASE") {
+            SqlDriverError::connect("auth", "database", message)
+        } else if has("AUTHENTICATION_FAILED")
+            || has("Authentication failed")
+            || resp.status == 401
+            || (resp.status == 403 && !has("ACCESS_DENIED"))
+        {
+            SqlDriverError::connect("auth", "auth", message)
+        } else {
+            SqlDriverError::connect("server", "unknown", message)
+        })
     }
 
     pub fn version(&self) -> Result<String, SqlDriverError> {
@@ -2075,26 +2053,25 @@ impl ClickHouseClient {
         Ok(format!("ClickHouse {v}").trim().to_string())
     }
 
-    pub fn make_kill_hook(&self, query_id: String) -> Box<dyn FnOnce() + Send> {
-        let transport = Arc::clone(&self.transport);
-        let auth = self.auth_header.clone();
-        Box::new(move || {
-            let url = format!(
-                "{}/?param_id={}&max_execution_time={}",
-                transport.origin().trim_end_matches('/'),
-                percent_encode_component(&query_id),
-                KILL_TIMEOUT.as_secs()
-            );
-            let headers = [
-                ("authorization", auth.as_str()),
-                ("content-type", "text/plain; charset=utf-8"),
-            ];
-            let _ = transport.post(
-                &url,
-                &headers,
-                "KILL QUERY WHERE query_id = {id:String} ASYNC",
-            );
-        })
+    /// Leaves the running request, then stops the query on connections of its own.
+    fn stop(&self, query_id: &str) {
+        self.transport.abort();
+        let url = format!(
+            "{}/?param_id={}&max_execution_time={}",
+            self.transport.origin(),
+            percent_encode_component(query_id),
+            KILL_TIMEOUT.as_secs()
+        );
+        let _ = self.transport.separate(KILL_TIMEOUT).post(
+            &url,
+            &self.headers(),
+            "KILL QUERY WHERE query_id = {id:String} ASYNC",
+        );
+    }
+
+    pub fn stop_hook(&self, query_id: String) -> Box<dyn FnOnce() + Send> {
+        let client = self.clone();
+        Box::new(move || client.stop(&query_id))
     }
 
     pub fn run_with_query_id(
@@ -2120,7 +2097,8 @@ impl ClickHouseClient {
                 .unwrap_or(0);
             return Ok(HttpQueryResult {
                 columns: Vec::new(),
-                rows: Vec::new(),
+                rows: held_rows(Vec::new()),
+                streamed: false,
                 affected_rows: Some(written),
                 execute_ms,
             });
@@ -2131,26 +2109,29 @@ impl ClickHouseClient {
         ));
         let cleaned = strip_trailing_format(sql);
         let body = format!("{cleaned}\nFORMAT JSONCompactEachRowWithNamesAndTypes");
-        let resp = self.send_sql(&body, &params)?;
+        // The run's own timer covers the first page; later pages take as long as the user pages.
+        let url = self.build_url(&params);
+        let response = self.transport.send(&url, &self.headers(), &body, None)?;
+        let status = response.status().as_u16();
+        let mut lines = BufReader::new(response.into_body().into_reader());
+        if status != 200 {
+            let mut body = Vec::new();
+            lines
+                .take(MAX_CLICKHOUSE_ERROR_BYTES as u64)
+                .read_to_end(&mut body)
+                .map_err(body_error)?;
+            return Err(SqlDriverError::sql(clickhouse_error(&HttpSqlResponse {
+                status,
+                headers: HashMap::new(),
+                body: String::from_utf8_lossy(&body).into_owned(),
+            })));
+        }
+        let mut header = || -> Result<Vec<String>, SqlDriverError> {
+            let cells = next_clickhouse_row(&mut lines)?.unwrap_or_default();
+            Ok(cells.iter().map(|v| value_as_string(Some(v))).collect())
+        };
+        let (names, types) = (header()?, header()?);
         let execute_ms = started.elapsed().as_secs_f64() * 1000.0;
-
-        let mut lines = resp.body.lines().filter(|l| !l.trim().is_empty());
-        let names: Vec<String> = match lines.next() {
-            Some(line) => serde_json::from_str::<Vec<Value>>(line)
-                .map_err(|e| SqlDriverError::sql(e.to_string()))?
-                .into_iter()
-                .map(|v| value_as_string(Some(&v)))
-                .collect(),
-            None => Vec::new(),
-        };
-        let types: Vec<String> = match lines.next() {
-            Some(line) => serde_json::from_str::<Vec<Value>>(line)
-                .map_err(|e| SqlDriverError::sql(e.to_string()))?
-                .into_iter()
-                .map(|v| value_as_string(Some(&v)))
-                .collect(),
-            None => Vec::new(),
-        };
         let columns: Vec<Value> = names
             .iter()
             .enumerate()
@@ -2159,15 +2140,14 @@ impl ClickHouseClient {
                 json!({ "name": n, "type": clickhouse_type(raw_ty) })
             })
             .collect();
-        let mut rows = Vec::new();
-        for line in lines {
-            let vals: Vec<Value> =
-                serde_json::from_str(line).map_err(|e| SqlDriverError::sql(e.to_string()))?;
-            rows.push(row_object(&names, vals));
-        }
+        let rows = std::iter::from_fn(move || {
+            let row = next_clickhouse_row(&mut lines).transpose()?;
+            Some(row.map(|cells| row_object(&names, cells)))
+        });
         Ok(HttpQueryResult {
             columns,
-            rows,
+            rows: Box::new(rows),
+            streamed: true,
             affected_rows: None,
             execute_ms,
         })
@@ -2372,19 +2352,62 @@ impl ClickHouseClient {
     }
 }
 
-fn classify_clickhouse_error(status: u16, body: &str) -> SqlDriverError {
-    let trimmed = summary(body);
-    let upper = trimmed.to_ascii_uppercase();
-    if upper.contains("UNKNOWN_DATABASE") {
-        SqlDriverError::connect("auth", "database", trimmed)
-    } else if upper.contains("AUTHENTICATION_FAILED")
-        || upper.contains("ACCESS_DENIED")
-        || status == 401
-        || status == 403
-    {
-        SqlDriverError::connect("auth", "auth", trimmed)
-    } else {
-        SqlDriverError::sql(trimmed)
+fn clickhouse_error(resp: &HttpSqlResponse) -> String {
+    clickhouse_exception(&resp.body).unwrap_or_else(|| {
+        let (status, detail) = (resp.status, summary(&resp.body));
+        format!("ClickHouse answered HTTP {status}: {detail}")
+    })
+}
+
+/// The server's own error in an answer. A query that fails once its rows are on the way has
+/// already sent HTTP 200, so the error follows them in the body.
+fn clickhouse_exception(body: &str) -> Option<String> {
+    let as_json = body.lines().find_map(|line| {
+        let line: Value = serde_json::from_str(line).ok()?;
+        Some(line.get("exception")?.as_str()?.to_string())
+    });
+    let text = as_json.or_else(|| {
+        let at = body.find("DB::Exception")?;
+        let start = body[..at].rfind("Code: ").unwrap_or(at);
+        // Newer servers close it with its length and a marker.
+        let text = match body[start..].split_once("__exception__") {
+            Some((text, _)) => text.trim_end().rsplit_once('\n').map_or(text, |(t, _)| t),
+            None => &body[start..],
+        };
+        Some(text.trim().to_string())
+    })?;
+    let end = text.floor_char_boundary(text.len().min(MAX_CLICKHOUSE_ERROR_BYTES));
+    Some(text[..end].to_string())
+}
+
+/// The next line of a streamed answer, which holds one row as an array.
+fn next_clickhouse_row(lines: &mut impl BufRead) -> Result<Option<Vec<Value>>, SqlDriverError> {
+    loop {
+        let mut line = Vec::new();
+        lines
+            .take((MAX_HTTP_SQL_RESPONSE_BYTES + 1) as u64)
+            .read_until(b'\n', &mut line)
+            .map_err(body_error)?;
+        if line.is_empty() {
+            return Ok(None);
+        }
+        if line.len() > MAX_HTTP_SQL_RESPONSE_BYTES {
+            return Err(SqlDriverError::sql("A row of the answer is too large."));
+        }
+        if line.trim_ascii().is_empty() {
+            continue;
+        }
+        if let Ok(cells) = serde_json::from_slice(&line) {
+            return Ok(Some(cells));
+        }
+        let _ = lines
+            .take(MAX_CLICKHOUSE_ERROR_BYTES as u64)
+            .read_to_end(&mut line);
+        let text = String::from_utf8_lossy(&line);
+        let message = clickhouse_exception(&text).unwrap_or_else(|| {
+            format!("ClickHouse sent a row that is not JSON: {}", summary(&text))
+        });
+        return Err(SqlDriverError::sql(message));
     }
 }
 
@@ -2395,8 +2418,9 @@ fn parse_json_each_row(body: &str) -> Result<Vec<Value>, SqlDriverError> {
         if trimmed.is_empty() {
             continue;
         }
-        let val: Value =
-            serde_json::from_str(trimmed).map_err(|e| SqlDriverError::sql(e.to_string()))?;
+        let val: Value = serde_json::from_str(trimmed).map_err(|e| {
+            SqlDriverError::sql(clickhouse_exception(body).unwrap_or_else(|| e.to_string()))
+        })?;
         rows.push(val);
     }
     Ok(rows)
@@ -2581,6 +2605,38 @@ pub(crate) mod tests {
     use std::net::TcpListener;
     use std::thread;
 
+    /// Path, headers and body of the next request; `None` once the client is gone.
+    pub(crate) fn read_request(
+        reader: &mut impl BufRead,
+    ) -> Option<(String, HashMap<String, String>, String)> {
+        let mut line = String::new();
+        if reader.read_line(&mut line).unwrap_or(0) == 0 {
+            return None;
+        }
+        let path = line.split_whitespace().nth(1).unwrap_or("/").to_string();
+        let mut headers = HashMap::new();
+        loop {
+            line.clear();
+            if reader.read_line(&mut line).unwrap_or(0) == 0 || line.trim().is_empty() {
+                break;
+            }
+            if let Some((name, value)) = line.split_once(':') {
+                headers.insert(name.trim().to_ascii_lowercase(), value.trim().to_string());
+            }
+        }
+        let length = headers
+            .get("content-length")
+            .and_then(|value| value.parse().ok());
+        let mut body = vec![0u8; length.unwrap_or(0)];
+        let _ = reader.read_exact(&mut body);
+        Some((path, headers, String::from_utf8_lossy(&body).into_owned()))
+    }
+
+    pub(crate) fn local(addr: SocketAddr, budget: Duration) -> PinnedHttpTransport {
+        let ssl = SslConfig::default();
+        PinnedHttpTransport::new("127.0.0.1", addr.port(), vec![addr], false, &ssl, budget).unwrap()
+    }
+
     pub(crate) fn spawn_mock_http<F>(handler: F) -> (SocketAddr, thread::JoinHandle<()>)
     where
         F: Fn(&str, &HashMap<String, String>, &str) -> (u16, Vec<(String, String)>, String)
@@ -2607,41 +2663,9 @@ pub(crate) mod tests {
                     continue;
                 }
                 let mut reader = BufReader::new(stream.try_clone().unwrap());
-                let mut req_line = String::new();
-                if reader.read_line(&mut req_line).unwrap_or(0) == 0 {
+                let Some((path, headers, body_str)) = read_request(&mut reader) else {
                     break;
-                }
-                let path = req_line
-                    .split_whitespace()
-                    .nth(1)
-                    .unwrap_or("/")
-                    .to_string();
-                let mut headers = HashMap::new();
-                let mut content_len = 0usize;
-                let mut line = String::new();
-                loop {
-                    line.clear();
-                    if reader.read_line(&mut line).unwrap_or(0) == 0 {
-                        break;
-                    }
-                    let trimmed = line.trim_end_matches(['\r', '\n']);
-                    if trimmed.is_empty() {
-                        break;
-                    }
-                    if let Some((k, v)) = trimmed.split_once(':') {
-                        let kl = k.trim().to_ascii_lowercase();
-                        let vt = v.trim().to_string();
-                        if kl == "content-length" {
-                            content_len = vt.parse::<usize>().unwrap_or(0);
-                        }
-                        headers.insert(kl, vt);
-                    }
-                }
-                let mut body = vec![0u8; content_len];
-                if content_len > 0 {
-                    let _ = reader.read_exact(&mut body);
-                }
-                let body_str = String::from_utf8_lossy(&body).into_owned();
+                };
                 if path == "/__shutdown" {
                     let _ = stream.write_all(
                         b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok",
@@ -2664,6 +2688,10 @@ pub(crate) mod tests {
             }
         });
         (addr, handle)
+    }
+
+    fn read_all(res: HttpQueryResult) -> Vec<Value> {
+        res.rows.map(|row| row.unwrap()).collect()
     }
 
     pub(crate) fn shutdown_mock(addr: SocketAddr) {
@@ -2725,9 +2753,11 @@ pub(crate) mod tests {
         let d1 = make("db1", "good-token");
         assert_eq!(d1.version().unwrap(), "D1 (SQLite 3.45.1)");
         let res = d1.run("SELECT id, raw FROM t", false).unwrap();
-        assert_eq!(res.rows[0]["id"], 42);
-        assert_eq!(res.rows[0]["raw"], "iVA=");
-        assert_eq!(res.columns[1]["type"], "BLOB");
+        let columns = res.columns.clone();
+        let rows = read_all(res);
+        assert_eq!(rows[0]["id"], 42);
+        assert_eq!(rows[0]["raw"], "iVA=");
+        assert_eq!(columns[1]["type"], "BLOB");
 
         // Read-only D1 refuses writes before hitting the API.
         assert!(d1.run("DELETE FROM t", false).is_err());
@@ -2843,11 +2873,12 @@ pub(crate) mod tests {
             Duration::from_secs(5),
         )
         .unwrap();
-        let client = LibsqlClient::new(transport, Some("tok"), true);
+        let mut client = LibsqlClient::new(transport, Some("tok"), true);
         assert_eq!(client.version().unwrap(), "libSQL (SQLite 3.45.0)");
         let res = client.run("SELECT n, b FROM t", false).unwrap();
-        assert_eq!(res.rows[0]["n"], "9007199254740993");
-        assert_eq!(res.rows[0]["b"], "iVA=");
+        let rows = read_all(res);
+        assert_eq!(rows[0]["n"], "9007199254740993");
+        assert_eq!(rows[0]["b"], "iVA=");
         assert!(client.run("DELETE FROM t", false).is_err());
 
         let ok_edit = client
@@ -2856,7 +2887,7 @@ pub(crate) mod tests {
                     sql: "UPDATE \"t\" SET \"a\" = ? WHERE \"id\" = ?".into(),
                     params: vec![Some("ok".into()), Some("1".into())],
                 }],
-                Instant::now() + Duration::from_secs(5),
+                Duration::from_secs(5),
             )
             .unwrap();
         assert_eq!(ok_edit, 1);
@@ -2867,7 +2898,7 @@ pub(crate) mod tests {
                     sql: "UPDATE \"t\" SET \"a\" = ? WHERE \"id\" = ?".into(),
                     params: vec![Some("stale".into()), Some("1".into())],
                 }],
-                Instant::now() + Duration::from_secs(5),
+                Duration::from_secs(5),
             )
             .unwrap_err();
         assert!(matches!(
@@ -2950,7 +2981,7 @@ pub(crate) mod tests {
             Duration::from_secs(5),
         )
         .unwrap();
-        let neon = NeonClient::new(
+        let mut neon = NeonClient::new(
             transport,
             "ep-demo.us-east-2.aws.neon.tech",
             Some("app"),
@@ -2960,9 +2991,10 @@ pub(crate) mod tests {
         );
         assert_eq!(neon.version().unwrap(), "PostgreSQL 16.4 (Neon)");
         let res = neon.run("SELECT ok, id, raw FROM t", false).unwrap();
-        assert_eq!(res.rows[0]["ok"], true);
-        assert_eq!(res.rows[0]["id"], 7);
-        assert_eq!(res.rows[0]["raw"], "iVA=");
+        let rows = read_all(res);
+        assert_eq!(rows[0]["ok"], true);
+        assert_eq!(rows[0]["id"], 7);
+        assert_eq!(rows[0]["raw"], "iVA=");
         assert_eq!(neon.estimate_rows("DELETE FROM t").unwrap(), Some(123));
 
         let err = neon
@@ -3031,9 +3063,11 @@ pub(crate) mod tests {
         let res = ch
             .run_with_query_id("SELECT id, score FROM events FORMAT Pretty", false, "q1")
             .unwrap();
-        assert_eq!(res.columns[0]["type"], "UBIGINT");
-        assert_eq!(res.columns[1]["type"], "DECIMAL(18,4)");
-        assert_eq!(res.rows[0]["id"], "9007199254740993");
+        let columns = res.columns.clone();
+        let rows = read_all(res);
+        assert_eq!(columns[0]["type"], "UBIGINT");
+        assert_eq!(columns[1]["type"], "DECIMAL(18,4)");
+        assert_eq!(rows[0]["id"], "9007199254740993");
         assert_eq!(ch.estimate_rows("SELECT * FROM events").unwrap(), Some(50));
 
         assert_eq!(clickhouse_type("LowCardinality(String)"), "VARCHAR");
@@ -3059,10 +3093,176 @@ pub(crate) mod tests {
             )
             .is_err()
         );
-        // A hang-up or connection reset must never be treated as a plain-HTTP reply.
-        assert!(!is_plain_http_tls_error("io: unexpected end of file"));
-        assert!(!is_plain_http_tls_error("connection reset by peer"));
+        shutdown_mock(addr);
+        server.join().unwrap();
+    }
 
+    #[test]
+    fn one_budget_covers_every_request_of_an_operation() {
+        let (addr, server) = spawn_mock_http(|_, _, _| {
+            thread::sleep(Duration::from_millis(600));
+            (200, vec![], "{}".into())
+        });
+        let transport = local(addr, Duration::from_millis(1_000));
+        let url = format!("{}/", transport.origin());
+        assert!(transport.post(&url, &[], "a").is_ok());
+        assert!(transport.post(&url, &[], "b").unwrap_err().timed_out);
+        shutdown_mock(addr);
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn a_host_written_in_another_form_is_still_the_checked_host() {
+        let (addr, server) = spawn_mock_http(|_, _, _| (200, vec![], "{}".into()));
+        let open = |host: &str, port: u16| {
+            let (ssl, budget) = (SslConfig::default(), Duration::from_secs(5));
+            PinnedHttpTransport::new(host, port, vec![addr], false, &ssl, budget).unwrap()
+        };
+        let short = open("127.1", addr.port());
+        let url = format!("http://127.1:{}/", addr.port());
+        assert_eq!(short.post(&url, &[], "").unwrap().status, 200);
+        assert_eq!(
+            open("2001:0db8::1", 8123).origin(),
+            "http://[2001:db8::1]:8123"
+        );
+        let elsewhere = short.post("http://127.0.0.2/", &[], "").unwrap_err();
+        assert_eq!(elsewhere.fix, Some("blocked-host"));
+        shutdown_mock(addr);
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn a_connection_nobody_answers_is_unreachable_and_not_a_slow_query() {
+        let connect = classify_ureq_error(&ureq::Error::Timeout(Timeout::Connect));
+        assert_eq!(
+            (connect.step, connect.fix),
+            (Some("tcp"), Some("unreachable"))
+        );
+        assert!(classify_ureq_error(&ureq::Error::Timeout(Timeout::RecvResponse)).timed_out);
+    }
+
+    #[test]
+    fn prefer_never_falls_back_to_plain_http_after_a_hang_up() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        thread::spawn(move || {
+            drop(listener.accept());
+            // A second connection would be the downgrade, and this answer would accept it.
+            while let Ok((mut stream, _)) = listener.accept() {
+                let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n");
+            }
+        });
+        let ssl = SslConfig {
+            mode: "prefer".into(),
+            ..Default::default()
+        };
+        let budget = Duration::from_secs(5);
+        let opened = ClickHouseClient::connect(
+            "127.0.0.1",
+            addr.port(),
+            vec![addr],
+            &ssl,
+            None,
+            None,
+            None,
+            true,
+            budget,
+        );
+        assert!(opened.is_err());
+    }
+
+    #[test]
+    fn neon_keeps_arrays_as_text_and_names_only_a_missing_database() {
+        let (addr, server) = spawn_mock_http(|_, _, body| {
+            let failed = |message: &str, code: Value| {
+                (
+                    400,
+                    vec![],
+                    json!({ "message": message, "code": code }).to_string(),
+                )
+            };
+            if body.contains("database_jobs") {
+                return failed("relation \"database_jobs\" does not exist", json!("42P01"));
+            }
+            if body.contains("startup") {
+                return failed("database \"nope\" does not exist", Value::Null);
+            }
+            let fields = json!([{ "name": "a", "dataTypeID": 1009 }]);
+            let answer = json!({ "fields": fields, "rows": [["{{a,b},{c,NULL}}"]], "rowCount": 1 });
+            (200, vec![], answer.to_string())
+        });
+        let transport = local(addr, Duration::from_secs(5));
+        let neon = NeonClient::new(transport, "ep.neon.tech", None, None, None, false);
+        let rows = read_all(neon.run("SELECT a FROM t", false).unwrap());
+        assert_eq!(rows[0]["a"], "{{a,b},{c,NULL}}");
+        let fix = |sql: &str| neon.run(sql, false).err().unwrap().fix;
+        assert_eq!(fix("SELECT * FROM database_jobs"), None);
+        assert_eq!(fix("SELECT 'startup'"), Some("database"));
+        shutdown_mock(addr);
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn a_clickhouse_error_keeps_its_end_also_after_the_rows() {
+        let long = format!(
+            "Code: 62. DB::Exception: {}\nExpected one of: FROM",
+            "x ".repeat(400)
+        );
+        let error = long.clone();
+        let (addr, server) = spawn_mock_http(move |_, _, body| {
+            let rows = "[\"n\"]\n[\"UInt8\"]\n[1]\n";
+            let late = "Code: 395. DB::Exception: boom (FUNCTION_THROW)";
+            if body.starts_with("SELECT 1") {
+                (200, vec![], String::new())
+            } else if body.contains("typo") {
+                (400, vec![], error.clone())
+            } else if body.contains("tagged") {
+                let tail =
+                    format!("\r\n__exception__\r\nabc\r\n{late}\r\n48 abc\r\n__exception__\r\n");
+                (200, vec![], format!("{rows}{tail}"))
+            } else if body.contains("object") {
+                (
+                    200,
+                    vec![],
+                    format!("{rows}{{\"exception\": \"{late}\"}}\n"),
+                )
+            } else {
+                (200, vec![], format!("{rows}[2,\"cut {late}\n"))
+            }
+        });
+        let (ssl, budget) = (
+            SslConfig {
+                mode: "disable".into(),
+                ..Default::default()
+            },
+            Duration::from_secs(5),
+        );
+        let ch = ClickHouseClient::connect(
+            "127.0.0.1",
+            addr.port(),
+            vec![addr],
+            &ssl,
+            None,
+            None,
+            None,
+            true,
+            budget,
+        )
+        .unwrap();
+        let typo = ch
+            .run_with_query_id("SELECT typo", false, "q")
+            .err()
+            .unwrap();
+        assert_eq!(typo.message, long);
+        for sql in ["SELECT tagged", "SELECT object", "SELECT plain"] {
+            let mut rows = ch.run_with_query_id(sql, false, "q").unwrap().rows;
+            assert_eq!(rows.next().unwrap().unwrap()["n"], 1);
+            let failed = rows.next().unwrap().unwrap_err();
+            assert_eq!(
+                failed.message,
+                "Code: 395. DB::Exception: boom (FUNCTION_THROW)"
+            );
+        }
         shutdown_mock(addr);
         server.join().unwrap();
     }

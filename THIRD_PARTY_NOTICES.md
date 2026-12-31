@@ -98,11 +98,13 @@ release ships yet.
 | `regex` | MIT OR Apache-2.0 |
 | `rfd` | MIT |
 | `rusqlite` | MIT |
+| `rustls` | Apache-2.0 OR ISC OR MIT |
 | `serde_json` | MIT OR Apache-2.0 |
 | `sha2` | MIT OR Apache-2.0 |
 | `tao` | Apache-2.0 |
 | `ureq` | MIT OR Apache-2.0 |
 | `url` | MIT OR Apache-2.0 |
+| `webpki-roots` | CDLA-Permissive-2.0 |
 | `wry` | Apache-2.0 OR MIT |
 | `zip` | MIT |
 
