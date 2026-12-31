@@ -37,6 +37,9 @@ interface DapTransport {
   readonly close: () => void;
 }
 
+/** The adapter answered and refused, so the connection and the session are still usable. */
+export class DapRefusedError extends Error {}
+
 export class DapClient {
   private sequence = 1;
   private buffer = Buffer.alloc(0);
@@ -45,6 +48,8 @@ export class DapClient {
   private readonly bufferedEvents: DapMessage[] = [];
   private readonly listeners = new Set<(message: DapMessage) => void>();
   private closed = false;
+  private closeError: Error | null = null;
+  private closeListener: ((error: Error) => void) | null = null;
 
   private constructor(private readonly transport: DapTransport) {}
 
@@ -119,6 +124,11 @@ export class DapClient {
   onEvent(listener: (message: DapMessage) => void): () => void {
     this.listeners.add(listener);
     return () => this.listeners.delete(listener);
+  }
+
+  onClose(listener: (error: Error) => void): void {
+    if (this.closeError) listener(this.closeError);
+    else this.closeListener = listener;
   }
 
   request<TBody = unknown>(
@@ -238,7 +248,9 @@ export class DapClient {
       clearTimeout(pending.timer);
       this.pending.delete(message.request_seq);
       if (message.success === false) {
-        pending.reject(new Error(message.message || `${this.transport.label} ${pending.command} failed`));
+        pending.reject(
+          new DapRefusedError(message.message || `${this.transport.label} ${pending.command} failed`)
+        );
       } else {
         pending.resolve(message);
       }
@@ -268,6 +280,7 @@ export class DapClient {
   private failAll(error: Error): void {
     if (this.closed) return;
     this.closed = true;
+    this.closeError = error;
     this.transport.close();
     this.listeners.clear();
     this.bufferedEvents.length = 0;
@@ -282,5 +295,7 @@ export class DapClient {
       waiter.reject(error);
     }
     this.eventWaiters.clear();
+    this.closeListener?.(error);
+    this.closeListener = null;
   }
 }

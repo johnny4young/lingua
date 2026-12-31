@@ -28,6 +28,8 @@ import {
   buildNativeRunnerEnv,
   combinedAllowlist,
 } from '../runners/nativeEnv';
+import { DapRefusedError } from '../debugger/dapClient';
+import { stoppedResponse, type NativeDapOutput } from '../debugger/nativeDapSession';
 import { resolveCapabilityPath } from './projectCapabilities';
 import { typedHandle } from './typedHandle';
 import { onOwnerReset } from '../runners/ownerReset';
@@ -56,6 +58,7 @@ interface RustDebuggerRecord {
   pauseReason: RustDebuggerPauseFrame['reason'];
   pauseGeneration: number;
   watchGeneration: number;
+  stopOutput?: NativeDapOutput;
 }
 
 const sessions = new Map<string, RustDebuggerRecord>();
@@ -186,21 +189,27 @@ async function responseForTransition(
   transition: RustDebuggerTransition,
   command?: RustDebuggerStepCommand
 ): Promise<RustDebuggerResponse> {
-  const output = record.session.drainOutput();
   if (transition.kind === 'finished') {
-    const response: RustDebuggerResponse = {
+    // Stays registered while cleaning up, so a late breakpoint sync still finds its session.
+    record.session.terminate();
+    await rm(record.tempDir, { recursive: true, force: true }).catch(() => undefined);
+    if (sessions.get(record.id) === record) sessions.delete(record.id);
+    if (record.stopOutput) return stoppedResponse(record.id, record.stopOutput);
+    const output = record.session.drainOutput();
+    return {
       kind: 'finished',
       sessionId: record.id,
       output: output.output,
       ...(output.outputTruncated ? { outputTruncated: true } : {}),
     };
-    await removeRecord(record);
-    return response;
   }
   record.paused = true;
   record.pauseReason = pauseReason(transition, command, record.breakpoints.size > 0);
   record.pauseGeneration += 1;
   const frame = await record.session.inspect(record.tabId, record.watches, record.pauseReason);
+  // A failed watch does not reject, so a Stop during the inspection can end up here.
+  if (record.stopOutput) return stoppedResponse(record.id, record.stopOutput);
+  const output = record.session.drainOutput();
   return {
     kind: 'paused',
     sessionId: record.id,
@@ -217,7 +226,7 @@ export function classifyRustDebuggerStartFailure(
   const message = error instanceof Error ? error.message : String(error);
   if (
     platform === 'darwin' &&
-    /initialized event timed out|launch timed out|transition timed out|developer mode|developer tools|operation not permitted|could not attach|not allowed to attach|attach failed/iu.test(
+    /initialized event timed out|launch timed out|developer mode|developer tools|operation not permitted|could not attach|not allowed to attach|attach failed/iu.test(
       message
     )
   ) {
@@ -360,7 +369,7 @@ async function startSession(owner: WebContents, rawRequest: unknown): Promise<Ru
       const stopped = sessions.get(id) !== record;
       await removeRecord(record, true);
       return stopped
-        ? { kind: 'stopped', sessionId: id }
+        ? stoppedResponse(id, record.stopOutput ?? output)
         : errorResponse(
             classifyRustDebuggerStartFailure(error),
             error instanceof Error ? error.message : String(error),
@@ -397,7 +406,9 @@ async function runCommand(
     return await responseForTransition(record, await record.session.command(command), command);
   } catch (error) {
     const output = record.session.drainOutput();
+    const stopped = sessions.get(record.id) !== record;
     await removeRecord(record);
+    if (stopped) return { kind: 'stopped', sessionId: record.id };
     return errorResponse('command-failed', error instanceof Error ? error.message : String(error), output);
   }
 }
@@ -408,13 +419,14 @@ async function syncBreakpoints(
 ): Promise<RustDebuggerResponse> {
   const requested = normalizeBreakpoints(value);
   try {
-    const verified = await record.session.setBreakpoints(requested);
-    if (requested.length > 0 && verified.length === 0) {
-      throw new Error('LLDB did not verify any requested breakpoint');
-    }
-    record.breakpoints = new Set(verified);
+    record.breakpoints = new Set(await record.session.setBreakpoints(requested));
     return { kind: 'synced', sessionId: record.id };
   } catch (error) {
+    if (error instanceof DapRefusedError) record.breakpoints = new Set();
+    // A finished program still has a command reply on its way with the last output.
+    if (error instanceof DapRefusedError || record.session.hasFinished) {
+      return { kind: 'synced', sessionId: record.id };
+    }
     await removeRecord(record);
     return errorResponse('command-failed', error instanceof Error ? error.message : String(error));
   }
@@ -483,7 +495,8 @@ export function registerRustDebuggerHandlers(): void {
     if (preparingId) return { kind: 'stopped', sessionId: preparingId };
     const record = ownedRecord(event.sender.id, sessionId);
     if (!record) return errorResponse('session-not-found');
+    record.stopOutput = record.session.drainOutput();
     await removeRecord(record);
-    return { kind: 'stopped', sessionId: record.id };
+    return stoppedResponse(record.id, record.stopOutput);
   });
 }

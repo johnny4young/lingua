@@ -75,7 +75,9 @@ export async function runAndCollect(
   runConsole: RunConsole,
   isCurrent: () => boolean = () => true,
   // Result-panel writes only; console streaming follows `isCurrent`.
-  showsResults: () => boolean = isCurrent
+  showsResults: () => boolean = isCurrent,
+  // Output that arrives after Stop, such as a debugger's last lines.
+  onLateOutput?: (output: ConsoleOutput) => void
 ): Promise<CollectedRun> {
   const { language, content } = activeTab;
   const {
@@ -113,7 +115,11 @@ export async function runAndCollect(
     setExecutionTime(null);
   };
   const streamConsoleOutput = (captured: ConsoleOutput) => {
-    if (settled || !isCurrent()) return;
+    if (settled) return;
+    if (!isCurrent()) {
+      onLateOutput?.(captured);
+      return;
+    }
     const output = { ...captured, captureOrder: captured.captureOrder ?? streamedConsoleCount };
     observedOrders.set(captured, output.captureOrder);
     streamedConsoleCount += 1;

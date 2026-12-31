@@ -231,6 +231,10 @@ export class RustDebugSession {
     return this.session.drainOutput();
   }
 
+  get hasFinished(): boolean {
+    return this.session.hasFinished;
+  }
+
   terminate(force = false): void {
     this.session.terminate(force);
   }

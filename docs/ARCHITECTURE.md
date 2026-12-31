@@ -1621,7 +1621,11 @@ loopback port, and speaks bounded `Content-Length` framed DAP through
 source and tears down Delve, its debuggee process tree, the socket, and the
 temporary module on every owner lifecycle. Missing Delve and macOS Developer
 Tools permission are explicit recoverable failures. Normal Go Run is unchanged,
-and web never receives the preload bridge.
+and web never receives the preload bridge. The buffer is always staged as
+`main.go`, because Go skips or rejects some tab names. The program inherits
+Delve's stdout and stderr, so the session reads them and waits briefly for the
+last lines at each pause; it never waits for the streams to close, which a
+background child can hold open.
 
 Rust **Debug** compiles the bounded current buffer with Rust 2021 debug symbols
 inside a private temporary directory, then starts an owner-bound `lldb-dap`
@@ -1639,7 +1643,10 @@ for Python, Go, and Rust; runtime wrappers provide only their typed preload
 bridge, start request, localization namespace, and telemetry language. Go and
 Rust additionally share `debugger/nativeDapSession.ts`, while
 `debugger/dapClient.ts` abstracts Delve's TCP transport and LLDB's stdio
-transport behind the same bounded framing and request correlation. Native
+transport behind the same bounded framing and request correlation. Timeouts
+cover only the adapter's replies: a running program has no limit, and Stop, its
+end, or a lost connection finishes the wait. A breakpoint that the adapter
+cannot set does not end the session. Native
 watches run in the real process and can have side effects, so all three
 adapters expose only standard pause breakpoints and retain the UI warning.
 

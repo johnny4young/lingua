@@ -7,6 +7,7 @@ import type { DapClient, DapMessage } from '../../src/main/debugger/dapClient';
 function adapter() {
   const child = Object.assign(new EventEmitter(), { kill: vi.fn(() => true) });
   let listener: ((message: DapMessage) => void) | undefined;
+  let onLost: ((error: Error) => void) | undefined;
   const client = {
     onEvent: vi.fn((callback: typeof listener) => { listener = callback; return () => {}; }),
     waitForEvent: vi.fn(async () => ({})),
@@ -15,9 +16,10 @@ function adapter() {
       if (command === 'configurationDone') listener?.({ seq: 1, type: 'event', event: 'stopped', body: { threadId: 1 } });
       return {};
     }),
+    onClose: vi.fn((callback: typeof onLost) => { onLost = callback; }),
     close: vi.fn(),
   };
-  return { child, client, emit: (message: DapMessage) => listener?.(message), value: { child: child as unknown as ChildProcessWithoutNullStreams, client: client as unknown as DapClient } };
+  return { child, client, emit: (message: DapMessage) => listener?.(message), lose: (error: Error) => onLost?.(error), value: { child: child as unknown as ChildProcessWithoutNullStreams, client: client as unknown as DapClient } };
 }
 function session(startAdapter: () => Promise<ReturnType<typeof adapter>['value']>) {
   return new NativeDapSession({ runtimeName: 'Fixture', adapterID: 'fixture', scriptPath: '/fixture/main', cwd: '/fixture', env: {}, launchArguments: {}, startAdapter });
@@ -83,6 +85,46 @@ describe('native DAP startup ownership', () => {
       a.emit({ seq: 3, type: 'event', event: 'stopped', body: { threadId: 2 } });
       expect(s.drainOutput().output).toBe('');
       await expect(s.command('continue')).rejects.toThrow(/not running/i);
+    } finally { s.terminate(true); }
+  });
+
+  it('lets the program run past the reply limits until it pauses or ends', async () => {
+    const a = adapter();
+    a.client.request.mockImplementation(async (command: string) =>
+      command === 'setBreakpoints' ? { breakpoints: [{ verified: true, line: 3 }] } : {}
+    );
+    const s = new NativeDapSession({ runtimeName: 'Fixture', adapterID: 'fixture', scriptPath: '/fixture/main', cwd: '/fixture', env: {}, launchArguments: {}, startAdapter: async () => a.value, launchTimeoutMs: 20, commandTimeoutMs: 20 });
+    try {
+      const started = s.start([3]);
+      setTimeout(() => a.emit({ seq: 1, type: 'event', event: 'stopped', body: { threadId: 1 } }), 80);
+      await expect(started).resolves.toMatchObject({ kind: 'stopped' });
+      const continued = s.command('continue');
+      setTimeout(() => a.emit({ seq: 2, type: 'event', event: 'terminated', body: {} }), 80);
+      await expect(continued).resolves.toEqual({ kind: 'finished' });
+    } finally { s.terminate(true); }
+  });
+
+  it.each(['stop', 'lost connection'])('a %s ends the wait for a running program', async cause => {
+    const a = adapter();
+    const s = session(async () => a.value);
+    try {
+      await s.start([3]);
+      const continued = s.command('continue').catch(error => error);
+      await new Promise(resolve => setTimeout(resolve, 5));
+      if (cause === 'stop') s.terminate();
+      else a.lose(new Error('adapter connection closed'));
+      expect((await continued).message).toMatch(cause === 'stop' ? /stopped/i : /connection closed/);
+    } finally { s.terminate(true); }
+  });
+
+  it('keeps only the end of a long output', async () => {
+    const a = adapter();
+    const s = new NativeDapSession({ runtimeName: 'Fixture', adapterID: 'fixture', scriptPath: '/fixture/main', cwd: '/fixture', env: {}, launchArguments: {}, startAdapter: async () => a.value, maxOutputBytes: 10 });
+    try {
+      await s.start([3]);
+      for (let index = 0; index < 100; index += 1) a.emit({ seq: index + 2, type: 'event', event: 'output', body: { output: `${index % 10}` } });
+      expect(s.drainOutput()).toEqual({ output: '0123456789', outputTruncated: true });
+      expect(s.drainOutput()).toEqual({ output: '', outputTruncated: false });
     } finally { s.terminate(true); }
   });
 

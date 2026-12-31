@@ -32,7 +32,13 @@ export type NativeDebuggerResponse<FailureReason extends string> =
       readonly output: string;
       readonly outputTruncated?: boolean;
     }
-  | { readonly kind: 'stopped'; readonly sessionId: string }
+  | {
+      readonly kind: 'stopped';
+      readonly sessionId: string;
+      /** What the program printed since its last pause. */
+      readonly output?: string;
+      readonly outputTruncated?: boolean;
+    }
   | { readonly kind: 'synced'; readonly sessionId: string }
   | {
       readonly kind: 'error';

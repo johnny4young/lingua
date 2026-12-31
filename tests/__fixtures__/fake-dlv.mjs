@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 /* global Buffer, process */
+import { readdirSync, readFileSync } from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
 
@@ -28,6 +29,14 @@ const server = net.createServer(socket => {
       success: true,
       body,
     });
+  const refuse = (request, message) =>
+    send({
+      type: 'response',
+      request_seq: request.seq,
+      command: request.command,
+      success: false,
+      message,
+    });
   const stopped = reason =>
     send({ type: 'event', event: 'stopped', body: { reason, threadId: 1 } });
 
@@ -38,6 +47,11 @@ const server = net.createServer(socket => {
         break;
       case 'launch':
         launchRequest = request;
+        // Go leaves test files out of a build, so Delve cannot launch a folder with nothing else.
+        if (!readdirSync(request.arguments.program).some(name => /(?<!_test)\.go$/u.test(name))) {
+          refuse(request, 'Failed to launch: no non-test Go files');
+          break;
+        }
         if (!sourcePath && typeof request.arguments?.program === 'string') {
           sourcePath = path.join(request.arguments.program, 'main.go');
         }
@@ -47,8 +61,16 @@ const server = net.createServer(socket => {
         sourcePath = request.arguments?.source?.path ?? sourcePath;
         const requested = request.arguments?.breakpoints ?? [];
         if (Number.isInteger(requested[0]?.line)) currentLine = requested[0].line;
+        if (requested.length > 1 && requested.every(item => item.line > 900)) {
+          refuse(request, 'Unable to set breakpoints');
+          break;
+        }
+        const lines = readFileSync(sourcePath, 'utf8').split('\n');
         respond(request, {
-          breakpoints: requested.map(item => ({ verified: true, line: item.line })),
+          breakpoints: requested.map(item => ({
+            verified: Boolean(lines[item.line - 1]?.trim()),
+            line: item.line,
+          })),
         });
         break;
       }
@@ -66,6 +88,8 @@ const server = net.createServer(socket => {
         stopped('breakpoint');
         break;
       case 'stackTrace':
+        // Leaves the second pause waiting for its call stack.
+        if (currentLine > 4 && readFileSync(sourcePath, 'utf8').includes('slowInspect')) break;
         respond(request, {
           stackFrames: [
             { id: 7, name: 'main.main', line: currentLine, source: { path: sourcePath } },
@@ -89,6 +113,7 @@ const server = net.createServer(socket => {
         });
         break;
       case 'evaluate':
+        if (request.arguments?.expression === 'slowWatch') break;
         respond(request, { result: '4', variablesReference: 0 });
         break;
       case 'next':
@@ -96,11 +121,25 @@ const server = net.createServer(socket => {
       case 'stepOut':
         currentLine += 1;
         respond(request);
+        if (readFileSync(sourcePath, 'utf8').includes('slowInspect')) {
+          send({ type: 'event', event: 'output', body: { category: 'stdout', output: 'step 1\n' } });
+        }
         stopped('step');
         break;
       case 'continue':
         respond(request, { allThreadsContinued: true });
-        send({ type: 'event', event: 'output', body: { category: 'stdout', output: 'result 2\n' } });
+        if (readFileSync(sourcePath, 'utf8').includes('select {}')) {
+          send({ type: 'event', event: 'output', body: { category: 'stdout', output: 'tick 1\n' } });
+          break;
+        }
+        if (readFileSync(sourcePath, 'utf8').includes('os.Stdin')) {
+          process.stdin.on('end', () => send({ type: 'event', event: 'terminated', body: {} }));
+          process.stdin.resume();
+          break;
+        }
+        // The program inherits these streams from Delve, which sends no output event for them.
+        process.stdout.write('result 2\n');
+        process.stderr.write('warning 3\n');
         send({ type: 'event', event: 'terminated', body: {} });
         break;
       case 'terminate':

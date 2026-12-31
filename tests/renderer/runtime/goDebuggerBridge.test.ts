@@ -177,13 +177,47 @@ describe('goDebuggerBridge', () => {
     await vi.waitFor(() => expect(nativeBridge.start).toHaveBeenCalledTimes(1));
     const request = vi.mocked(nativeBridge.start).mock.calls[0]![0];
     const stopped = stopActiveGoDebugger();
-    resolveStart({ kind: 'stopped', sessionId: request.sessionId ?? 'missing-session' });
+    resolveStart({ kind: 'stopped', sessionId: request.sessionId ?? 'missing-session', output: 'tick 1' });
     const result = await execution;
 
     expect(request.sessionId).toEqual(expect.any(String));
     expect(stopped).toBe(true);
     expect(nativeBridge.stop).toHaveBeenCalledWith(request.sessionId);
-    expect(result).toMatchObject({ kind: 'stopped', cancelled: true });
+    expect(result).toMatchObject({
+      kind: 'stopped',
+      cancelled: true,
+      stdout: [{ type: 'log', args: ['tick 1'] }],
+    });
+  });
+
+  it('shows what a running program printed before Stop', async () => {
+    const nativeBridge = bridge({
+      start: vi.fn(async () => ({
+        kind: 'paused' as const,
+        sessionId: 'go-session',
+        output: '',
+        frame: {
+          tabId: 'go-tab',
+          line: 4,
+          reason: 'user-breakpoint' as const,
+          locals: {},
+          callStack: [],
+          watchResults: {},
+        },
+      })),
+      command: vi.fn(() => new Promise<never>(() => undefined)),
+      stop: vi.fn(async sessionId => ({ kind: 'stopped' as const, sessionId, output: 'tick 1' })),
+    });
+    window.lingua = { platform: 'darwin', goDebugger: nativeBridge } as unknown as LinguaAPI;
+    const onConsole = vi.fn();
+
+    const execution = executeGoDebugSession(tab, onConsole);
+    await vi.waitFor(() => expect(useDebuggerStore.getState().pausedFrame).not.toBeNull());
+    expect(dispatchGoDebuggerCommand('continue')).toBe(true);
+    stopActiveGoDebugger();
+
+    await expect(execution).resolves.toMatchObject({ kind: 'stopped', cancelled: true });
+    expect(onConsole).toHaveBeenCalledWith({ type: 'log', args: ['tick 1'] });
   });
 
   it('does not start a replacement after Stop wins while the previous start is cancelling', async () => {

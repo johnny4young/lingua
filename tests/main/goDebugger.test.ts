@@ -64,7 +64,10 @@ describe('GoDebugSession (DAP fixture)', () => {
       await expect(stepped).resolves.toMatchObject({ kind: 'stopped' });
       await expect(session.inspect('go-tab', [], 'step')).resolves.toMatchObject({ line: 5 });
       await expect(session.command('continue')).resolves.toEqual({ kind: 'finished' });
-      expect(session.drainOutput().output).toContain('result 2');
+      const { output } = session.drainOutput();
+      expect(output).toContain('result 2');
+      expect(output).toContain('warning 3');
+      expect(output).not.toContain('listening');
     } finally {
       session.terminate();
     }

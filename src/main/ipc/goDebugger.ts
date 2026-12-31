@@ -29,6 +29,8 @@ import {
 import { spawnNativeRun } from '../runners/spawnNativeRun';
 import { normalizeBoundedEnvMap } from '../runners/nativeRunRequest';
 import { buildTempGoMod, goProbeTimeoutMs, goToolchainFailure, goToolchainOverride } from '../runners/toolchainVersions';
+import { DapRefusedError } from '../debugger/dapClient';
+import { stoppedResponse, type NativeDapOutput } from '../debugger/nativeDapSession';
 import { resolveCapabilityPath } from './projectCapabilities';
 import { typedHandle } from './typedHandle';
 import { onOwnerReset } from '../runners/ownerReset';
@@ -46,7 +48,11 @@ interface GoDebuggerRecord {
   pauseReason: GoDebuggerPauseFrame['reason'];
   pauseGeneration: number;
   watchGeneration: number;
+  stopOutput?: NativeDapOutput;
 }
+
+/** Go skips or rejects some file names, such as main_test.go, so the tab's name is not used. */
+const STAGED_FILE_NAME = 'main.go';
 
 const sessions = new Map<string, GoDebuggerRecord>();
 const preparations = new DebuggerPreparationRegistry();
@@ -100,13 +106,6 @@ function normalizeProgramArgs(value: unknown): string[] {
     .filter((candidate): candidate is string => typeof candidate === 'string')
     .slice(0, MAX_GO_DEBUG_ARGS)
     .map(candidate => candidate.slice(0, MAX_GO_DEBUG_ARG_LENGTH));
-}
-
-function safeGoFileName(value: unknown): string {
-  const base = typeof value === 'string' ? path.basename(value) : 'main.go';
-  const safe = base.replace(/[^a-zA-Z0-9_.-]/gu, '_').slice(0, 120);
-  if (!safe || safe === '.' || safe === '..') return 'main.go';
-  return safe.toLowerCase().endsWith('.go') ? safe : `${safe}.go`;
 }
 
 async function approvedWorkingDirectory(
@@ -176,21 +175,27 @@ async function responseForTransition(
   transition: GoDebuggerTransition,
   command?: GoDebuggerStepCommand
 ): Promise<GoDebuggerResponse> {
-  const output = record.session.drainOutput();
   if (transition.kind === 'finished') {
-    const response: GoDebuggerResponse = {
+    // Stays registered while cleaning up, so a late breakpoint sync still finds its session.
+    record.session.terminate();
+    await rm(record.tempDir, { recursive: true, force: true }).catch(() => undefined);
+    if (sessions.get(record.id) === record) sessions.delete(record.id);
+    if (record.stopOutput) return stoppedResponse(record.id, record.stopOutput);
+    const output = record.session.drainOutput();
+    return {
       kind: 'finished',
       sessionId: record.id,
       output: output.output,
       ...(output.outputTruncated ? { outputTruncated: true } : {}),
     };
-    await removeRecord(record);
-    return response;
   }
   record.paused = true;
   record.pauseReason = pauseReason(transition, command, record.breakpoints.size > 0);
   record.pauseGeneration += 1;
   const frame = await record.session.inspect(record.tabId, record.watches, record.pauseReason);
+  // A failed watch does not reject, so a Stop during the inspection can end up here.
+  if (record.stopOutput) return stoppedResponse(record.id, record.stopOutput);
+  const output = record.session.drainOutput();
   return {
     kind: 'paused',
     sessionId: record.id,
@@ -207,7 +212,7 @@ export function classifyGoDebuggerStartFailure(
   const message = error instanceof Error ? error.message : String(error);
   if (
     platform === 'darwin' &&
-    /initialized event timed out|launch timed out|transition timed out|developer mode|developer tools|operation not permitted|could not attach/iu.test(
+    /initialized event timed out|launch timed out|developer mode|developer tools|operation not permitted|could not attach/iu.test(
       message
     )
   ) {
@@ -275,7 +280,7 @@ async function startSession(owner: WebContents, rawRequest: unknown): Promise<Go
     preparation.setCleanupPath(tempDir);
     tempDir = await realpath(tempDir);
     signal.throwIfAborted();
-    const scriptPath = path.join(tempDir, safeGoFileName(request.fileName));
+    const scriptPath = path.join(tempDir, STAGED_FILE_NAME);
     await writeFile(scriptPath, request.source, { encoding: 'utf8', mode: 0o600, signal });
     signal.throwIfAborted();
 
@@ -337,7 +342,7 @@ async function startSession(owner: WebContents, rawRequest: unknown): Promise<Go
       const stopped = signal.aborted || sessions.get(id) !== record;
       await removeRecord(record, true);
       return stopped
-        ? { kind: 'stopped', sessionId: id }
+        ? stoppedResponse(id, record.stopOutput ?? output)
         : errorResponse(
             classifyGoDebuggerStartFailure(error),
             error instanceof Error ? error.message : String(error),
@@ -374,7 +379,9 @@ async function runCommand(
     return await responseForTransition(record, await record.session.command(command), command);
   } catch (error) {
     const output = record.session.drainOutput();
+    const stopped = sessions.get(record.id) !== record;
     await removeRecord(record);
+    if (stopped) return { kind: 'stopped', sessionId: record.id };
     return errorResponse('command-failed', error instanceof Error ? error.message : String(error), output);
   }
 }
@@ -385,13 +392,14 @@ async function syncBreakpoints(
 ): Promise<GoDebuggerResponse> {
   const requested = normalizeBreakpoints(value);
   try {
-    const verified = await record.session.setBreakpoints(requested);
-    if (requested.length > 0 && verified.length === 0) {
-      throw new Error('Delve did not verify any requested breakpoint');
-    }
-    record.breakpoints = new Set(verified);
+    record.breakpoints = new Set(await record.session.setBreakpoints(requested));
     return { kind: 'synced', sessionId: record.id };
   } catch (error) {
+    if (error instanceof DapRefusedError) record.breakpoints = new Set();
+    // A finished program still has a command reply on its way with the last output.
+    if (error instanceof DapRefusedError || record.session.hasFinished) {
+      return { kind: 'synced', sessionId: record.id };
+    }
     await removeRecord(record);
     return errorResponse('command-failed', error instanceof Error ? error.message : String(error));
   }
@@ -460,7 +468,8 @@ export function registerGoDebuggerHandlers(): void {
     if (preparingId) return { kind: 'stopped', sessionId: preparingId };
     const record = ownedRecord(event.sender.id, sessionId);
     if (!record) return errorResponse('session-not-found');
+    record.stopOutput = record.session.drainOutput();
     await removeRecord(record);
-    return { kind: 'stopped', sessionId: record.id };
+    return stoppedResponse(record.id, record.stopOutput);
   });
 }

@@ -1,5 +1,6 @@
 import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 import path from 'node:path';
+import { setImmediate as nextLoop, setTimeout as delay } from 'node:timers/promises';
 import type {
   NativeDebuggerPauseFrame,
   NativeDebuggerStepCommand,
@@ -13,6 +14,8 @@ const DEFAULT_MAX_OUTPUT_BYTES = 1_000_000;
 const DEFAULT_MAX_VALUE_LENGTH = 4_096;
 const DEFAULT_MAX_VARIABLES = 100;
 const KILL_ESCALATION_DELAY_MS = 1_500;
+const OUTPUT_QUIET_MS = 10;
+const OUTPUT_SETTLE_LIMIT_MS = 250;
 
 interface DapBreakpoint {
   readonly verified?: boolean;
@@ -38,6 +41,20 @@ interface DapVariable {
   readonly value: string;
 }
 
+export interface NativeDapOutput {
+  readonly output: string;
+  readonly outputTruncated: boolean;
+}
+
+export function stoppedResponse(sessionId: string, { output, outputTruncated }: NativeDapOutput) {
+  return {
+    kind: 'stopped' as const,
+    sessionId,
+    ...(output ? { output } : {}),
+    ...(outputTruncated ? { outputTruncated: true } : {}),
+  };
+}
+
 export type NativeDapTransition =
   | { readonly kind: 'stopped'; readonly threadId: number; readonly reason: string }
   | { readonly kind: 'finished' };
@@ -59,7 +76,10 @@ export interface NativeDapSessionOptions {
     | { readonly command: 'terminate'; readonly arguments: Readonly<Record<string, unknown>> }
     | { readonly command: 'disconnect'; readonly arguments: Readonly<Record<string, unknown>> };
   readonly singleThreadCommands?: boolean;
+  /** Set when the program inherits the adapter's stdout and stderr, as with Delve. */
+  readonly captureAdapterOutput?: boolean;
   readonly launchTimeoutMs?: number;
+  /** Limits the adapter's replies only; the program may run for as long as it needs. */
   readonly commandTimeoutMs?: number;
   readonly maxOutputBytes?: number;
   readonly maxValueLength?: number;
@@ -79,14 +99,16 @@ export class NativeDapSession {
     | {
         resolve: (value: NativeDapTransition) => void;
         reject: (error: Error) => void;
-        timer: NodeJS.Timeout;
       }
     | null = null;
+  private connectionError: Error | null = null;
   private currentThreadId: number | null = null;
-  private output = '';
+  private adapterChunks = 0;
+  private output: string[] = [];
   private outputBytes = 0;
   private outputTruncated = false;
   private finished = false;
+  private programEnded = false;
   private started = false;
   private stopped = false;
   private readonly startupController = new AbortController();
@@ -110,6 +132,16 @@ export class NativeDapSession {
       this.child = child;
       this.client = client;
       client.onEvent(message => this.onEvent(message));
+      client.onClose(error => this.onConnectionLost(error));
+      if (this.options.captureAdapterOutput) {
+        for (const stream of [child.stdout, child.stderr]) {
+          stream.on('data', (chunk: Buffer | string) => {
+            if (this.stopped) return;
+            this.adapterChunks += 1;
+            this.appendOutput(chunk.toString());
+          });
+        }
+      }
       child.once('exit', () => {
         if (this.killTimer) {
           // Adapter exit does not prove its debuggee tree has exited.
@@ -177,13 +209,18 @@ export class NativeDapSession {
       const launch = await launchOutcome;
       if (!launch.ok) throw launch.error;
       this.assertNotStopped();
-      return await this.waitForTransition(launchTimeoutMs);
+      return await this.waitForTransition();
     } catch (error) {
       const wasStopped = this.stopped;
       this.terminate(true);
       if (wasStopped) this.assertNotStopped();
       throw error;
     }
+  }
+
+  /** True once the program has ended by itself, even if its last output is still being read. */
+  get hasFinished(): boolean {
+    return this.programEnded;
   }
 
   private assertNotStopped(): void {
@@ -225,7 +262,7 @@ export class NativeDapSession {
       },
       this.commandTimeoutMs
     );
-    return this.waitForTransition(this.commandTimeoutMs);
+    return this.waitForTransition();
   }
 
   async inspect(
@@ -312,9 +349,13 @@ export class NativeDapSession {
     };
   }
 
-  drainOutput(): { readonly output: string; readonly outputTruncated: boolean } {
-    const result = { output: this.output.trim(), outputTruncated: this.outputTruncated };
-    this.output = '';
+  drainOutput(): NativeDapOutput {
+    this.trimOutput();
+    const result = {
+      output: this.output.join('').trim(),
+      outputTruncated: this.outputTruncated,
+    };
+    this.output = [];
     this.outputBytes = 0;
     this.outputTruncated = false;
     return result;
@@ -355,7 +396,6 @@ export class NativeDapSession {
       }
     }
     if (this.transitionWaiter) {
-      clearTimeout(this.transitionWaiter.timer);
       this.transitionWaiter.reject(new Error(`${this.options.runtimeName} debugger stopped`));
       this.transitionWaiter = null;
     }
@@ -392,41 +432,72 @@ export class NativeDapSession {
   }
 
   private appendOutput(chunk: string): void {
-    this.output += chunk;
+    this.output.push(chunk);
     this.outputBytes += Buffer.byteLength(chunk, 'utf8');
-    const maxOutputBytes = this.options.maxOutputBytes ?? DEFAULT_MAX_OUTPUT_BYTES;
-    if (this.outputBytes <= maxOutputBytes) return;
-    const tail = Buffer.from(this.output, 'utf8').subarray(-maxOutputBytes);
-    this.output = tail.toString('utf8');
-    this.outputBytes = Buffer.byteLength(this.output, 'utf8');
+    // Trimming at twice the limit keeps a program that never stops printing cheap to follow.
+    if (this.outputBytes > this.maxOutputBytes * 2) this.trimOutput();
+  }
+
+  private trimOutput(): void {
+    if (this.outputBytes <= this.maxOutputBytes) return;
+    const tail = Buffer.from(this.output.join(''), 'utf8').subarray(-this.maxOutputBytes);
+    this.output = [tail.toString('utf8')];
+    this.outputBytes = tail.length;
     this.outputTruncated = true;
   }
 
-  private waitForTransition(timeoutMs: number): Promise<NativeDapTransition> {
+  private get maxOutputBytes(): number {
+    return this.options.maxOutputBytes ?? DEFAULT_MAX_OUTPUT_BYTES;
+  }
+
+  private async waitForTransition(): Promise<NativeDapTransition> {
+    const transition = await this.nextTransition();
+    if (this.options.captureAdapterOutput) await this.settleAdapterOutput();
+    this.assertNotStopped();
+    return transition;
+  }
+
+  private nextTransition(): Promise<NativeDapTransition> {
     const queued = this.transitionQueue.shift();
     if (queued) return Promise.resolve(queued);
     if (this.transitionWaiter) {
       return Promise.reject(new Error(`${this.options.runtimeName} debugger command already pending`));
     }
+    if (this.connectionError) return Promise.reject(this.connectionError);
     return new Promise((resolve, reject) => {
-      this.transitionWaiter = {
-        resolve,
-        reject,
-        timer: setTimeout(() => {
-          this.transitionWaiter = null;
-          reject(new Error(`${this.options.runtimeName} debugger transition timed out after ${timeoutMs}ms`));
-        }, timeoutMs),
-      };
+      this.transitionWaiter = { resolve, reject };
     });
   }
 
+  /**
+   * Program output and pause events travel separately, so a pause can overtake the last lines.
+   * Bounded, because a background process can keep writing or hold the stream open.
+   */
+  private async settleAdapterOutput(): Promise<void> {
+    const deadline = performance.now() + OUTPUT_SETTLE_LIMIT_MS;
+    let seen: number;
+    do {
+      seen = this.adapterChunks;
+      await delay(OUTPUT_QUIET_MS);
+      // A busy main process can fire the timer before it reads the stream.
+      await nextLoop();
+    } while (this.adapterChunks !== seen && performance.now() < deadline);
+  }
+
+  private onConnectionLost(error: Error): void {
+    if (this.stopped || this.finished) return;
+    this.connectionError = error;
+    this.transitionWaiter?.reject(error);
+    this.transitionWaiter = null;
+  }
+
   private pushTransition(transition: NativeDapTransition): void {
+    if (transition.kind === 'finished') this.programEnded = true;
     const waiter = this.transitionWaiter;
     if (!waiter) {
       this.transitionQueue.push(transition);
       return;
     }
-    clearTimeout(waiter.timer);
     this.transitionWaiter = null;
     waiter.resolve(transition);
   }

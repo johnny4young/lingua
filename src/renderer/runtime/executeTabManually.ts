@@ -5,7 +5,9 @@ import { runRegionSource, type RunRegion } from '../utils/runRegions';
 import { beginManualRun } from './manualRunSession';
 import { runnerManager } from '../runners';
 import { useEditorStore } from '../stores/editorStore';
+import { useConsoleStore } from '../stores/consoleStore';
 import { useResultStore } from '../stores/resultStore';
+import { toConsoleEntry } from '../hooks/runnerOutput';
 import { useSettingsStore } from '../stores/settingsStore';
 import type { FileTab } from '../types/editor';
 import type { ExecutionResult } from '../types/execution';
@@ -177,7 +179,13 @@ async function executeOwnedTab(
         execution,
         runConsole,
         session.isCurrent,
-        showsResults
+        showsResults,
+        plan.usesNativeDebugger
+          ? output => {
+              if (!session.acceptsLateOutput()) return;
+              useConsoleStore.getState().addEntry(toConsoleEntry(output, language));
+            }
+          : undefined
       );
     } finally {
       unregisterStop();
