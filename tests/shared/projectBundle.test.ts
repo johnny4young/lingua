@@ -1,6 +1,6 @@
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { strToU8, zipSync } from 'fflate';
+import { deflateSync, strToU8, zipSync } from 'fflate';
 import {
   BUNDLE_REJECT_REASONS,
   BUNDLE_EXPORT_REJECT_REASONS,
@@ -394,5 +394,124 @@ describe('colon paths', () => {
   it('still rejects drive-letter paths on every platform', () => {
     expect(validateBundleEntryPath('C:/Windows/evil.txt')).toBeNull();
     expect(validateBundleEntryPath('c:relative.txt')).toBeNull();
+  });
+});
+
+describe('archives shared with the Rust desktop shell', () => {
+  const folder = new URL('../fixtures/project-bundle/archives/', import.meta.url);
+  const expected = JSON.parse(
+    readFileSync(new URL('expected.json', folder), 'utf8')
+  ) as Record<string, { files: Record<string, number> } | { reason: string }>;
+
+  it('has an expected result for every archive', () => {
+    const archives = readdirSync(folder).filter(name => name.endsWith('.zip'));
+    expect(archives.sort()).toEqual(Object.keys(expected).sort());
+  });
+
+  it.each(Object.entries(expected))('reads %s', (name, outcome) => {
+    const result = unpackBundle(new Uint8Array(readFileSync(new URL(name, folder))));
+    expect(
+      result.ok
+        ? { files: Object.fromEntries(result.files.map(f => [f.path, f.bytes.length])) }
+        : { reason: result.reason }
+    ).toEqual(outcome);
+    if (result.ok) expect(result.rejects).toEqual([]);
+  });
+});
+
+describe('entry names shared with the Rust desktop shell', () => {
+  const names = JSON.parse(
+    readFileSync(
+      new URL('../fixtures/project-bundle/entry-names.json', import.meta.url),
+      'utf8'
+    )
+  ) as Record<'refused' | 'refusedOnWindows' | 'accepted', string[]>;
+
+  it.each(names.refused)('refuses %j on every platform', name => {
+    expect(validateBundleEntryPath(name)).toBeNull();
+    expect(validateBundleEntryPath(name, { windowsTarget: true })).toBeNull();
+  });
+
+  it.each([...names.refusedOnWindows, ...names.accepted])(
+    'exports and imports %j outside Windows',
+    name => {
+      const result = unpackBundle(packBundle([file(name)], { createdAt: CREATED_AT }));
+      expect(result.ok && result.files.map(entry => entry.path)).toEqual([name]);
+    }
+  );
+});
+
+describe('crafted archives', () => {
+  const LOCAL_CRC = 14;
+  const CENTRAL_CRC = 16;
+
+  /** Rewrites one 32-bit field in both headers of a single-entry archive. */
+  function patchField(zip: Uint8Array, offsetFromCrc: number, value: number): void {
+    const view = new DataView(zip.buffer, zip.byteOffset, zip.byteLength);
+    const central = view.getUint32(zip.byteLength - 6, true);
+    view.setUint32(LOCAL_CRC + offsetFromCrc, value, true);
+    view.setUint32(central + CENTRAL_CRC + offsetFromCrc, value, true);
+  }
+
+  it('stops at more content than the headers declare', () => {
+    const zip = zipSync({ 'a.txt': strToU8('x'.repeat(4096)) });
+    expect(unpackBundle(patchDeclaredUncompressedSize(zip, 16))).toEqual({
+      ok: false,
+      reason: 'malformed-zip',
+    });
+  });
+
+  it('refuses compressed data that continues long after its stream ends', () => {
+    // The inflater copies the unused input on every step, so reading it all
+    // would take time proportional to the square of its size.
+    const stream = deflateSync(strToU8('content'));
+    const padded = new Uint8Array(1024 * 1024);
+    padded.set(stream);
+    const zip = zipSync({ 'a.txt': [padded, { level: 0 }] });
+    const view = new DataView(zip.buffer, zip.byteOffset, zip.byteLength);
+    const central = view.getUint32(zip.byteLength - 6, true);
+    view.setUint16(8, 8, true);
+    view.setUint16(central + 10, 8, true);
+    patchField(zip, 8, 'content'.length);
+    expect(unpackBundle(zip)).toEqual({ ok: false, reason: 'malformed-zip' });
+  });
+
+  it('bounds the entries of an archive that holds only folders', () => {
+    const folders = Object.fromEntries(
+      Array.from({ length: 133 }, (_, index) => [`${index}/`, new Uint8Array(0)])
+    );
+    expect(unpackBundle(zipSync(folders), { maxFiles: 2 })).toEqual({
+      ok: false,
+      reason: 'too-many-files',
+    });
+  });
+
+  it('refuses a file that is also a folder', () => {
+    for (const names of [['src', 'src/'], ['src/a.txt', 'src-b.txt', 'SRC']]) {
+      const zip = zipSync(Object.fromEntries(names.map(name => [name, new Uint8Array(0)])));
+      expect(unpackBundle(zip)).toEqual({ ok: false, reason: 'malformed-zip' });
+    }
+  });
+
+  it('uses the Unicode path field only when it spells the same name', () => {
+    const unicodePath = (name: Uint8Array, path: string): Uint8Array => {
+      const [checksum] = new Uint32Array(
+        zipSync({ x: [name, { level: 0 }] }).slice(LOCAL_CRC, LOCAL_CRC + 4).buffer
+      );
+      const field = new Uint8Array(5 + strToU8(path).length);
+      field[0] = 1;
+      new DataView(field.buffer).setUint32(1, checksum!, true);
+      field.set(strToU8(path), 5);
+      return field;
+    };
+    const read = (name: string, path: string) => {
+      const extra = { 0x7075: unicodePath(strToU8(name), path) };
+      const result = unpackBundle(zipSync({ [name]: [new Uint8Array(0), { extra }] }));
+      return result.ok ? result.files.map(entry => entry.path) : result.reason;
+    };
+    expect(read('safe.txt', 'safe.txt')).toEqual(['safe.txt']);
+    expect(read('caf#U00e9.txt', 'caf\u00e9.txt')).toEqual(['caf\u00e9.txt']);
+    expect(read('safe.txt', 'evil.txt')).toBe('malformed-zip');
+    expect(read('a_b.txt', 'a/b.txt')).toBe('malformed-zip');
   });
 });

@@ -21,31 +21,24 @@
  *     bits, so this write-strategy neutralization is the symlink
  *     defense rather than mode-bit sniffing).
  *   - Caps bound memory + disk: `unpackBundle` rejects honest oversized
- *     headers before starting an entry, then streams compressed input in
+ *     headers before inflating an entry, then feeds compressed input in
  *     bounded chunks and counts the ACTUAL inflated bytes. A header that
- *     lies about `originalSize` therefore trips the same per-entry or total
- *     limit during inflation instead of allocating the entire archive first.
- *     Pack uses the same caps so Lingua never exports a bundle its importer
- *     would reject.
+ *     lies about `originalSize` therefore stops during inflation instead of
+ *     allocating the entire archive first. Pack uses the same caps so Lingua
+ *     never exports a bundle its importer would reject.
  *
  * Binary-safe: entries are carried as `Uint8Array`, so images / fixtures
  * round-trip byte-for-byte when the caller chooses to include them.
  */
 
-import {
-  strToU8,
-  Unzip,
-  UnzipInflate,
-  UnzipPassThrough,
-  zipSync,
-  type UnzipFile,
-} from 'fflate';
+import { Inflate, strToU8, zipSync } from 'fflate';
 import {
   ProjectBundleExportError,
   projectBundleExportLimit,
   resolveBundleCaps,
   type BundleCapOverrides,
 } from './projectBundleLimits';
+import { crc32, readZipDirectory, type ZipEntry } from './zipDirectory';
 export {
   BUNDLE_EXPORT_REJECT_REASONS,
   MAX_BUNDLE_ENTRY_BYTES,
@@ -296,154 +289,147 @@ export function unpackBundle(
   if (zipBytes.byteLength > caps.maxBundleBytes) {
     return { ok: false, reason: 'too-large' };
   }
-  if (!hasZipEndRecord(zipBytes)) {
-    return { ok: false, reason: 'malformed-zip' };
+  // Folders are entries too, so they get their own allowance.
+  const entries = readZipDirectory(zipBytes, caps.maxFiles * 2 + 128);
+  if (entries === null) return { ok: false, reason: 'malformed-zip' };
+  if (entries === 'too-many-entries') {
+    return { ok: false, reason: 'too-many-files' };
   }
 
   const files: ProjectBundleFile[] = [];
   const rejects: BundleEntryReject[] = [];
-  let manifest: ProjectBundleManifestV1 | null = null;
-  let totalBytes = 0;
-  let totalInflatedBytes = 0;
-  let declaredInflatedBytes = 0;
+  const accepted: { entry: ZipEntry; path: string }[] = [];
+  const fileKeys = new Set<string>();
+  const folderKeys = new Set<string>();
+  let declaredBytes = 0;
   let archiveFileCount = 0;
-  let activeEntries = 0;
-  let fatalReason: BundleRejectReason | null = null;
-  const seenPaths = new Set<string>();
-
-  const rejectEntry = (
-    file: UnzipFile,
-    path: string,
-    reason: BundleRejectReason
-  ): void => {
-    rejects.push({ path, reason });
-    file.terminate();
-  };
-
-  const unzip = new Unzip((file) => {
-    if (fatalReason) {
-      file.terminate();
-      return;
-    }
+  for (const entry of entries) {
     // Reject metadata before extraction, even a directory-only ZIP entry.
-    if (containsRepositoryMetadata(file.name)) {
-      fatalReason = 'path-traversal';
-      file.terminate();
-      return;
+    if (containsRepositoryMetadata(entry.name)) {
+      return { ok: false, reason: 'path-traversal' };
     }
-    if (file.name.endsWith('/')) {
-      file.terminate();
-      return;
+    const safe = validateBundleEntryPath(entry.name, opts);
+    if (entry.name.endsWith('/')) {
+      if (safe !== null) folderKeys.add(collisionKey(safe));
+      continue;
     }
-
-    const isManifest = file.name === PROJECT_BUNDLE_MANIFEST_NAME;
-    if (!isManifest) {
+    if (entry.name !== PROJECT_BUNDLE_MANIFEST_NAME) {
       archiveFileCount += 1;
       if (archiveFileCount > caps.maxFiles) {
-        fatalReason = 'too-many-files';
-        file.terminate();
-        return;
+        return { ok: false, reason: 'too-many-files' };
       }
     }
-
-    const safe = isManifest
-      ? PROJECT_BUNDLE_MANIFEST_NAME
-      : validateBundleEntryPath(file.name, opts);
     if (safe === null) {
-      rejectEntry(file, file.name, 'path-traversal');
-      return;
+      rejects.push({ path: entry.name, reason: 'path-traversal' });
+      continue;
     }
-    // macOS and Windows volumes are case-insensitive, so `README.md` and
-    // `readme.md` would overwrite each other on extraction.
-    const collisionKey = safe.normalize('NFC').toLowerCase();
-    if (seenPaths.has(collisionKey)) {
-      fatalReason = 'malformed-zip';
-      file.terminate();
-      return;
+    const key = collisionKey(safe);
+    if (fileKeys.has(key)) return { ok: false, reason: 'malformed-zip' };
+    fileKeys.add(key);
+    if (entry.originalSize > caps.maxEntryBytes) {
+      rejects.push({ path: safe, reason: 'entry-too-large' });
+      continue;
     }
-    seenPaths.add(collisionKey);
-
-    if (
-      typeof file.originalSize === 'number' &&
-      file.originalSize > caps.maxEntryBytes
-    ) {
-      rejectEntry(file, safe, 'entry-too-large');
-      return;
+    declaredBytes += entry.originalSize;
+    if (declaredBytes > caps.maxUncompressedBytes) {
+      return { ok: false, reason: 'zip-bomb' };
     }
-    if (typeof file.originalSize === 'number') {
-      declaredInflatedBytes += file.originalSize;
-      if (declaredInflatedBytes > caps.maxUncompressedBytes) {
-        fatalReason = 'zip-bomb';
-        file.terminate();
-        return;
-      }
-    }
-
-    const chunks: Uint8Array[] = [];
-    let entryBytes = 0;
-    let rejected = false;
-    activeEntries += 1;
-    file.ondata = (error, chunk, final) => {
-      if (fatalReason || rejected) return;
-      if (error) {
-        fatalReason = 'malformed-zip';
-        return;
-      }
-
-      entryBytes += chunk.byteLength;
-      totalInflatedBytes += chunk.byteLength;
-      if (totalInflatedBytes > caps.maxUncompressedBytes) {
-        fatalReason = 'zip-bomb';
-        file.terminate();
-        return;
-      }
-      if (entryBytes > caps.maxEntryBytes) {
-        rejected = true;
-        rejects.push({ path: safe, reason: 'entry-too-large' });
-        activeEntries -= 1;
-        file.terminate();
-        return;
-      }
-
-      chunks.push(chunk);
-      if (!final) return;
-      activeEntries -= 1;
-      const bytes = concatByteChunks(chunks, entryBytes);
-      if (isManifest) {
-        manifest = parseManifest(bytes);
-      } else {
-        totalBytes += bytes.byteLength;
-        files.push({ path: safe, bytes });
-      }
-    };
-    file.start();
-  });
-  unzip.register(UnzipInflate);
-  unzip.register(UnzipPassThrough);
-
-  try {
-    // Incremental input bounds the inflater's maximum overshoot before its
-    // output callback can terminate a dishonest entry.
-    const inputChunkBytes = 4 * 1024;
-    for (let offset = 0; offset < zipBytes.byteLength && !fatalReason; ) {
-      const nextOffset = Math.min(offset + inputChunkBytes, zipBytes.byteLength);
-      unzip.push(
-        zipBytes.subarray(offset, nextOffset),
-        nextOffset === zipBytes.byteLength
-      );
-      offset = nextOffset;
-    }
-  } catch {
+    accepted.push({ entry, path: safe });
+  }
+  if (hasFileUsedAsFolder(fileKeys, folderKeys)) {
     return { ok: false, reason: 'malformed-zip' };
   }
 
-  if (fatalReason) return { ok: false, reason: fatalReason };
-  if (activeEntries !== 0) return { ok: false, reason: 'malformed-zip' };
+  let manifest: ProjectBundleManifestV1 | null = null;
+  let totalBytes = 0;
+  let inflatedBytes = 0;
+  for (const { entry, path } of accepted) {
+    const content = readEntry(entry, caps.maxUncompressedBytes - inflatedBytes);
+    if (typeof content === 'string') return { ok: false, reason: content };
+    inflatedBytes += content.byteLength;
+    if (entry.name === PROJECT_BUNDLE_MANIFEST_NAME) {
+      manifest = parseManifest(content);
+    } else {
+      totalBytes += content.byteLength;
+      files.push({ path, bytes: content });
+    }
+  }
 
   if (files.length === 0) {
     return { ok: false, reason: 'no-files' };
   }
   return { ok: true, manifest, files, rejects, totalBytes };
+}
+
+/**
+ * Case-insensitive volumes merge `README.md` and `readme.md`. No path contains
+ * NUL, and as the separator it sorts a folder right before its contents.
+ */
+function collisionKey(path: string): string {
+  return path.normalize('NFC').toLowerCase().replaceAll('/', '\0');
+}
+
+function hasFileUsedAsFolder(
+  fileKeys: ReadonlySet<string>,
+  folderKeys: ReadonlySet<string>
+): boolean {
+  const sorted = [...new Set([...fileKeys, ...folderKeys])].sort();
+  return sorted.some(
+    (key, index) =>
+      fileKeys.has(key) &&
+      (folderKeys.has(key) || sorted[index + 1]?.startsWith(`${key}\0`))
+  );
+}
+
+/** Compressed bytes per step; one step can inflate to about 4 MiB. */
+const INPUT_CHUNK_BYTES = 4 * 1024;
+/** The most input a valid stream takes without output: one stored block. */
+const MAX_SILENT_INPUT_BYTES = 128 * 1024;
+
+/**
+ * Reads one entry, whose declared size is already within the per-entry cap.
+ * Output past that size or past `budget` stops the read, so neither limit
+ * depends on the header being honest.
+ */
+function readEntry(
+  entry: ZipEntry,
+  budget: number
+): Uint8Array | BundleRejectReason {
+  let content: Uint8Array;
+  if (entry.method === 0) {
+    content = entry.data;
+  } else if (entry.method === 8) {
+    const chunks: Uint8Array[] = [];
+    let size = 0;
+    let silentInput = 0;
+    const inflate = new Inflate(chunk => {
+      if (chunk.byteLength === 0) return;
+      silentInput = 0;
+      size += chunk.byteLength;
+      chunks.push(chunk);
+    });
+    try {
+      for (let offset = 0, end = 0; end < entry.data.byteLength; offset = end) {
+        end = Math.min(offset + INPUT_CHUNK_BYTES, entry.data.byteLength);
+        silentInput += end - offset;
+        inflate.push(entry.data.subarray(offset, end), end === entry.data.byteLength);
+        if (size > budget) return 'zip-bomb';
+        // The inflater keeps input it cannot use and copies it on every step.
+        if (size > entry.originalSize || silentInput > MAX_SILENT_INPUT_BYTES) {
+          return 'malformed-zip';
+        }
+      }
+    } catch {
+      return 'malformed-zip';
+    }
+    content = concatByteChunks(chunks, size);
+  } else {
+    return 'malformed-zip';
+  }
+  if (content.byteLength > budget) return 'zip-bomb';
+  return content.byteLength === entry.originalSize && crc32(content) === entry.crc32
+    ? content
+    : 'malformed-zip';
 }
 
 function concatByteChunks(chunks: Uint8Array[], totalBytes: number): Uint8Array {
@@ -455,24 +441,6 @@ function concatByteChunks(chunks: Uint8Array[], totalBytes: number): Uint8Array 
     offset += chunk.byteLength;
   }
   return output;
-}
-
-function hasZipEndRecord(bytes: Uint8Array): boolean {
-  // EOCD is at least 22 bytes and may be followed by a 65,535-byte comment.
-  // Scanning that bounded suffix distinguishes arbitrary input from an empty
-  // (but structurally valid) archive before fflate's streaming parser starts.
-  const minimumOffset = Math.max(0, bytes.byteLength - (22 + 0xffff));
-  for (let offset = bytes.byteLength - 22; offset >= minimumOffset; offset -= 1) {
-    if (
-      bytes[offset] === 0x50 &&
-      bytes[offset + 1] === 0x4b &&
-      bytes[offset + 2] === 0x05 &&
-      bytes[offset + 3] === 0x06
-    ) {
-      return true;
-    }
-  }
-  return false;
 }
 
 /**

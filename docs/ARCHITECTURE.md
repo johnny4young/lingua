@@ -570,20 +570,33 @@ backup-looking artifact into data loss.
 
 Import validates the compressed-byte cap before decoding, rejects unsafe or
 duplicate paths (compared case-insensitively, because macOS and Windows volumes
-would merge them), and streams input through `fflate` in bounded chunks. Honest
-ZIP headers are rejected before their entry starts; actual inflated bytes are
-also counted per entry and across the archive so a forged `originalSize` cannot
-bypass the 16 MiB per-file or 200 MiB aggregate ceilings. Main repeats the same
-validation before writing regular files into a user-chosen empty directory.
+would merge them), and feeds each entry to `fflate` in bounded chunks. Honest
+ZIP headers are rejected before their entry is inflated; actual inflated bytes
+are also counted per entry and across the archive so a forged `originalSize`
+cannot bypass the 16 MiB per-file or 200 MiB aggregate ceilings. Main repeats
+the same validation before writing regular files into a user-chosen empty
+directory.
 
-The Rust desktop shell reads the central directory, while the preview streams
-the local headers through `fflate`. It therefore refuses the whole archive when
-the two disagree on a name, method, size or checksum, when a local header is
-missing from the central directory, when a file name repeats or entries overlap,
-and when a name flagged as UTF-8 is not. A folder listed more than once is
-accepted. One difference remains: when an entry's sizes follow its content, the
-preview ends it at any ZIP signature inside, so a stored zip within such an
-archive shows extra files that the Rust import does not write.
+The central directory decides which entries exist and where their data starts
+and ends, in the preview and the Electron import (`src/shared/zipDirectory.ts`)
+and in the Rust desktop shell (`rust/desktop/src/bundle_ops.rs`). All of them
+refuse the whole archive as `malformed-zip` when a local header disagrees with
+it on a name, method, size or checksum, when it does not list a local header,
+when a file name repeats or is also a folder, when entries overlap, when the
+content does not match its declared size or checksum, and when a name flagged as
+UTF-8 is not. A signature inside an entry's content means nothing, so a zip
+within a bundle is one file. A name without the UTF-8 flag is read as UTF-8 when
+it is valid, and as CP437 otherwise. The archives in
+`tests/fixtures/project-bundle/archives` fix the result for both readers.
+
+Traversal, absolute paths, drive prefixes such as `a:b.txt`, `\`, NUL and
+repository metadata are refused on every platform, because a bundle travels
+between them. The Rust shell also refuses reserved device names, trailing dots
+or spaces and the characters Windows forbids when the import runs on Windows;
+Electron checks only `:` there. Three differences remain: Rust refuses the whole
+archive for an unsafe or oversized entry that Electron skips and lists in the
+preview, it also treats `.hg` and `.svn` as repository metadata, and it refuses
+empty path segments and malformed timestamp fields that Electron ignores.
 
 #### Playground URL imports
 
