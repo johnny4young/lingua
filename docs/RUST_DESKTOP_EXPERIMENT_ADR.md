@@ -86,18 +86,21 @@ migration.
   `sql-db:fetch`/`sql-db:cancel`, `sql-db:introspect`, Neon/ClickHouse
   `sql-db:estimate`, and libSQL/Neon transactional `sql-db:apply-edits`), with
   Keychain/session credential lookup, `password-needed` recovery on auth
-  failure, and plain-HTTP libSQL restricted to private/local hosts.
+  failure, and plain-HTTP libSQL restricted to private/local hosts. Stop and
+  the timeout close the request's connection. ClickHouse rows are paged as they
+  arrive; the other three send an answer whole, up to 64 MiB.
 - Socket database engines — PostgreSQL (`postgres`), MySQL / MariaDB
   (`mysql`), and SQL Server (`sqlserver`) — execute natively over DNS-pinned
   wire-protocol clients (`sql_postgres.rs`, `sql_mysql.rs`, `sql_mssql.rs`)
   sharing `PinnedTls` (`rustls`) across all five SSL modes (`disable`, `prefer`
   with plain fallback when the server declines encryption, `require`,
   `verify-ca`, `verify-full`, plus custom CA and mTLS client PEMs, including IP
-  SAN identity verification), persistent sessions per connection, streaming
-  execution (`sql-db:execute`/`sql-db:fetch`/`sql-db:cancel`), write estimates
-  (`sql-db:estimate`), full catalog introspection (`sql-db:introspect`), and
-  transactional row edits (`sql-db:apply-edits`) with lock/statement timeouts
-  and optimistic conflict detection:
+  SAN identity verification), persistent sessions per connection, execution
+  (`sql-db:execute`/`sql-db:fetch`/`sql-db:cancel`, streaming rows on
+  PostgreSQL and MySQL and buffering batch results up to 64 MiB on SQL Server),
+  write estimates (`sql-db:estimate`), full catalog introspection
+  (`sql-db:introspect`), and transactional row edits (`sql-db:apply-edits`) with
+  lock/statement timeouts and optimistic conflict detection:
   - PostgreSQL v3.0: Cleartext/MD5/SCRAM-SHA-256 auth, server-side portal
     streaming, out-of-band `CancelRequest`, `EXPLAIN (FORMAT JSON)`, and shared
     `pg_catalog` introspection.
@@ -108,11 +111,10 @@ migration.
     mode for row edits.
   - SQL Server TDS 7.4: TDS-wrapped `PRELOGIN` TLS handshake, `LOGIN7` auth,
     transaction descriptor tracking, `SQL_BATCH`, parameterized `sp_executesql`
-    RPCs, `ATTENTION` cancel, `SET SHOWPLAN_ALL` (`EXPLAIN` and write
-    estimates), `sys`/`INFORMATION_SCHEMA` introspection, and `@@ROWCOUNT`
-    transactional row edits. Stop and
-  the timeout close the request's connection. ClickHouse rows are paged as they
-  arrive; the other three send an answer whole, up to 64 MiB.
+    RPCs, `ATTENTION` cancel on plain connections (closing the socket on TLS
+    connections), `SET SHOWPLAN_ALL` (`EXPLAIN` and write estimates),
+    `sys`/`INFORMATION_SCHEMA` introspection, and `@@ROWCOUNT` transactional row
+    edits.
 
 Known gaps against the Electron app:
 

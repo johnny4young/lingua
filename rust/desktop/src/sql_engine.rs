@@ -192,8 +192,8 @@ impl From<rusqlite::Error> for SqlEditError {
 
 // ------------------------------------------------------------- SqlDriver
 
-/// Abstraction implemented by each database engine (SQLite here; remote
-/// drivers in follow-up slices plug directly into this contract).
+/// Abstraction implemented by SQLite here; HTTP and socket engines dispatch
+/// through their own pools and clients.
 pub trait SqlDriver: Send + Sync {
     fn version(&self) -> Result<String, SqlDriverError>;
     fn introspect(
@@ -423,6 +423,85 @@ const TSQL_STATEMENT_KEYWORDS: &[&str] = &[
 pub fn is_write_sql_statement_on(engine: &str, sql: &str) -> bool {
     let read = as_server_reads(sql, engine);
     writes_as_read(engine, sql) || (read != sql && writes_as_read(engine, &read))
+}
+
+/// True for a single query or DML statement EXPLAIN can plan without running it.
+/// Refuses MySQL executable comments anywhere and any leading comment before the keyword.
+pub fn is_estimable_sql_statement(engine: &str, sql: &str) -> bool {
+    let check = |s: &str| {
+        if s.contains("/*!") || s.contains("/*M!") {
+            return false;
+        }
+        let trimmed = s.trim_start();
+        if !starts_with_estimable_keyword(trimmed) {
+            return false;
+        }
+        match engine {
+            "sqlite" | "libsql" | "d1" => strip_sqlite_code(s).1 == 1,
+            "mysql" => {
+                const MYSQL_DIALECTS: [Dialect; 3] = [
+                    Dialect {
+                        escapes: "'\"",
+                        dash_needs_space: true,
+                        clickhouse: false,
+                    },
+                    Dialect {
+                        escapes: "'",
+                        dash_needs_space: true,
+                        clickhouse: false,
+                    },
+                    Dialect {
+                        escapes: "",
+                        dash_needs_space: true,
+                        clickhouse: false,
+                    },
+                ];
+                MYSQL_DIALECTS.iter().all(|dialect| {
+                    let (_, statements, unclosed) = dialect_scan(s, dialect);
+                    !unclosed && statements == 1
+                })
+            }
+            "sqlserver" => {
+                let Some(code) = tsql_code(s) else {
+                    return false;
+                };
+                let body = code.trim().trim_end_matches(';').trim();
+                !body.is_empty() && !body.contains(';')
+            }
+            "clickhouse" => {
+                let dialect = Dialect {
+                    escapes: "'\"`",
+                    dash_needs_space: false,
+                    clickhouse: true,
+                };
+                let (_, statements, unclosed) = dialect_scan(s, &dialect);
+                !unclosed && statements == 1
+            }
+            _ => {
+                let (_, statements, unclosed) = strip_generic_sql_code(s);
+                !unclosed && statements == 1
+            }
+        }
+    };
+    let read = as_server_reads(sql, engine);
+    check(sql) && (read == sql || check(&read))
+}
+
+fn starts_with_estimable_keyword(trimmed: &str) -> bool {
+    const LEADS: [&str; 9] = [
+        "select", "with", "values", "table", "insert", "update", "delete", "merge", "replace",
+    ];
+    LEADS.iter().any(|kw| {
+        if trimmed.len() < kw.len()
+            || !trimmed.as_bytes()[..kw.len()].eq_ignore_ascii_case(kw.as_bytes())
+        {
+            return false;
+        }
+        match trimmed.as_bytes().get(kw.len()) {
+            None => true,
+            Some(&b) => !(b.is_ascii_alphanumeric() || b == b'_' || b == b'$'),
+        }
+    })
 }
 
 fn as_server_reads(sql: &str, engine: &str) -> String {
@@ -2014,6 +2093,10 @@ impl RunControl {
         {
             thread::spawn(h);
         }
+    }
+
+    pub(crate) fn clear_cancel_hook(&self) {
+        *self.cancel_hook.lock().expect("run cancel hook") = None;
     }
 
     /// Ends the timeout: the run has its first page, or was cancelled.
@@ -4218,5 +4301,48 @@ mod tests {
             "sqlserver",
             "WITH c AS (SELECT 1 AS x) SELECT * FROM c"
         ));
+    }
+
+    #[test]
+    fn estimable_sql_classifier_blocks_analyze_comments_and_multi_statements() {
+        for (engine, sql) in [
+            ("mysql", "ANALYZE SELECT 1"),
+            ("mysql", "/*!80018 ANALYZE*/ DELETE FROM orders"),
+            ("mysql", "/*M!100001 SELECT 1 */"),
+            ("mysql", "/* comment */ DELETE FROM orders"),
+            ("mysql", "-- comment\nDELETE FROM orders"),
+            ("mysql", "DELETE FROM a; DELETE FROM b"),
+            ("mysql", "DROP TABLE orders"),
+            ("postgres", "/* comment */ SELECT 1"),
+            ("postgres", "-- note\nSELECT 1"),
+            ("postgres", "SELECT 1; DELETE FROM orders"),
+            ("postgres", "DROP TABLE orders"),
+            ("sqlserver", "/* nested /* comment */ */ SELECT 1"),
+            ("sqlserver", "SELECT 1; DROP TABLE orders"),
+            ("sqlserver", "EXEC sp_who2"),
+            ("clickhouse", "/* c */ SELECT 1"),
+        ] {
+            assert!(
+                !is_estimable_sql_statement(engine, sql),
+                "expected non-estimable for {engine}: {sql:?}"
+            );
+        }
+
+        for (engine, sql) in [
+            ("mysql", "SELECT 1"),
+            ("mysql", "DELETE FROM orders WHERE id = 1"),
+            ("mysql", "UPDATE orders SET status = 'paid' WHERE id = 1"),
+            ("mysql", "INSERT INTO orders (id) VALUES (1)"),
+            ("mysql", "WITH cte AS (SELECT 1 AS x) SELECT * FROM cte"),
+            ("postgres", "SELECT 1;"),
+            ("postgres", "DELETE FROM orders WHERE id = 1"),
+            ("sqlserver", "DELETE FROM dbo.orders WHERE id = 1"),
+            ("clickhouse", "SELECT count() FROM events"),
+        ] {
+            assert!(
+                is_estimable_sql_statement(engine, sql),
+                "expected estimable for {engine}: {sql:?}"
+            );
+        }
     }
 }

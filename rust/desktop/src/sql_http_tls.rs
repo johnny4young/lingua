@@ -1,5 +1,5 @@
-//! TLS for the HTTP SQL engines. ureq's own connector cannot check a certificate chain without
-//! the host name (`verify-ca`), and it panics on a client key that does not match its certificate.
+//! TLS for the HTTP and socket SQL engines. ureq's own connector cannot check a certificate chain
+//! without the host name (`verify-ca`), and it panics on a client key that does not match its certificate.
 
 use std::fmt;
 use std::fs;
@@ -57,19 +57,37 @@ impl PinnedTls {
 
     /// Completes a TLS handshake through a framing adapter (such as TDS PRELOGIN),
     /// then wraps the underlying socket directly for subsequent application traffic.
-    pub fn wrap_after_handshake<A, S>(
+    /// Any unread bytes still buffered by the adapter are fed into `ClientConnection`
+    /// so coalesced post-handshake records (such as TLS 1.3 `NewSessionTicket`) are kept.
+    pub fn wrap_after_handshake_buffered<A, S, F>(
         &self,
         adapter: &mut A,
         sock: S,
+        leftover: F,
     ) -> Result<StreamOwned<ClientConnection, S>, SqlDriverError>
     where
         A: io::Read + io::Write,
         S: io::Read + io::Write,
+        F: FnOnce(&A) -> &[u8],
     {
         let mut conn = ClientConnection::new(Arc::clone(&self.config), self.name.clone())
             .map_err(|err| classify_rustls_error(&err))?;
         while conn.is_handshaking() {
-            conn.complete_io(adapter).map_err(classify_tls_io_error)?;
+            let (rd, wr) = conn.complete_io(adapter).map_err(classify_tls_io_error)?;
+            if rd == 0 && wr == 0 && conn.is_handshaking() {
+                return Err(tls_error("unknown", "Unexpected EOF during TLS handshake."));
+            }
+        }
+        let rest = leftover(adapter);
+        if !rest.is_empty() {
+            let mut cursor = io::Cursor::new(rest);
+            while (cursor.position() as usize) < rest.len() {
+                if conn.read_tls(&mut cursor).map_err(classify_tls_io_error)? == 0 {
+                    break;
+                }
+                conn.process_new_packets()
+                    .map_err(|err| classify_rustls_error(&err))?;
+            }
         }
         Ok(StreamOwned::new(conn, sock))
     }
@@ -120,8 +138,10 @@ fn read_certificates(path: &str, what: &str) -> Result<Vec<CertificateDer<'stati
     Ok(certs)
 }
 
-/// Refuses TLS settings no connection may be opened with, as `sslProblem` does in
-/// `src/shared/sqlConnections.ts`. ClickHouse is the only engine here that takes them.
+/// Refuses TLS settings no connection may be opened with, mirroring `sslProblem` in
+/// `src/shared/sqlConnections.ts` for ClickHouse, PostgreSQL, MySQL, and SQL Server.
+/// Unlike Electron's `tedious`, `PinnedTls` skips hostname verification under `verify-ca`,
+/// so SQL Server also requires a CA file here.
 pub fn check_settings(ssl: &SslConfig) -> Result<(), SqlDriverError> {
     if ssl.mode == "disable" {
         return Ok(());

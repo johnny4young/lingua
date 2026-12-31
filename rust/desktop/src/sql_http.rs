@@ -372,7 +372,7 @@ pub(crate) fn row_object(names: &[String], values: Vec<Value>) -> Value {
 
 pub type HttpRows = Box<dyn Iterator<Item = Result<Value, SqlDriverError>> + Send>;
 
-/// Result returned by any HTTP SQL engine `run()` before first-window paging.
+/// Result returned by HTTP and socket SQL engine runs before first-window paging.
 pub struct HttpQueryResult {
     pub columns: Vec<Value>,
     pub rows: HttpRows,

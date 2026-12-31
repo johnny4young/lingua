@@ -9,6 +9,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::io::{self, BufReader, Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpStream};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
@@ -73,6 +74,12 @@ impl PgConnectConfig {
 
 pub(crate) fn parse_host_for_tls(host: &str) -> Result<Host<String>, SqlDriverError> {
     let bare = host.trim().trim_matches(['[', ']']);
+    if let Ok(ip) = bare.parse::<std::net::IpAddr>() {
+        return Ok(match ip {
+            std::net::IpAddr::V4(v4) => Host::Ipv4(v4),
+            std::net::IpAddr::V6(v6) => Host::Ipv6(v6),
+        });
+    }
     Host::parse(bare).map_err(|err| SqlDriverError::connect("tls", "tls-hostname", err.to_string()))
 }
 
@@ -121,13 +128,21 @@ pub(crate) fn connect_pinned_tcp(
     addrs: &[SocketAddr],
     timeout: Duration,
 ) -> Result<(TcpStream, SocketAddr), SqlDriverError> {
+    let deadline = Instant::now() + timeout;
     let mut last_err: Option<io::Error> = None;
     for &addr in addrs {
-        match TcpStream::connect_timeout(&addr, timeout) {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            break;
+        }
+        match TcpStream::connect_timeout(&addr, remaining) {
             Ok(sock) => {
                 let _ = sock.set_nodelay(true);
-                let _ = sock.set_read_timeout(Some(timeout));
-                let _ = sock.set_write_timeout(Some(timeout));
+                let rw = deadline
+                    .saturating_duration_since(Instant::now())
+                    .max(Duration::from_millis(1));
+                let _ = sock.set_read_timeout(Some(rw));
+                let _ = sock.set_write_timeout(Some(rw));
                 return Ok((sock, addr));
             }
             Err(err) => last_err = Some(err),
@@ -135,7 +150,7 @@ pub(crate) fn connect_pinned_tcp(
     }
     let detail = last_err
         .map(|e| e.to_string())
-        .unwrap_or_else(|| "No addresses available.".to_string());
+        .unwrap_or_else(|| "Connection timed out.".to_string());
     Err(SqlDriverError::connect("tcp", "unreachable", detail))
 }
 
@@ -150,12 +165,17 @@ struct PgField {
 
 #[derive(Debug, Clone)]
 struct PgServerError {
+    severity: String,
     code: String,
     message: String,
     detail: Option<String>,
 }
 
 impl PgServerError {
+    fn is_fatal(&self) -> bool {
+        matches!(self.severity.as_str(), "FATAL" | "PANIC")
+    }
+
     fn formatted_message(&self) -> String {
         match &self.detail {
             Some(d) if !d.is_empty() && !self.message.contains(d) => {
@@ -165,11 +185,18 @@ impl PgServerError {
         }
     }
 
-    fn into_driver_error(self) -> SqlDriverError {
+    fn into_connect_error(self) -> SqlDriverError {
         let msg = self.formatted_message();
         match self.code.as_str() {
             "28P01" | "28000" => SqlDriverError::connect("auth", "auth", msg),
-            "3D000" => SqlDriverError::connect("server", "database", msg),
+            "3D000" => SqlDriverError::connect("auth", "database", msg),
+            _ => SqlDriverError::connect("server", "unknown", msg),
+        }
+    }
+
+    fn into_query_error(self) -> SqlDriverError {
+        let msg = self.formatted_message();
+        match self.code.as_str() {
             "57014" => SqlDriverError::cancelled(msg),
             "57P01" | "57P02" | "57P03" => SqlDriverError::connect("server", "unreachable", msg),
             _ => SqlDriverError::sql(msg),
@@ -352,7 +379,7 @@ impl PgClient {
                         {
                             RowEditFailure::TooSlow.into()
                         }
-                        PgExecError::Server(se) => driver_to_edit_err(se.into_driver_error()),
+                        PgExecError::Server(se) => driver_to_edit_err(se.into_query_error()),
                         PgExecError::Driver(de) => driver_to_edit_err(de),
                     },
                 )?;
@@ -385,11 +412,25 @@ impl PgClient {
 
     fn startup_and_auth(&mut self, config: &PgConnectConfig) -> Result<(), SqlDriverError> {
         let user = config.user.as_deref().unwrap_or("");
+        if user.contains('\0') {
+            return Err(SqlDriverError::connect(
+                "auth",
+                "auth",
+                "PostgreSQL user name cannot contain NUL bytes.",
+            ));
+        }
         let mut payload = Vec::new();
         payload.extend_from_slice(&0x0003_0000_i32.to_be_bytes());
         push_cstr(&mut payload, "user");
         push_cstr(&mut payload, user);
         if let Some(db) = config.database.as_deref().filter(|s| !s.is_empty()) {
+            if db.contains('\0') {
+                return Err(SqlDriverError::connect(
+                    "auth",
+                    "database",
+                    "PostgreSQL database name cannot contain NUL bytes.",
+                ));
+            }
             push_cstr(&mut payload, "database");
             push_cstr(&mut payload, db);
         }
@@ -406,11 +447,14 @@ impl PgClient {
         self.write_all_flushed(&frame)?;
 
         let mut scram_state: Option<ScramClient> = None;
+        let mut scram_verified = false;
+        let mut auth_ok = false;
         loop {
             let (tag, body) = self.read_msg()?;
             match tag {
                 b'R' => {
                     if body.len() < 4 {
+                        self.healthy = false;
                         return Err(SqlDriverError::connect(
                             "auth",
                             "auth",
@@ -419,7 +463,17 @@ impl PgClient {
                     }
                     let code = read_i32(&body[..4]);
                     match code {
-                        0 => {} // AuthenticationOk
+                        0 => {
+                            if scram_state.is_some() && !scram_verified {
+                                self.healthy = false;
+                                return Err(SqlDriverError::connect(
+                                    "auth",
+                                    "auth",
+                                    "Server skipped SCRAM-SHA-256 final verification.",
+                                ));
+                            }
+                            auth_ok = true;
+                        }
                         3 => {
                             let pw = config.password.as_deref().ok_or_else(|| {
                                 SqlDriverError::connect(
@@ -428,6 +482,13 @@ impl PgClient {
                                     "The server requires a password.",
                                 )
                             })?;
+                            if pw.contains('\0') {
+                                return Err(SqlDriverError::connect(
+                                    "auth",
+                                    "auth",
+                                    "PostgreSQL password cannot contain NUL bytes.",
+                                ));
+                            }
                             let mut p = Vec::with_capacity(pw.len() + 1);
                             push_cstr(&mut p, pw);
                             self.write_msg_flushed(b'p', &p)?;
@@ -494,6 +555,14 @@ impl PgClient {
                                     "Unexpected SCRAM continue message.",
                                 )
                             })?;
+                            if scram.expected_server_sig.is_some() {
+                                self.healthy = false;
+                                return Err(SqlDriverError::connect(
+                                    "auth",
+                                    "auth",
+                                    "Unexpected duplicate SCRAM continue message.",
+                                ));
+                            }
                             let client_final = scram.handle_server_first(server_first)?;
                             self.write_msg_flushed(b'p', client_final.as_bytes())?;
                         }
@@ -513,6 +582,7 @@ impl PgClient {
                                 )
                             })?;
                             scram.verify_server_final(server_final)?;
+                            scram_verified = true;
                         }
                         other => {
                             return Err(SqlDriverError::connect(
@@ -536,9 +606,17 @@ impl PgClient {
                 b'N' => {} // NoticeResponse
                 b'E' => {
                     self.healthy = false;
-                    return Err(parse_pg_error(&body).into_driver_error());
+                    return Err(parse_pg_error(&body).into_connect_error());
                 }
                 b'Z' => {
+                    if !auth_ok || (scram_state.is_some() && !scram_verified) {
+                        self.healthy = false;
+                        return Err(SqlDriverError::connect(
+                            "auth",
+                            "auth",
+                            "Server sent ReadyForQuery before completing authentication.",
+                        ));
+                    }
                     self.tx_status = body.first().copied().unwrap_or(b'I');
                     return Ok(());
                 }
@@ -547,19 +625,55 @@ impl PgClient {
         }
     }
 
+    fn fail_copy_in(&mut self, send_sync: bool) -> Result<(), SqlDriverError> {
+        let mut buf = Vec::new();
+        let mut p = Vec::new();
+        push_cstr(&mut p, "COPY FROM STDIN is not supported.");
+        append_msg(&mut buf, b'f', &p);
+        if send_sync {
+            append_sync(&mut buf);
+        }
+        self.write_all_flushed(&buf)
+    }
+
     fn exec_simple(&mut self, sql: &str) -> Result<(), SqlDriverError> {
+        if sql.contains('\0') {
+            return Err(SqlDriverError::sql(
+                "SQL statement cannot contain NUL bytes.",
+            ));
+        }
         let mut payload = Vec::with_capacity(sql.len() + 1);
         push_cstr(&mut payload, sql);
         self.write_msg_flushed(b'Q', &payload)?;
         let mut err: Option<PgServerError> = None;
         loop {
-            let (tag, body) = self.read_msg()?;
+            let (tag, body) = match self.read_msg() {
+                Ok(m) => m,
+                Err(io_err) => {
+                    if let Some(se) = err {
+                        self.healthy = false;
+                        return Err(se.into_query_error());
+                    }
+                    return Err(io_err);
+                }
+            };
             match tag {
-                b'E' => err = Some(parse_pg_error(&body)),
+                b'G' | b'W' => {
+                    self.fail_copy_in(false)?;
+                }
+                b'E' => {
+                    let se = parse_pg_error(&body);
+                    if se.is_fatal() {
+                        self.healthy = false;
+                    }
+                    if err.is_none() {
+                        err = Some(se);
+                    }
+                }
                 b'Z' => {
                     self.tx_status = body.first().copied().unwrap_or(b'I');
                     if let Some(se) = err {
-                        return Err(se.into_driver_error());
+                        return Err(se.into_query_error());
                     }
                     return Ok(());
                 }
@@ -574,7 +688,7 @@ impl PgClient {
         params: &[Option<String>],
     ) -> Result<PgQueryOutput, SqlDriverError> {
         self.query_params_raw_err(sql, params).map_err(|e| match e {
-            PgExecError::Server(se) => se.into_driver_error(),
+            PgExecError::Server(se) => se.into_query_error(),
             PgExecError::Driver(de) => de,
         })
     }
@@ -584,6 +698,11 @@ impl PgClient {
         sql: &str,
         params: &[Option<String>],
     ) -> Result<PgQueryOutput, PgExecError> {
+        if sql.contains('\0') {
+            return Err(PgExecError::Driver(SqlDriverError::sql(
+                "SQL statement cannot contain NUL bytes.",
+            )));
+        }
         let mut buf = Vec::new();
         append_parse(&mut buf, "", sql);
         append_bind(&mut buf, "", "", params);
@@ -600,15 +719,29 @@ impl PgClient {
         let mut err: Option<PgServerError> = None;
 
         loop {
-            let (tag, body) = self.read_msg().map_err(PgExecError::Driver)?;
+            let (tag, body) = match self.read_msg() {
+                Ok(m) => m,
+                Err(io_err) => {
+                    if let Some(se) = err {
+                        self.healthy = false;
+                        return Err(PgExecError::Server(se));
+                    }
+                    return Err(PgExecError::Driver(io_err));
+                }
+            };
             match tag {
                 b'T' => {
-                    fields = parse_row_description(&body).map_err(PgExecError::Driver)?;
+                    fields = parse_row_description(&body).map_err(|e| {
+                        self.healthy = false;
+                        PgExecError::Driver(e)
+                    })?;
                     names = fields.iter().map(|f| f.name.clone()).collect();
                 }
                 b'D' => {
-                    let row =
-                        parse_data_row(&body, &fields, &names).map_err(PgExecError::Driver)?;
+                    let row = parse_data_row(&body, &fields, &names).map_err(|e| {
+                        self.healthy = false;
+                        PgExecError::Driver(e)
+                    })?;
                     rows.push(row);
                 }
                 b'C' => {
@@ -617,9 +750,16 @@ impl PgClient {
                         affected = parse_command_tag_rows(cmd);
                     }
                 }
+                b'G' | b'W' => {
+                    self.fail_copy_in(true).map_err(PgExecError::Driver)?;
+                }
                 b'E' => {
+                    let se = parse_pg_error(&body);
+                    if se.is_fatal() {
+                        self.healthy = false;
+                    }
                     if err.is_none() {
-                        err = Some(parse_pg_error(&body));
+                        err = Some(se);
                     }
                 }
                 b'Z' => {
@@ -636,6 +776,11 @@ impl PgClient {
     }
 
     fn start_portal(&mut self, sql: &str, guarded_ro: bool) -> Result<PortalStart, SqlDriverError> {
+        if sql.contains('\0') {
+            return Err(SqlDriverError::sql(
+                "SQL statement cannot contain NUL bytes.",
+            ));
+        }
         if guarded_ro {
             self.exec_simple("BEGIN READ ONLY")?;
         }
@@ -659,12 +804,22 @@ impl PgClient {
             match tag {
                 b'1' | b'2' | b'n' | b'N' | b'S' | b'A' => {}
                 b'T' => {
-                    fields = parse_row_description(&body)?;
+                    fields = match parse_row_description(&body) {
+                        Ok(f) => f,
+                        Err(e) => {
+                            self.healthy = false;
+                            return Err(e);
+                        }
+                    };
                     names = fields.iter().map(|f| f.name.clone()).collect();
                 }
-                b'D' => {
-                    rows.push_back(parse_data_row(&body, &fields, &names)?);
-                }
+                b'D' => match parse_data_row(&body, &fields, &names) {
+                    Ok(row) => rows.push_back(row),
+                    Err(e) => {
+                        self.healthy = false;
+                        return Err(e);
+                    }
+                },
                 b's' => {
                     let columns = fields_to_metadata(&fields);
                     return Ok(PortalStart::Suspended {
@@ -697,13 +852,21 @@ impl PgClient {
                         affected_rows: None,
                     });
                 }
+                b'G' | b'W' => {
+                    self.fail_copy_in(true)?;
+                }
                 b'E' => {
                     let se = parse_pg_error(&body);
-                    let _ = self.sync_and_drain();
-                    if guarded_ro {
-                        let _ = self.exec_simple("ROLLBACK");
+                    if se.is_fatal() {
+                        self.healthy = false;
+                        return Err(se.into_query_error());
                     }
-                    return Err(se.into_driver_error());
+                    if self.sync_and_drain().is_err()
+                        || (guarded_ro && self.exec_simple("ROLLBACK").is_err())
+                    {
+                        self.healthy = false;
+                    }
+                    return Err(se.into_query_error());
                 }
                 _ => {}
             }
@@ -725,19 +888,33 @@ impl PgClient {
         loop {
             let (tag, body) = self.read_msg()?;
             match tag {
-                b'D' => rows.push_back(parse_data_row(&body, fields, names)?),
+                b'D' => match parse_data_row(&body, fields, names) {
+                    Ok(row) => rows.push_back(row),
+                    Err(e) => {
+                        self.healthy = false;
+                        return Err(e);
+                    }
+                },
                 b's' => return Ok((rows, false)),
                 b'C' | b'I' => {
                     self.finish_portal_sync(guarded_ro)?;
                     return Ok((rows, true));
                 }
+                b'G' | b'W' => {
+                    self.fail_copy_in(true)?;
+                }
                 b'E' => {
                     let se = parse_pg_error(&body);
-                    let _ = self.sync_and_drain();
-                    if guarded_ro {
-                        let _ = self.exec_simple("ROLLBACK");
+                    if se.is_fatal() {
+                        self.healthy = false;
+                        return Err(se.into_query_error());
                     }
-                    return Err(se.into_driver_error());
+                    if self.sync_and_drain().is_err()
+                        || (guarded_ro && self.exec_simple("ROLLBACK").is_err())
+                    {
+                        self.healthy = false;
+                    }
+                    return Err(se.into_query_error());
                 }
                 b'N' | b'S' | b'A' => {}
                 _ => {}
@@ -751,8 +928,9 @@ impl PgClient {
         append_sync(&mut buf);
         self.write_all_flushed(&buf)?;
         self.drain_until_ready()?;
-        if guarded_ro {
-            let _ = self.exec_simple("ROLLBACK");
+        if guarded_ro && let Err(err) = self.exec_simple("ROLLBACK") {
+            self.healthy = false;
+            return Err(err);
         }
         Ok(())
     }
@@ -850,17 +1028,18 @@ enum PortalStart {
 }
 
 /// Sends PostgreSQL's out-of-band `CancelRequest` over a fresh pinned TCP socket.
-pub fn send_cancel_request(addr: SocketAddr, pid: i32, secret: i32) {
-    if let Ok(mut sock) = TcpStream::connect_timeout(&addr, CANCEL_CONNECT_TIMEOUT) {
-        let _ = sock.set_write_timeout(Some(CANCEL_CONNECT_TIMEOUT));
-        let mut req = [0u8; 16];
-        req[0..4].copy_from_slice(&16_i32.to_be_bytes());
-        req[4..8].copy_from_slice(&80_877_102_i32.to_be_bytes());
-        req[8..12].copy_from_slice(&pid.to_be_bytes());
-        req[12..16].copy_from_slice(&secret.to_be_bytes());
-        let _ = sock.write_all(&req);
-        let _ = sock.flush();
-    }
+/// Returns `true` if the cancel packet was written and flushed.
+pub fn send_cancel_request(addr: SocketAddr, pid: i32, secret: i32) -> bool {
+    let Ok(mut sock) = TcpStream::connect_timeout(&addr, CANCEL_CONNECT_TIMEOUT) else {
+        return false;
+    };
+    let _ = sock.set_write_timeout(Some(CANCEL_CONNECT_TIMEOUT));
+    let mut req = [0u8; 16];
+    req[0..4].copy_from_slice(&16_i32.to_be_bytes());
+    req[4..8].copy_from_slice(&80_877_102_i32.to_be_bytes());
+    req[8..12].copy_from_slice(&pid.to_be_bytes());
+    req[12..16].copy_from_slice(&secret.to_be_bytes());
+    sock.write_all(&req).and_then(|()| sock.flush()).is_ok()
 }
 
 // ------------------------------------------------------ Persistent sessions
@@ -887,6 +1066,7 @@ pub struct PgSessionPool {
 struct PgSessionLease {
     slot: Arc<PgSessionSlot>,
     client: Option<PgClient>,
+    hook_active: Arc<AtomicBool>,
     alive: bool,
 }
 
@@ -898,6 +1078,7 @@ impl PgSessionLease {
 
 impl Drop for PgSessionLease {
     fn drop(&mut self) {
+        self.hook_active.store(false, Ordering::SeqCst);
         let client = self.client.take();
         let mut state = self.slot.state.lock().expect("pg slot mutex");
         state.active_raw = None;
@@ -1068,6 +1249,7 @@ impl PgSessionPool {
         Ok(PgSessionLease {
             slot,
             client: Some(client),
+            hook_active: Arc::new(AtomicBool::new(false)),
             alive: true,
         })
     }
@@ -1083,37 +1265,95 @@ impl PgSessionPool {
         control: &RunControl,
     ) -> Result<HttpQueryResult, SqlDriverError> {
         let mut lease = self.acquire(session_id, config, control)?;
+        let hook_active = Arc::clone(&lease.hook_active);
+        hook_active.store(true, Ordering::SeqCst);
+        let fallback_sock = lease.client_mut().raw_socket_clone();
         if let Some((addr, pid, secret)) = lease.client_mut().cancel_target() {
-            control.set_cancel_hook(Box::new(move || send_cancel_request(addr, pid, secret)));
+            let active = Arc::clone(&hook_active);
+            control.set_cancel_hook(Box::new(move || {
+                if !active.load(Ordering::SeqCst) {
+                    return;
+                }
+                let sent = send_cancel_request(addr, pid, secret);
+                if !sent {
+                    if let Some(sock) = fallback_sock {
+                        let _ = sock.shutdown(Shutdown::Both);
+                    }
+                    return;
+                }
+                for _ in 0..25 {
+                    if !active.load(Ordering::SeqCst) {
+                        return;
+                    }
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                if active.load(Ordering::SeqCst)
+                    && let Some(sock) = fallback_sock
+                {
+                    let _ = sock.shutdown(Shutdown::Both);
+                }
+            }));
+        } else if let Some(sock) = fallback_sock {
+            let active = Arc::clone(&hook_active);
+            control.set_cancel_hook(Box::new(move || {
+                if active.load(Ordering::SeqCst) {
+                    let _ = sock.shutdown(Shutdown::Both);
+                }
+            }));
         }
 
         let started = Instant::now();
         // Confirmed single write on a read-only connection: one read-write transaction.
         if config.read_only && host_read_write {
             let client = lease.client_mut();
-            client.exec_simple("BEGIN READ WRITE")?;
-            let res = client.query_params(sql, &[]);
-            match res {
-                Ok((columns, rows, affected_rows)) => {
-                    client.exec_simple("COMMIT")?;
-                    let execute_ms = started.elapsed().as_secs_f64() * 1000.0;
-                    return Ok(HttpQueryResult {
-                        columns,
-                        rows: Box::new(rows.into_iter().map(Ok)),
-                        streamed: false,
-                        affected_rows,
-                        execute_ms,
-                    });
+            let outcome = (|| -> Result<HttpQueryResult, SqlDriverError> {
+                client.exec_simple("BEGIN READ WRITE")?;
+                let res = client.query_params(sql, &[]);
+                match res {
+                    Ok((columns, rows, affected_rows)) => {
+                        client.exec_simple("COMMIT")?;
+                        let execute_ms = started.elapsed().as_secs_f64() * 1000.0;
+                        Ok(HttpQueryResult {
+                            columns,
+                            rows: Box::new(rows.into_iter().map(Ok)),
+                            streamed: false,
+                            affected_rows,
+                            execute_ms,
+                        })
+                    }
+                    Err(err) => {
+                        if client.is_healthy() && client.exec_simple("ROLLBACK").is_err() {
+                            client.healthy = false;
+                        }
+                        Err(err)
+                    }
                 }
-                Err(err) => {
-                    let _ = client.exec_simple("ROLLBACK");
-                    return Err(err);
-                }
+            })();
+            control.clear_cancel_hook();
+            hook_active.store(false, Ordering::SeqCst);
+            if outcome.is_err()
+                && let Err(stop_err) = control.check()
+            {
+                lease.alive = false;
+                return Err(stop_err);
             }
+            return outcome;
         }
 
         let guarded_ro = config.read_only;
-        let portal = lease.client_mut().start_portal(sql, guarded_ro)?;
+        let portal = lease.client_mut().start_portal(sql, guarded_ro);
+        control.clear_cancel_hook();
+        hook_active.store(false, Ordering::SeqCst);
+        let portal = match portal {
+            Ok(p) => p,
+            Err(err) => {
+                if let Err(stop_err) = control.check() {
+                    lease.alive = false;
+                    return Err(stop_err);
+                }
+                return Err(err);
+            }
+        };
         let execute_ms = started.elapsed().as_secs_f64() * 1000.0;
         match portal {
             PortalStart::Finished {
@@ -1254,6 +1494,8 @@ fn parse_cstr_list(bytes: &[u8]) -> Vec<String> {
 }
 
 fn parse_pg_error(bytes: &[u8]) -> PgServerError {
+    let mut severity = String::new();
+    let mut legacy_severity = String::new();
     let mut code = String::new();
     let mut message = String::new();
     let mut detail = None;
@@ -1271,16 +1513,22 @@ fn parse_pg_error(bytes: &[u8]) -> PgServerError {
         let val = String::from_utf8_lossy(&bytes[pos..pos + rel]).into_owned();
         pos = (pos + rel + 1).min(bytes.len());
         match field {
+            b'V' => severity = val,
+            b'S' => legacy_severity = val,
             b'C' => code = val,
             b'M' => message = val,
             b'D' => detail = Some(val),
             _ => {}
         }
     }
+    if severity.is_empty() {
+        severity = legacy_severity;
+    }
     if message.is_empty() {
         message = "PostgreSQL error.".to_string();
     }
     PgServerError {
+        severity,
         code,
         message,
         detail,
@@ -1400,6 +1648,39 @@ fn driver_to_edit_err(err: SqlDriverError) -> SqlEditError {
 
 // ------------------------------------------------ SCRAM-SHA-256 & MD5 auth
 
+/// RFC 4013 SASLprep subset matching `pg_saslprep` and node-postgres:
+/// map RFC 3454 Table C.1.2 spaces to ASCII space, strip Table B.1 characters, then NFKC.
+fn saslprep_password(raw: &str) -> String {
+    let mut mapped = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        if matches!(
+            ch,
+            '\u{00AD}'
+                | '\u{034F}'
+                | '\u{1806}'
+                | '\u{180B}'..='\u{180D}'
+                | '\u{200B}'..='\u{200D}'
+                | '\u{2060}'
+                | '\u{FE00}'..='\u{FE0F}'
+                | '\u{FEFF}'
+        ) {
+            continue;
+        }
+        if matches!(
+            ch,
+            '\u{00A0}' | '\u{1680}' | '\u{2000}'
+                ..='\u{200A}' | '\u{202F}' | '\u{205F}' | '\u{3000}'
+        ) {
+            mapped.push(' ');
+        } else {
+            mapped.push(ch);
+        }
+    }
+    icu_normalizer::ComposingNormalizer::new_nfkc()
+        .normalize(&mapped)
+        .into_owned()
+}
+
 struct ScramClient {
     password: String,
     client_nonce: String,
@@ -1467,7 +1748,8 @@ impl ScramClient {
         let salt = base64_decode(salt_b64).ok_or_else(|| {
             SqlDriverError::connect("auth", "auth", "Invalid base64 salt in SCRAM message.")
         })?;
-        let salted_pw = pbkdf2_hmac_sha256(self.password.as_bytes(), &salt, iters);
+        let normalized_pw = saslprep_password(&self.password);
+        let salted_pw = pbkdf2_hmac_sha256(normalized_pw.as_bytes(), &salt, iters);
         let client_key = hmac_sha256(&salted_pw, b"Client Key");
         let stored_key: [u8; 32] = Sha256::digest(client_key).into();
         let client_final_without_proof = format!("c=biws,r={server_nonce}");
@@ -2340,5 +2622,371 @@ pub(crate) mod tests {
         pool.stop_all();
         shutdown_mock_pg(addr);
         srv.join().unwrap();
+    }
+
+    #[test]
+    fn parse_host_for_tls_accepts_ipv6_ipv4_and_dns() {
+        assert_eq!(
+            parse_host_for_tls("::1").unwrap(),
+            Host::<String>::Ipv6("::1".parse().unwrap())
+        );
+        assert_eq!(
+            parse_host_for_tls("[::1]").unwrap(),
+            Host::<String>::Ipv6("::1".parse().unwrap())
+        );
+        assert_eq!(
+            parse_host_for_tls("2001:db8::1").unwrap(),
+            Host::<String>::Ipv6("2001:db8::1".parse().unwrap())
+        );
+        assert_eq!(
+            parse_host_for_tls("127.0.0.1").unwrap(),
+            Host::<String>::Ipv4("127.0.0.1".parse().unwrap())
+        );
+        assert_eq!(
+            parse_host_for_tls("db.example.com").unwrap(),
+            Host::Domain("db.example.com".to_string())
+        );
+    }
+
+    #[test]
+    fn connect_pinned_tcp_shares_one_deadline_across_addresses() {
+        // Bind and drop to get guaranteed closed loopback ports (or unreachable TEST-NET).
+        let addrs: Vec<SocketAddr> = vec![
+            "192.0.2.1:5432".parse().unwrap(),
+            "198.51.100.1:5432".parse().unwrap(),
+            "203.0.113.1:5432".parse().unwrap(),
+        ];
+        let start = Instant::now();
+        let err = connect_pinned_tcp(&addrs, Duration::from_millis(250))
+            .err()
+            .unwrap();
+        let elapsed = start.elapsed();
+        assert_eq!(err.step, Some("tcp"));
+        assert!(
+            elapsed < Duration::from_millis(700),
+            "expected shared deadline across 3 addresses, took {elapsed:?}"
+        );
+    }
+
+    fn write_pg_frame(stream: &mut impl Write, tag: u8, payload: &[u8]) {
+        let len = (payload.len() + 4) as i32;
+        stream.write_all(&[tag]).unwrap();
+        stream.write_all(&len.to_be_bytes()).unwrap();
+        stream.write_all(payload).unwrap();
+        stream.flush().unwrap();
+    }
+
+    fn read_pg_startup(stream: &mut impl Read) {
+        let mut len_buf = [0u8; 4];
+        stream.read_exact(&mut len_buf).unwrap();
+        let len = i32::from_be_bytes(len_buf) as usize;
+        let mut body = vec![0u8; len - 4];
+        stream.read_exact(&mut body).unwrap();
+    }
+
+    fn read_pg_tagged(stream: &mut impl Read) -> (u8, Vec<u8>) {
+        let mut hdr = [0u8; 5];
+        stream.read_exact(&mut hdr).unwrap();
+        let len = i32::from_be_bytes([hdr[1], hdr[2], hdr[3], hdr[4]]) as usize;
+        let mut body = vec![0u8; len - 4];
+        if !body.is_empty() {
+            stream.read_exact(&mut body).unwrap();
+        }
+        (hdr[0], body)
+    }
+
+    fn pg_err_payload(severity: &str, code: &str, message: &str) -> Vec<u8> {
+        let mut p = Vec::new();
+        p.push(b'S');
+        push_cstr(&mut p, severity);
+        p.push(b'V');
+        push_cstr(&mut p, severity);
+        p.push(b'C');
+        push_cstr(&mut p, code);
+        p.push(b'M');
+        push_cstr(&mut p, message);
+        p.push(0);
+        p
+    }
+
+    #[test]
+    fn scram_enforces_mutual_auth_rejects_bad_states_and_applies_saslprep() {
+        // 1. Server skips AuthenticationSASLFinal (12) -> must reject.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let srv = thread::spawn(move || {
+            let (mut s, _) = listener.accept().unwrap();
+            read_pg_startup(&mut s);
+            let mut sasl = 10_i32.to_be_bytes().to_vec();
+            push_cstr(&mut sasl, "SCRAM-SHA-256");
+            sasl.push(0);
+            write_pg_frame(&mut s, b'R', &sasl);
+            let (b'p', init) = read_pg_tagged(&mut s) else {
+                panic!("expected SASLInitialResponse");
+            };
+            let init_str = String::from_utf8_lossy(&init).into_owned();
+            let r_pos = init_str.find("r=").unwrap();
+            let c_nonce = &init_str[r_pos + 2..];
+            let mut cont = 11_i32.to_be_bytes().to_vec();
+            cont.extend_from_slice(format!("r={c_nonce}srv,s=c2FsdA==,i=4096").as_bytes());
+            write_pg_frame(&mut s, b'R', &cont);
+            let _ = read_pg_tagged(&mut s);
+            // Skip R(12) and send AuthenticationOk + ReadyForQuery directly.
+            write_pg_frame(&mut s, b'R', &0_i32.to_be_bytes());
+            write_pg_frame(&mut s, b'Z', b"I");
+        });
+        let err = PgClient::connect(&base_config(addr, Some("pw"), "disable"))
+            .err()
+            .unwrap();
+        assert_eq!(err.step, Some("auth"));
+        assert_eq!(err.fix, Some("auth"));
+        srv.join().unwrap();
+
+        // 2. Server sends ReadyForQuery without AuthenticationOk (0) -> must reject.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let srv = thread::spawn(move || {
+            let (mut s, _) = listener.accept().unwrap();
+            read_pg_startup(&mut s);
+            write_pg_frame(&mut s, b'Z', b"I");
+        });
+        let err = PgClient::connect(&base_config(addr, Some("pw"), "disable"))
+            .err()
+            .unwrap();
+        assert_eq!(err.fix, Some("auth"));
+        srv.join().unwrap();
+
+        // 3. Server sends duplicate AuthenticationSASLContinue (11) -> must reject.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let srv = thread::spawn(move || {
+            let (mut s, _) = listener.accept().unwrap();
+            read_pg_startup(&mut s);
+            let mut sasl = 10_i32.to_be_bytes().to_vec();
+            push_cstr(&mut sasl, "SCRAM-SHA-256");
+            sasl.push(0);
+            write_pg_frame(&mut s, b'R', &sasl);
+            let (_, init) = read_pg_tagged(&mut s);
+            let init_str = String::from_utf8_lossy(&init).into_owned();
+            let c_nonce = &init_str[init_str.find("r=").unwrap() + 2..];
+            let mut cont = 11_i32.to_be_bytes().to_vec();
+            cont.extend_from_slice(format!("r={c_nonce}srv,s=c2FsdA==,i=4096").as_bytes());
+            write_pg_frame(&mut s, b'R', &cont);
+            let _ = read_pg_tagged(&mut s);
+            write_pg_frame(&mut s, b'R', &cont);
+        });
+        let err = PgClient::connect(&base_config(addr, Some("pw"), "disable"))
+            .err()
+            .unwrap();
+        assert_eq!(err.fix, Some("auth"));
+        srv.join().unwrap();
+
+        // 4. SASLprep normalizes NFD + NBSP + soft hyphen + superscript 2.
+        assert_eq!(
+            saslprep_password("cafe\u{0301}\u{00a0}\u{00ad}\u{00b2}"),
+            "caf\u{00e9} 2"
+        );
+        let (mut scram_raw, _) =
+            ScramClient::start("cafe\u{0301}\u{00a0}\u{00ad}\u{00b2}").unwrap();
+        let (mut scram_norm, _) = ScramClient::start("caf\u{00e9} 2").unwrap();
+        scram_norm.client_nonce = scram_raw.client_nonce.clone();
+        scram_norm.client_first_bare = scram_raw.client_first_bare.clone();
+        let sf = format!("r={}srv,s=c2FsdA==,i=10", scram_raw.client_nonce);
+        assert_eq!(
+            scram_raw.handle_server_first(&sf).unwrap(),
+            scram_norm.handle_server_first(&sf).unwrap()
+        );
+    }
+
+    #[test]
+    fn copy_in_fails_cleanly_fatal_error_preserved_and_startup_codes_classified() {
+        // 1. CopyInResponse (b'G') triggers CopyFail (b'f') + Sync (b'S') and preserves session.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let srv = thread::spawn(move || {
+            let (mut s, _) = listener.accept().unwrap();
+            read_pg_startup(&mut s);
+            write_pg_frame(&mut s, b'R', &0_i32.to_be_bytes());
+            write_pg_frame(&mut s, b'Z', b"I");
+            // Read Parse/Bind/Describe/Execute/Flush
+            for _ in 0..5 {
+                let _ = read_pg_tagged(&mut s);
+            }
+            write_pg_frame(&mut s, b'G', &[0, 0, 0]);
+            let (tag1, _) = read_pg_tagged(&mut s);
+            let (tag2, _) = read_pg_tagged(&mut s);
+            assert_eq!(tag1, b'f');
+            assert_eq!(tag2, b'S');
+            write_pg_frame(
+                &mut s,
+                b'E',
+                &pg_err_payload("ERROR", "0A000", "COPY aborted"),
+            );
+            write_pg_frame(&mut s, b'Z', b"I");
+        });
+        let mut c = PgClient::connect(&base_config(addr, None, "disable")).unwrap();
+        let err = c.start_portal("COPY t FROM STDIN", false).err().unwrap();
+        assert!(err.message.contains("COPY aborted"), "{}", err.message);
+        assert!(c.is_healthy());
+        c.terminate();
+        srv.join().unwrap();
+
+        // 2. FATAL ErrorResponse followed by immediate EOF preserves message and marks unhealthy.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let srv = thread::spawn(move || {
+            let (mut s, _) = listener.accept().unwrap();
+            read_pg_startup(&mut s);
+            write_pg_frame(&mut s, b'R', &0_i32.to_be_bytes());
+            write_pg_frame(&mut s, b'Z', b"I");
+            let _ = read_pg_tagged(&mut s);
+            write_pg_frame(
+                &mut s,
+                b'E',
+                &pg_err_payload("FATAL", "57P01", "admin terminated connection"),
+            );
+            drop(s);
+        });
+        let mut c = PgClient::connect(&base_config(addr, None, "disable")).unwrap();
+        let err = c.exec_simple("SELECT 1").err().unwrap();
+        assert!(
+            err.message.contains("admin terminated connection"),
+            "{}",
+            err.message
+        );
+        assert!(!c.is_healthy());
+        srv.join().unwrap();
+
+        // 3. Startup 53300 -> step: "server", 3D000 -> step: "auth", fix: "database".
+        for (code, exp_step, exp_fix) in [
+            ("53300", Some("server"), Some("unknown")),
+            ("3D000", Some("auth"), Some("database")),
+        ] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = listener.local_addr().unwrap();
+            let srv = thread::spawn(move || {
+                let (mut s, _) = listener.accept().unwrap();
+                read_pg_startup(&mut s);
+                write_pg_frame(&mut s, b'E', &pg_err_payload("FATAL", code, "connect err"));
+            });
+            let err = PgClient::connect(&base_config(addr, None, "disable"))
+                .err()
+                .unwrap();
+            assert_eq!(err.step, exp_step, "{code}");
+            assert_eq!(err.fix, exp_fix, "{code}");
+            srv.join().unwrap();
+        }
+    }
+
+    #[test]
+    fn truncated_data_row_marks_unhealthy_and_stale_cancel_hook_is_disarmed() {
+        // 1. Truncated DataRow sets healthy = false.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let srv = thread::spawn(move || {
+            let (mut s, _) = listener.accept().unwrap();
+            read_pg_startup(&mut s);
+            write_pg_frame(&mut s, b'R', &0_i32.to_be_bytes());
+            write_pg_frame(&mut s, b'Z', b"I");
+            for _ in 0..6 {
+                let _ = read_pg_tagged(&mut s);
+            }
+            // RowDescription with 1 column
+            let mut desc = Vec::new();
+            desc.extend_from_slice(&1_i16.to_be_bytes());
+            push_cstr(&mut desc, "x");
+            desc.extend_from_slice(&[0; 18]);
+            write_pg_frame(&mut s, b'T', &desc);
+            // Truncated DataRow claiming 1 column of length 100
+            let mut row = Vec::new();
+            row.extend_from_slice(&1_i16.to_be_bytes());
+            row.extend_from_slice(&100_i32.to_be_bytes());
+            write_pg_frame(&mut s, b'D', &row);
+        });
+        let mut c = PgClient::connect(&base_config(addr, None, "disable")).unwrap();
+        assert!(c.query_params("SELECT 1", &[]).is_err());
+        assert!(!c.is_healthy());
+        srv.join().unwrap();
+
+        // 2. Stale cancel hook on a finished run does not send CancelRequest;
+        //    blackholed query timeout shuts down the socket and unblocks the slot.
+        let (addr, cancel_rx, srv) = spawn_mock_pg(MockAuth::Cleartext("pw".into()));
+        let pool = PgSessionPool::default();
+        let cfg = base_config(addr, Some("pw"), "disable");
+        let ctl1 = RunControl::new("pg-disarm");
+        pool.run_query("pg-disarm", &cfg, "SET app.tag = 'ok'", false, &ctl1)
+            .unwrap();
+        ctl1.cancel();
+        assert!(cancel_rx.recv_timeout(Duration::from_millis(120)).is_err());
+        pool.stop_all();
+        shutdown_mock_pg(addr);
+        srv.join().unwrap();
+
+        // Blackhole server: accepts query and never replies.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let bh_addr = listener.local_addr().unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_srv = Arc::clone(&stop);
+        let bh_srv = thread::spawn(move || {
+            let mut conn_n = 0;
+            while let Ok((mut s, _)) = listener.accept() {
+                if stop_srv.load(Ordering::SeqCst) {
+                    break;
+                }
+                conn_n += 1;
+                let n = conn_n;
+                thread::spawn(move || {
+                    let mut len_buf = [0u8; 4];
+                    if s.read_exact(&mut len_buf).is_err() {
+                        return;
+                    }
+                    let len = i32::from_be_bytes(len_buf) as usize;
+                    let mut body = vec![0u8; len.saturating_sub(4)];
+                    let _ = s.read_exact(&mut body);
+                    // Ignore CancelRequest (magic 80877102).
+                    if body.len() >= 4 && read_i32(&body[..4]) == 80_877_102 {
+                        return;
+                    }
+                    write_pg_frame(&mut s, b'R', &0_i32.to_be_bytes());
+                    write_pg_frame(&mut s, b'K', &[0, 0, 0, 7, 0, 0, 0, 9]);
+                    write_pg_frame(&mut s, b'Z', b"I");
+                    if n == 1 {
+                        // First connection hangs forever on the query.
+                        thread::park_timeout(Duration::from_secs(5));
+                        return;
+                    }
+                    // Second connection responds normally.
+                    for _ in 0..5 {
+                        let _ = read_pg_tagged(&mut s);
+                    }
+                    write_pg_frame(&mut s, b'C', b"SELECT 0\0");
+                    write_pg_frame(&mut s, b'Z', b"I");
+                });
+            }
+        });
+        let bh_pool = PgSessionPool::default();
+        let bh_cfg = base_config(bh_addr, None, "disable");
+        let ctl_hang = Arc::new(RunControl::new("pg-bh"));
+        let ctl_hang_c = Arc::clone(&ctl_hang);
+        thread::spawn(move || {
+            thread::sleep(Duration::from_millis(30));
+            ctl_hang_c.cancel();
+        });
+        let err = bh_pool
+            .run_query("pg-bh", &bh_cfg, "SELECT 1", false, &ctl_hang)
+            .err()
+            .unwrap();
+        assert!(err.cancelled);
+        // Next query succeeds because fallback shutdown released the busy slot.
+        let ctl_ok = RunControl::new("pg-bh");
+        assert!(
+            bh_pool
+                .run_query("pg-bh", &bh_cfg, "SELECT 2", false, &ctl_ok)
+                .is_ok()
+        );
+        bh_pool.stop_all();
+        stop.store(true, Ordering::SeqCst);
+        let _ = TcpStream::connect(bh_addr);
+        bh_srv.join().unwrap();
     }
 }

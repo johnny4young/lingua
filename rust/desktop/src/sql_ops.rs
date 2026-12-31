@@ -1216,6 +1216,15 @@ impl SqlService {
         }
 
         if is_socket_sql_engine(engine) {
+            if sql.contains('\0') {
+                return failed_sql_run(
+                    engine,
+                    started.elapsed().as_millis() as u64,
+                    "sql-error",
+                    "SQL statement cannot contain NUL bytes.",
+                    None,
+                );
+            }
             if conn["ssh"].is_object() {
                 return failed_sql_run(
                     engine,
@@ -1390,6 +1399,7 @@ impl SqlService {
             engine,
             "neon" | "clickhouse" | "postgres" | "mysql" | "sqlserver"
         ) || conn["ssh"].is_object()
+            || !crate::sql_engine::is_estimable_sql_statement(engine, sql)
         {
             return Value::Null;
         }
@@ -3226,7 +3236,7 @@ pub(crate) fn sanitize_connection_draft(draft: &Map<String, Value>) -> Option<Ma
                 Some(Value::String(s)) => {
                     let trimmed = s.trim();
                     if !trimmed.is_empty() {
-                        if utf16_len(trimmed) > MAX_IDENT_LEN {
+                        if utf16_len(trimmed) > MAX_IDENT_LEN || trimmed.contains('\0') {
                             return None;
                         }
                         out.insert(key.to_string(), Value::String(trimmed.to_string()));
@@ -6265,6 +6275,100 @@ Match host other
         crate::sql_mssql::tests::shutdown_mock_mssql(ms_addr);
         my_srv.join().unwrap();
         ms_srv.join().unwrap();
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn estimate_blocks_non_estimable_sql_and_save_execute_reject_nul_bytes() {
+        let root = env::temp_dir().join(format!("lingua-sql-guard-{}", generate_uuid_v4()));
+        let user_data = root.join("userdata");
+        fs::create_dir_all(&user_data).unwrap();
+        let svc = free_service(&user_data);
+
+        // Listener that records whether any TCP connection arrives.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let _ = listener.set_nonblocking(true);
+
+        // Save rejects embedded NUL bytes in user and database.
+        for field in ["user", "database"] {
+            let mut draft = json!({
+                "engine": "postgres",
+                "name": "Bad NUL",
+                "host": "127.0.0.1",
+                "port": port,
+                "ssl": { "mode": "disable" },
+                "allowPrivateHost": true,
+                "passwordMode": "none"
+            });
+            draft[field] = json!("alice\0options");
+            let saved = svc.handle_invoke("sql-db:save", &[draft]).unwrap().unwrap();
+            assert_eq!(
+                saved["ok"], false,
+                "expected save rejection for {field}: {saved}"
+            );
+        }
+
+        // Valid MySQL connection pointing at the non-connecting listener.
+        let saved = svc
+            .handle_invoke(
+                "sql-db:save",
+                &[json!({
+                    "engine": "mysql",
+                    "name": "Guard MySQL",
+                    "host": "127.0.0.1",
+                    "port": port,
+                    "database": "shop",
+                    "user": "app",
+                    "ssl": { "mode": "disable" },
+                    "readOnly": true,
+                    "allowPrivateHost": true,
+                    "passwordMode": "none"
+                })],
+            )
+            .unwrap()
+            .unwrap();
+        let id = saved["connection"]["id"].clone();
+
+        for bad_sql in [
+            "ANALYZE DELETE FROM orders",
+            "/*!80018 ANALYZE*/ DELETE FROM orders",
+            "/* comment */ DELETE FROM orders",
+            "DELETE FROM a; DELETE FROM b",
+        ] {
+            let est = svc
+                .handle_invoke("sql-db:estimate", &[id.clone(), json!(bad_sql)])
+                .unwrap()
+                .unwrap();
+            assert_eq!(est, Value::Null, "expected null estimate for {bad_sql:?}");
+        }
+        assert!(
+            matches!(listener.accept(), Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock),
+            "estimate must not contact server for non-estimable SQL"
+        );
+
+        let nul_run = svc
+            .handle_invoke(
+                "sql-db:execute",
+                &[
+                    json!("nul-run"),
+                    id.clone(),
+                    json!("SELECT 1\0; DROP TABLE orders"),
+                    json!({ "timeoutMs": 5000 }),
+                ],
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(nul_run["status"], "sql-error", "{nul_run}");
+        assert!(
+            nul_run["errorMessage"]
+                .as_str()
+                .unwrap_or("")
+                .contains("NUL"),
+            "{nul_run}"
+        );
+
+        svc.stop_all();
         let _ = fs::remove_dir_all(&root);
     }
 }
