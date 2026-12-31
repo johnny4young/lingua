@@ -15,6 +15,7 @@ path = "src/main.rs"
 ed25519-dalek = "2"
 fancy-regex = "0.22"
 getrandom = "0.2"
+icu_normalizer = "2"
 notify = "8"
 open = "5"
 portable-pty = "0.9"
@@ -30,10 +31,7 @@ ureq = { version = "3", default-features = false, features = ["rustls"] }
 url = "2"
 webpki-roots = "1"
 wry = "0.58"
-zip = { version = "2", default-features = false, features = ["deflate"] }
-
-[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
-icu_normalizer = "2"
+zip = { version = "9.10.1", default-features = false, features = ["deflate"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 keyring = { version = "3", features = ["apple-native"] }

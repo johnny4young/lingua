@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { strToU8, zipSync } from 'fflate';
 import {
@@ -193,6 +194,27 @@ describe('unpackBundle guards', () => {
     expect(result).toEqual({ ok: false, reason: 'too-large' });
   });
 
+  it.each(['electron-export.zip', 'rust-export.zip'])(
+    'reads %s, which the Rust desktop shell also imports',
+    (name) => {
+      const zip = readFileSync(
+        new URL(`../fixtures/project-bundle/${name}`, import.meta.url)
+      );
+      const result = unpackBundle(new Uint8Array(zip));
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      expect(result.rejects).toEqual([]);
+      expect(result.manifest?.entryFile).toBe('src/índice.ts');
+      expect(
+        Object.fromEntries(result.files.map((f) => [f.path, Array.from(f.bytes)]))
+      ).toEqual({
+        'assets/blob.bin': [0, 255, 80, 75, 3, 4, 10, 13],
+        'src/índice.ts': Array.from(strToU8('export const x = 7;\n')),
+        'vacío.txt': [],
+      });
+    }
+  );
+
   it('rejects entries that collide on a case-insensitive filesystem', () => {
     const zip = zipSync({
       'src/README.md': strToU8('upper'),
@@ -311,17 +333,15 @@ describe('BUNDLE_REJECT_REASONS', () => {
 });
 
 describe('repository metadata boundary', () => {
-  const metadataPaths = [
-    '.git/config',
-    'nested/.git/config',
-    '.GIT/config',
-    '.git',
-    'nested/.git./config',
-    '.git /config',
-    'git~1/config',
-    '.g\u200cit/config',
-    '.git::$INDEX_ALLOCATION/config',
-  ];
+  const metadataPaths = JSON.parse(
+    readFileSync(
+      new URL(
+        '../fixtures/project-bundle/repository-metadata-paths.json',
+        import.meta.url
+      ),
+      'utf8'
+    )
+  ) as string[];
 
   it.each(metadataPaths)('rejects metadata path %s on every platform', entry => {
     expect(validateBundleEntryPath(entry)).toBeNull();

@@ -1,0 +1,14 @@
+[
+  ".git/config",
+  "nested/.git/config",
+  ".GIT/config",
+  ".git",
+  "nested/.git./config",
+  ".git /config",
+  "git~1/config",
+  ".g\u200cit/config",
+  ".g\u202eit/config",
+  ".g\u206ait/config",
+  ".git\u206f/config",
+  ".git::$INDEX_ALLOCATION/config"
+]

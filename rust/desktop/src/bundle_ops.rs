@@ -1,10 +1,15 @@
+use std::collections::{BTreeSet, HashSet};
 use std::fs;
 use std::io::{Cursor, Read, Write};
+use std::ops::Bound::{Included, Unbounded};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::SystemTime;
 
+use icu_normalizer::ComposingNormalizerBorrowed;
 use serde_json::{Value, json};
+use zip::read::Config;
+use zip::unstable::read::ZipIterable;
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
@@ -327,31 +332,214 @@ struct UnpackedBundle {
 }
 
 const MAX_ARCHIVE_ENTRIES: usize = MAX_BUNDLE_FILES * 2 + 128;
+/// General purpose bit 11: the entry name is UTF-8.
+const UTF8_NAME_FLAG: u16 = 0x0800;
+/// General purpose bit 3: sizes and checksum follow the content.
+const DATA_DESCRIPTOR_FLAG: u8 = 0x08;
+const LOCAL_HEADER_SIGNATURE: &[u8] = b"PK\x03\x04";
+
+/// A folder may be listed more than once, but the crate keeps one entry per
+/// name and then reports the others as hidden. Returns a copy without the
+/// repeats; files are left for the crate to refuse.
+fn without_repeated_folders(zip_bytes: &[u8], archive_offset: u64) -> Option<Vec<u8>> {
+    let mut iterable = ZipIterable::try_new(Cursor::new(zip_bytes), Config::default()).ok()?;
+    let mut bytes = zip_bytes.to_vec();
+    let mut seen_folders = HashSet::<Box<[u8]>>::new();
+    let mut central_start = None;
+    let mut central = Vec::new();
+    let mut count = 0u16;
+    for entry in iterable.files().ok()? {
+        let entry = entry.ok()?;
+        let central_header = usize::try_from(entry.central_header_start()).ok()?;
+        central_start.get_or_insert(central_header);
+        let name = entry.name_raw();
+        if entry.is_dir() && !seen_folders.insert(name.into()) {
+            // Only erase a local header that is really this folder's.
+            let local = usize::try_from(entry.header_start()).ok()?;
+            let name_start = local.checked_add(30)?;
+            if usize::from(read_u16(zip_bytes, local.checked_add(26)?)?) != name.len()
+                || !zip_bytes.get(name_start..)?.starts_with(name)
+            {
+                return None;
+            }
+            bytes[local..local + LOCAL_HEADER_SIGNATURE.len()].fill(0);
+            continue;
+        }
+        let variable = [28, 30, 32].into_iter().try_fold(0usize, |total, field| {
+            Some(total + usize::from(read_u16(zip_bytes, central_header + field)?))
+        })?;
+        let end = central_header.checked_add(46 + variable)?;
+        central.extend_from_slice(zip_bytes.get(central_header..end)?);
+        count = count.checked_add(1)?;
+    }
+
+    let central_start = central_start?;
+    // The old tail is replaced below, so look for hidden headers in it now.
+    if has_local_header(&zip_bytes[central_start..]) {
+        return None;
+    }
+    let central_offset = u32::try_from((central_start as u64).checked_sub(archive_offset)?).ok()?;
+    let central_size = u32::try_from(central.len()).ok()?;
+    bytes.truncate(central_start);
+    bytes.extend_from_slice(&central);
+    // End of central directory: one disk, no comment.
+    bytes.extend_from_slice(b"PK\x05\x06\0\0\0\0");
+    bytes.extend_from_slice(&count.to_le_bytes());
+    bytes.extend_from_slice(&count.to_le_bytes());
+    bytes.extend_from_slice(&central_size.to_le_bytes());
+    bytes.extend_from_slice(&central_offset.to_le_bytes());
+    bytes.extend_from_slice(&[0, 0]);
+    Some(bytes)
+}
+
+fn has_local_header(bytes: &[u8]) -> bool {
+    bytes
+        .windows(LOCAL_HEADER_SIGNATURE.len())
+        .any(|window| window == LOCAL_HEADER_SIGNATURE)
+}
+
+fn read_u16(bytes: &[u8], at: usize) -> Option<u16> {
+    let field = bytes.get(at..at.checked_add(2)?)?;
+    Some(u16::from_le_bytes(field.try_into().ok()?))
+}
+
+/// The preview reads local headers in order and this crate the central
+/// directory, so an archive is refused when they disagree, repeat a file,
+/// overlap, or leave a local header out of the central directory.
+///
+/// `fflate` can write a different time and data-descriptor bit in each header,
+/// so both are aligned first. With that bit set the preview also ends an entry
+/// at a signature inside its content; a valid nested zip looks the same, so
+/// that difference cannot be refused here.
+fn with_consistent_headers(
+    archive: &ZipArchive<Cursor<&[u8]>>,
+    zip_bytes: &[u8],
+) -> Option<ZipArchive<Cursor<Vec<u8>>>> {
+    let mut bytes = zip_bytes.to_vec();
+    for i in 0..archive.len() {
+        let entry = archive.by_index_data(i).ok()?;
+        let local = usize::try_from(entry.header_start()).ok()?;
+        let central = usize::try_from(entry.central_header_start()).ok()?;
+        let descriptor_bit = zip_bytes.get(local..)?.get(6)? & DATA_DESCRIPTOR_FLAG;
+        let central_header = bytes.get_mut(central..)?;
+        let flags = central_header.get_mut(8)?;
+        *flags = (*flags & !DATA_DESCRIPTOR_FLAG) | descriptor_bit;
+        let time: [u8; 4] = central_header.get(12..16)?.try_into().ok()?;
+        bytes
+            .get_mut(local..)?
+            .get_mut(10..14)?
+            .copy_from_slice(&time);
+    }
+    let mut aligned = ZipArchive::new(Cursor::new(bytes)).ok()?;
+    aligned.validate_header_consistency().ok()?;
+    if has_local_header_outside_entries(&mut aligned, zip_bytes)? {
+        return None;
+    }
+    Some(aligned)
+}
+
+/// The crate looks for unlisted headers only before the central directory and
+/// skips those that run past their gap; the preview reads both.
+fn has_local_header_outside_entries(
+    archive: &mut ZipArchive<Cursor<Vec<u8>>>,
+    zip_bytes: &[u8],
+) -> Option<bool> {
+    let mut entries = Vec::with_capacity(archive.len());
+    for i in 0..archive.len() {
+        let entry = archive.by_index_raw(i).ok()?;
+        let end = entry.data_start()?.checked_add(entry.compressed_size())?;
+        entries.push((
+            usize::try_from(entry.header_start()).ok()?,
+            usize::try_from(end).ok()?,
+        ));
+    }
+    entries.sort_unstable();
+    let mut gap_start = 0;
+    for (start, end) in entries.into_iter().chain([(zip_bytes.len(), 0)]) {
+        let gap = zip_bytes.get(gap_start..start)?;
+        if has_local_header(gap) {
+            return Some(true);
+        }
+        gap_start = end;
+    }
+    Some(false)
+}
+
+/// Collision keys of the archive's files and folders; folders end in `/`.
+#[derive(Default)]
+struct SeenPaths(BTreeSet<String>);
+
+impl SeenPaths {
+    fn key(path: &str) -> String {
+        ComposingNormalizerBorrowed::new_nfc()
+            .normalize(path)
+            .to_lowercase()
+    }
+
+    /// False when the archive already has a file with this name.
+    fn insert_file(&mut self, path: &str) -> bool {
+        self.0.insert(Self::key(path))
+    }
+
+    fn insert_folder(&mut self, path: &str) {
+        self.0.insert(Self::key(path) + "/");
+    }
+
+    /// Compares neighbors instead of storing parents, whose total size is
+    /// quadratic in the length of a deep path.
+    fn has_file_used_as_folder(&self) -> bool {
+        self.0.iter().filter(|key| !key.ends_with('/')).any(|file| {
+            let folder = format!("{file}/");
+            self.0
+                .range::<str, _>((Included(folder.as_str()), Unbounded))
+                .next()
+                .is_some_and(|next| next.starts_with(&folder))
+        })
+    }
+}
+
+fn without_dot_segments(path: &str) -> String {
+    let segments: Vec<&str> = path.split('/').filter(|segment| *segment != ".").collect();
+    segments.join("/")
+}
 
 fn unpack_zip_bundle(zip_bytes: &[u8]) -> Result<UnpackedBundle, &'static str> {
-    let mut archive = ZipArchive::new(Cursor::new(zip_bytes)).map_err(|_| "malformed-zip")?;
+    let archive = ZipArchive::new(Cursor::new(zip_bytes)).map_err(|_| "malformed-zip")?;
     if archive.len() > MAX_ARCHIVE_ENTRIES {
         return Err("too-many-files");
     }
+    let deduplicated;
+    let (archive, zip_bytes) = if archive.has_duplicate_names() {
+        deduplicated =
+            without_repeated_folders(zip_bytes, archive.offset()).ok_or("malformed-zip")?;
+        let archive =
+            ZipArchive::new(Cursor::new(&deduplicated[..])).map_err(|_| "malformed-zip")?;
+        (archive, &deduplicated[..])
+    } else {
+        (archive, zip_bytes)
+    };
+    let mut archive = with_consistent_headers(&archive, zip_bytes).ok_or("malformed-zip")?;
     let mut files = Vec::new();
-    let mut seen_paths = std::collections::HashSet::<String>::new();
-    let mut seen_dirs = std::collections::HashSet::<String>::new();
+    let mut seen_paths = SeenPaths::default();
     let mut total_uncompressed = 0usize;
     let mut entry_file: Option<String> = None;
 
     for i in 0..archive.len() {
         let mut entry = archive.by_index(i).map_err(|_| "malformed-zip")?;
-        let name = entry.name().to_string();
-        let trimmed = name.trim_end_matches('/');
-        if entry.is_dir() || name.ends_with('/') {
-            if !trimmed.is_empty() {
-                if !is_valid_bundle_entry_path(trimmed) {
-                    return Err("path-traversal");
-                }
-                if contains_repository_metadata(trimmed) {
-                    return Err("repo-metadata");
-                }
-            }
+        // `name()` falls back to CP437, which would garble a broken UTF-8 name.
+        if entry.flags().as_u16() & UTF8_NAME_FLAG != 0
+            && std::str::from_utf8(entry.name_raw()).is_err()
+        {
+            return Err("malformed-zip");
+        }
+        let raw_name = entry.name().map_err(|_| "malformed-zip")?.into_owned();
+        let is_folder = entry.is_dir();
+        let name = without_dot_segments(if is_folder {
+            raw_name.trim_end_matches('/')
+        } else {
+            &raw_name
+        });
+        if is_folder && name.is_empty() {
             continue;
         }
         if !is_valid_bundle_entry_path(&name) {
@@ -360,8 +548,16 @@ fn unpack_zip_bundle(zip_bytes: &[u8]) -> Result<UnpackedBundle, &'static str> {
         if contains_repository_metadata(&name) {
             return Err("repo-metadata");
         }
-        if name != MANIFEST_ENTRY_NAME && files.len() >= MAX_BUNDLE_FILES {
+        if is_folder {
+            seen_paths.insert_folder(&name);
+            continue;
+        }
+        let is_manifest = raw_name == MANIFEST_ENTRY_NAME;
+        if !is_manifest && files.len() >= MAX_BUNDLE_FILES {
             return Err("too-many-files");
+        }
+        if !seen_paths.insert_file(&name) {
+            return Err("duplicate-entry");
         }
 
         let mut content = Vec::new();
@@ -381,7 +577,7 @@ fn unpack_zip_bundle(zip_bytes: &[u8]) -> Result<UnpackedBundle, &'static str> {
             content.extend_from_slice(&chunk[..n]);
         }
 
-        if name == MANIFEST_ENTRY_NAME {
+        if is_manifest {
             if let Ok(parsed) = serde_json::from_slice::<Value>(&content) {
                 entry_file = parsed
                     .get("entryFile")
@@ -392,26 +588,12 @@ fn unpack_zip_bundle(zip_bytes: &[u8]) -> Result<UnpackedBundle, &'static str> {
             continue;
         }
 
-        let key = name.to_lowercase();
-        if !seen_paths.insert(key.clone()) || seen_dirs.contains(&key) {
-            return Err("duplicate-entry");
-        }
-        let mut prefix = String::new();
-        let parts: Vec<&str> = key.split('/').collect();
-        for dir_seg in &parts[..parts.len().saturating_sub(1)] {
-            if !prefix.is_empty() {
-                prefix.push('/');
-            }
-            prefix.push_str(dir_seg);
-            if seen_paths.contains(&prefix) {
-                return Err("duplicate-entry");
-            }
-            seen_dirs.insert(prefix.clone());
-        }
-
         files.push((name, content));
     }
 
+    if seen_paths.has_file_used_as_folder() {
+        return Err("duplicate-entry");
+    }
     if files.is_empty() {
         return Err("no-files");
     }
@@ -426,7 +608,7 @@ fn contains_repository_metadata(raw: &str) -> bool {
     for seg in raw.split('/') {
         let stripped: String = seg
             .chars()
-            .filter(|c| !matches!(*c, '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{FEFF}'))
+            .filter(|c| !matches!(*c, '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{206F}' | '\u{FEFF}'))
             .collect();
         let trimmed = stripped.trim_end_matches(['.', ' ']);
         let before_ads = trimmed.split(':').next().unwrap_or(trimmed);
@@ -714,5 +896,495 @@ mod tests {
         let _ = fs::remove_dir_all(&user_data);
         let _ = fs::remove_dir_all(&src_proj);
         let _ = fs::remove_dir_all(&dst_proj);
+    }
+
+    /// Exported by `packBundle` and by `pack_zip_bundle`; both hold `SHARED_FILES`.
+    const ELECTRON_EXPORT: &[u8] =
+        include_bytes!("../../../tests/fixtures/project-bundle/electron-export.zip");
+    const RUST_EXPORT: &[u8] =
+        include_bytes!("../../../tests/fixtures/project-bundle/rust-export.zip");
+    const SHARED_FILES: &[(&str, &[u8])] = &[
+        ("assets/blob.bin", &[0, 255, 80, 75, 3, 4, 10, 13]),
+        ("src/índice.ts", b"export const x = 7;\n"),
+        ("vacío.txt", b""),
+    ];
+    const CENTRAL_HEADER: &[u8] = b"PK\x01\x02";
+
+    fn zip_of(entries: &[(&str, &[u8])]) -> Vec<u8> {
+        let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+        let mut writer = ZipWriter::new(Cursor::new(Vec::new()));
+        for (name, content) in entries {
+            writer.start_file(*name, opts).expect("start file");
+            writer.write_all(content).expect("write file");
+        }
+        writer.finish().expect("finish zip").into_inner()
+    }
+
+    /// Overwrites `bytes` at `offset` from every header with this signature.
+    fn patch_headers(zip: &mut [u8], signature: &[u8], offset: usize, bytes: &[u8]) {
+        let starts: Vec<usize> = zip
+            .windows(signature.len())
+            .enumerate()
+            .filter_map(|(at, window)| (window == signature).then_some(at))
+            .collect();
+        assert!(!starts.is_empty(), "no header to patch");
+        for start in starts {
+            zip[start + offset..start + offset + bytes.len()].copy_from_slice(bytes);
+        }
+    }
+
+    fn replace_all(zip: &mut [u8], from: &[u8], to: &[u8]) {
+        assert_eq!(from.len(), to.len());
+        patch_headers(zip, from, 0, to);
+    }
+
+    fn reject_reason(zip: &[u8]) -> Option<&'static str> {
+        unpack_zip_bundle(zip).err()
+    }
+
+    fn unpacked_names(zip: &[u8]) -> Vec<String> {
+        let unpacked = unpack_zip_bundle(zip).unwrap_or_else(|reason| panic!("{reason}"));
+        unpacked.files.into_iter().map(|(name, _)| name).collect()
+    }
+
+    #[test]
+    fn refuses_a_name_that_is_not_the_utf8_it_claims_to_be() {
+        let mut zip = zip_of(&[("caé.txt", b"x"), ("ok.txt", b"y")]);
+        replace_all(&mut zip, "é".as_bytes(), b"\xff\xfe");
+        assert_eq!(reject_reason(&zip), Some("malformed-zip"));
+    }
+
+    #[test]
+    fn decodes_names_without_the_utf8_flag() {
+        let mut utf8 = zip_of(&[("caé.txt", b"x")]);
+        patch_headers(&mut utf8, LOCAL_HEADER_SIGNATURE, 6, &[0, 0]);
+        patch_headers(&mut utf8, CENTRAL_HEADER, 8, &[0, 0]);
+        assert_eq!(unpacked_names(&utf8), ["caé.txt"]);
+
+        let mut cp437 = utf8;
+        replace_all(&mut cp437, "é".as_bytes(), b"\x82\xa4");
+        assert_eq!(unpacked_names(&cp437), ["caéñ.txt"]);
+    }
+
+    #[test]
+    fn refuses_names_that_leave_the_target_folder() {
+        for name in [
+            "../escape.txt",
+            "src/../../escape.txt",
+            "..",
+            "../",
+            "/etc/escape.txt",
+            "//server/share.txt",
+            "C:/escape.txt",
+            "..\\escape.txt",
+            "src\\",
+            "./../escape.txt",
+            ".//etc/escape.txt",
+            ".",
+        ] {
+            // Same-length placeholder, so the writer cannot normalize the name.
+            let placeholder = "p".repeat(name.len());
+            let mut zip = zip_of(&[("ok.txt", b"y"), (&placeholder, b"x")]);
+            replace_all(&mut zip, placeholder.as_bytes(), name.as_bytes());
+            assert_eq!(
+                reject_reason(&zip),
+                Some("path-traversal"),
+                "failed for {name:?}"
+            );
+        }
+        assert_eq!(
+            reject_reason(&raw_zip_of(&["a\0.txt"])),
+            Some("malformed-zip")
+        );
+    }
+
+    #[test]
+    fn refuses_archives_whose_local_and_central_headers_disagree() {
+        let valid = zip_of(&[("safe.txt", b"content"), ("other.txt", b"y")]);
+        assert_eq!(reject_reason(&valid), None);
+        // Offsets of the field in the local header: name, method, sizes.
+        for (label, offset, bytes) in [
+            ("name", 30, b"evil".as_slice()),
+            ("method", 8, &[0, 0]),
+            ("compressed size", 18, &[1, 0, 0, 0]),
+            ("uncompressed size", 22, &[1, 0, 0, 0]),
+        ] {
+            let mut zip = valid.clone();
+            patch_headers(&mut zip, LOCAL_HEADER_SIGNATURE, offset, bytes);
+            assert_eq!(
+                reject_reason(&zip),
+                Some("malformed-zip"),
+                "failed for {label}"
+            );
+        }
+    }
+
+    #[test]
+    fn accepts_the_header_differences_fflate_writes() {
+        // Its two headers can fall on both sides of a clock tick, and its
+        // streaming writer sets the data-descriptor bit only in the local one.
+        let mut zip = zip_of(&[("a.txt", b"content")]);
+        patch_headers(&mut zip, LOCAL_HEADER_SIGNATURE, 10, &[1, 0, 0x21, 0x5d]);
+        assert_eq!(unpacked_names(&zip), ["a.txt"]);
+        patch_headers(&mut zip, LOCAL_HEADER_SIGNATURE, 6, &[DATA_DESCRIPTOR_FLAG]);
+        assert_eq!(unpacked_names(&zip), ["a.txt"]);
+    }
+
+    #[test]
+    fn refuses_two_entries_with_the_same_name() {
+        let mut zip = zip_of(&[("a.txt", b"first"), ("b.txt", b"second")]);
+        replace_all(&mut zip, b"b.txt", b"a.txt");
+        assert_eq!(reject_reason(&zip), Some("malformed-zip"));
+    }
+
+    #[test]
+    fn refuses_more_content_than_the_headers_declare() {
+        let mut zip = zip_of(&[("a.txt", &[b'x'; 4096])]);
+        let declared = 16u32.to_le_bytes();
+        patch_headers(&mut zip, LOCAL_HEADER_SIGNATURE, 22, &declared);
+        patch_headers(&mut zip, CENTRAL_HEADER, 24, &declared);
+        assert_eq!(reject_reason(&zip), Some("malformed-zip"));
+    }
+
+    #[test]
+    fn enforces_the_entry_count_and_size_limits() {
+        let names: Vec<String> = (0..=MAX_BUNDLE_FILES).map(|i| format!("{i}.txt")).collect();
+        let mut entries: Vec<(&str, &[u8])> =
+            names.iter().map(|n| (n.as_str(), &b""[..])).collect();
+        assert_eq!(reject_reason(&zip_of(&entries)), Some("too-many-files"));
+        entries.pop();
+        assert_eq!(reject_reason(&zip_of(&entries)), None);
+
+        let big = zip_of(&[("big.bin", &vec![0u8; MAX_BUNDLE_ENTRY_BYTES + 1])]);
+        assert_eq!(reject_reason(&big), Some("entry-too-large"));
+
+        let full = zip_of(&[("full.bin", &vec![0u8; MAX_BUNDLE_ENTRY_BYTES])]);
+        let mut source = ZipArchive::new(Cursor::new(full)).expect("open zip");
+        let mut writer = ZipWriter::new(Cursor::new(Vec::new()));
+        for name in &names[..=MAX_UNCOMPRESSED_BYTES / MAX_BUNDLE_ENTRY_BYTES] {
+            let entry = source.by_index_raw(0).expect("raw entry");
+            writer
+                .raw_copy_file_rename(entry, name.as_str())
+                .expect("copy entry");
+        }
+        let bomb = writer.finish().expect("finish zip").into_inner();
+        assert_eq!(reject_reason(&bomb), Some("zip-bomb"));
+    }
+
+    #[test]
+    fn imports_a_symlink_entry_as_a_regular_file() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let base = env::temp_dir().join(format!("lingua-bundle-link-{nanos}"));
+        let target = base.join("target");
+        fs::create_dir_all(&target).expect("target");
+        let mut writer = ZipWriter::new(Cursor::new(Vec::new()));
+        writer
+            .add_symlink("link", "../outside", SimpleFileOptions::default())
+            .expect("symlink");
+        let zip = writer.finish().expect("finish zip").into_inner();
+
+        let dialogs: Arc<dyn DialogBackend> = Arc::new(StubDialogs {
+            save_to: None,
+            pick_dir: Some(target.clone()),
+        });
+        let svc = BundleService::new(Arc::new(FsSandbox::new(&base.join("data"))), dialogs);
+        let imported = svc
+            .handle_invoke(
+                "fs:importBundle",
+                &[json!({ "__linguaBytes": base64_encode(&zip) })],
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(imported["ok"], true);
+        let link = target.join("link");
+        assert!(fs::symlink_metadata(&link).expect("link").is_file());
+        assert_eq!(fs::read_to_string(&link).expect("read link"), "../outside");
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn reads_bundles_exported_by_electron_and_by_rust() {
+        let files: Vec<(String, Vec<u8>)> = SHARED_FILES
+            .iter()
+            .map(|(name, content)| (name.to_string(), content.to_vec()))
+            .collect();
+        let fresh = pack_zip_bundle(&files, Some("src/índice.ts"), Some("typescript"))
+            .unwrap_or_else(|reason| panic!("{reason}"));
+        for (label, zip) in [
+            ("electron", ELECTRON_EXPORT),
+            ("rust", RUST_EXPORT),
+            ("fresh", &fresh),
+        ] {
+            let mut unpacked =
+                unpack_zip_bundle(zip).unwrap_or_else(|reason| panic!("{label}: {reason}"));
+            unpacked.files.sort();
+            assert_eq!(unpacked.files, files, "failed for {label}");
+            assert_eq!(unpacked.entry_file.as_deref(), Some("src/índice.ts"));
+        }
+    }
+
+    /// Stored entry whose extra fields can differ between its two headers.
+    #[derive(Default)]
+    struct RawEntry<'a> {
+        name: &'a [u8],
+        content: &'a [u8],
+        local_extra: Vec<u8>,
+        central_extra: Vec<u8>,
+    }
+
+    fn raw_entry(name: &str) -> RawEntry<'_> {
+        RawEntry {
+            name: name.as_bytes(),
+            ..RawEntry::default()
+        }
+    }
+
+    fn crc32(bytes: &[u8]) -> u32 {
+        !bytes.iter().fold(!0, |crc, byte| {
+            (0..8).fold(crc ^ u32::from(*byte), |crc, _| {
+                (crc >> 1) ^ (0xedb8_8320 & (crc & 1).wrapping_neg())
+            })
+        })
+    }
+
+    fn extra_field(id: u16, content: &[u8]) -> Vec<u8> {
+        let length = content.len() as u16;
+        [&id.to_le_bytes(), &length.to_le_bytes(), content].concat()
+    }
+
+    fn header(signature: &[u8], version: &[u8], entry: &RawEntry, extra: &[u8]) -> Vec<u8> {
+        let size = (entry.content.len() as u32).to_le_bytes();
+        [
+            signature,
+            version,
+            &[0x14, 0, 0, 0, 0, 0, 0, 0, 0x21, 0],
+            &crc32(entry.content).to_le_bytes(),
+            &size,
+            &size,
+            &(entry.name.len() as u16).to_le_bytes(),
+            &(extra.len() as u16).to_le_bytes(),
+        ]
+        .concat()
+    }
+
+    fn local_entry(entry: &RawEntry) -> Vec<u8> {
+        let mut bytes = header(LOCAL_HEADER_SIGNATURE, &[], entry, &entry.local_extra);
+        bytes.extend([entry.name, &entry.local_extra, entry.content].concat());
+        bytes
+    }
+
+    /// Each entry comes with the unlisted bytes that go before it.
+    fn raw_zip(entries: &[(&[u8], RawEntry)], comment: &[u8]) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        let mut central = Vec::new();
+        for (gap, entry) in entries {
+            bytes.extend_from_slice(gap);
+            let offset = (bytes.len() as u32).to_le_bytes();
+            bytes.extend(local_entry(entry));
+            central.extend(header(
+                CENTRAL_HEADER,
+                &[0x14, 0],
+                entry,
+                &entry.central_extra,
+            ));
+            central.extend([0; 10]);
+            central.extend(offset);
+            central.extend([entry.name, &entry.central_extra].concat());
+        }
+        let count = (entries.len() as u16).to_le_bytes();
+        let central_start = (bytes.len() as u32).to_le_bytes();
+        let central_size = (central.len() as u32).to_le_bytes();
+        bytes.extend(central);
+        bytes.extend(b"PK\x05\x06\0\0\0\0");
+        bytes.extend([count, count].concat());
+        bytes.extend([central_size, central_start].concat());
+        bytes.extend((comment.len() as u16).to_le_bytes());
+        bytes.extend_from_slice(comment);
+        bytes
+    }
+
+    fn raw_zip_of(names: &[&str]) -> Vec<u8> {
+        let entries: Vec<(&[u8], RawEntry)> = names
+            .iter()
+            .map(|name| (&b""[..], raw_entry(name)))
+            .collect();
+        raw_zip(&entries, b"")
+    }
+
+    #[test]
+    fn accepts_a_full_local_timestamp_field_with_fewer_flags() {
+        for flags in [0x01, 0x03, 0x07] {
+            let entry = RawEntry {
+                local_extra: extra_field(0x5455, &[&[flags][..], &[0; 12]].concat()),
+                central_extra: extra_field(0x5455, &[flags, 0, 0, 0, 0]),
+                ..raw_entry("a.txt")
+            };
+            assert_eq!(unpacked_names(&raw_zip(&[(b"", entry)], b"")), ["a.txt"]);
+        }
+    }
+
+    #[test]
+    fn accepts_a_folder_listed_more_than_once() {
+        let names = ["src/", "src/", "src/a.txt", "src/", "b.txt"];
+        let zip = raw_zip_of(&names);
+        assert_eq!(unpacked_names(&zip), ["src/a.txt", "b.txt"]);
+        let prefixed = [b"#!/usr/bin/env python3\n", &zip[..]].concat();
+        assert_eq!(unpacked_names(&prefixed), ["src/a.txt", "b.txt"]);
+
+        // A repeat whose local header names a file would hide that file.
+        let mut hiding = raw_zip_of(&["src/", "evil", "a.txt"]);
+        let central = hiding
+            .windows(4)
+            .rposition(|window| window == b"evil")
+            .expect("central name");
+        hiding[central..central + 4].copy_from_slice(b"src/");
+        assert_eq!(reject_reason(&hiding), Some("malformed-zip"));
+    }
+
+    #[test]
+    fn refuses_paths_that_would_overwrite_each_other() {
+        for (names, reason) in [
+            (&["src/", "src/", "a.txt", "a.txt"][..], "malformed-zip"),
+            (&["src", "src/a.txt"], "duplicate-entry"),
+            (&["src/a.txt", "src-b.txt", "SRC"], "duplicate-entry"),
+            (&["src", "src/"], "duplicate-entry"),
+            (&["\u{e9}.txt", "e\u{301}.txt"], "duplicate-entry"),
+            (&["\u{c9}.txt", "e\u{301}.txt"], "duplicate-entry"),
+            (&["a.txt", "./a.txt"], "duplicate-entry"),
+            (
+                &["lingua-bundle.json", "./Lingua-Bundle.json"],
+                "duplicate-entry",
+            ),
+        ] {
+            assert_eq!(reject_reason(&raw_zip_of(names)), Some(reason), "{names:?}");
+        }
+        let siblings = ["src-b.txt", "src/a.txt", "src.txt"];
+        assert_eq!(unpacked_names(&raw_zip_of(&siblings)), siblings);
+    }
+
+    #[test]
+    fn deep_paths_store_only_their_own_length() {
+        let deep = "a/".repeat(32_000) + "b.txt";
+        let mut seen = SeenPaths::default();
+        assert!(seen.insert_file(&deep));
+        seen.insert_folder("c");
+        assert_eq!(
+            seen.0.iter().map(String::len).sum::<usize>(),
+            deep.len() + "c/".len()
+        );
+        assert!(!seen.has_file_used_as_folder());
+        assert!(seen.insert_file("a/a/a"));
+        assert!(seen.has_file_used_as_folder());
+    }
+
+    #[test]
+    fn refuses_local_headers_missing_from_the_central_directory() {
+        let hidden = local_entry(&RawEntry {
+            content: b"hidden",
+            ..raw_entry("hidden.txt")
+        });
+        // Its extra field claims to run into the next entry.
+        let mut overrun = hidden.clone();
+        overrun[28..30].copy_from_slice(&60u16.to_le_bytes());
+        for (label, zip) in [
+            ("before", raw_zip(&[(&hidden, raw_entry("a.txt"))], b"")),
+            (
+                "between",
+                raw_zip(
+                    &[(b"", raw_entry("a.txt")), (&hidden, raw_entry("b.txt"))],
+                    b"",
+                ),
+            ),
+            (
+                "overrun",
+                raw_zip(
+                    &[(b"", raw_entry("a.txt")), (&overrun, raw_entry("b.txt"))],
+                    b"",
+                ),
+            ),
+            ("comment", raw_zip(&[(b"", raw_entry("a.txt"))], &hidden)),
+            (
+                "comment with repeated folders",
+                raw_zip(
+                    &[
+                        (b"", raw_entry("a/")),
+                        (b"", raw_entry("a/")),
+                        (b"", raw_entry("b")),
+                    ],
+                    &hidden,
+                ),
+            ),
+            ("after", [raw_zip_of(&["a.txt"]), hidden.clone()].concat()),
+        ] {
+            assert_eq!(reject_reason(&zip), Some("malformed-zip"), "{label}");
+        }
+    }
+
+    #[test]
+    fn accepts_a_harmless_prefix_gap_or_comment() {
+        let entries = [
+            (&b"#!/usr/bin/env python3\n"[..], raw_entry("a.txt")),
+            (b"padding", raw_entry("b.txt")),
+        ];
+        let zip = raw_zip(&entries, b"made by hand");
+        assert_eq!(unpacked_names(&zip), ["a.txt", "b.txt"]);
+        // Offsets counted from the start of the archive instead of the file.
+        let shifted = [&b"MZ stub"[..], &raw_zip_of(&["a.txt"])].concat();
+        assert_eq!(unpacked_names(&shifted), ["a.txt"]);
+    }
+
+    #[test]
+    fn checks_the_unicode_path_field_against_the_name() {
+        let with_unicode_path = |name: &'static [u8], path: &str| {
+            let mut content = vec![1];
+            content.extend(crc32(name).to_le_bytes());
+            content.extend(path.as_bytes());
+            let extra = extra_field(0x7075, &content);
+            let entry = RawEntry {
+                name,
+                local_extra: extra.clone(),
+                central_extra: extra,
+                ..RawEntry::default()
+            };
+            raw_zip(&[(b"", entry)], b"")
+        };
+        let renamed = with_unicode_path(b"safe.txt", "evil.txt");
+        assert_eq!(reject_reason(&renamed), Some("malformed-zip"));
+        let same = with_unicode_path(b"safe.txt", "safe.txt");
+        assert_eq!(unpacked_names(&same), ["safe.txt"]);
+        // CP437 name with its Unicode spelling, as Info-ZIP writes on Windows.
+        let legacy = with_unicode_path(b"caf\x82.txt", "caf\u{e9}.txt");
+        assert_eq!(unpacked_names(&legacy), ["caf\u{e9}.txt"]);
+    }
+
+    #[test]
+    fn drops_current_folder_segments() {
+        let zip = raw_zip_of(&["./", "./src/", "./src/./a.txt", "./b.txt"]);
+        assert_eq!(unpacked_names(&zip), ["src/a.txt", "b.txt"]);
+        assert_eq!(
+            reject_reason(&raw_zip_of(&["./.git/config"])),
+            Some("repo-metadata")
+        );
+        // Like Electron, only the exact name is the manifest.
+        let manifest = raw_zip_of(&["./lingua-bundle.json"]);
+        assert_eq!(unpacked_names(&manifest), ["lingua-bundle.json"]);
+    }
+
+    #[test]
+    fn recognizes_the_repository_metadata_names_electron_refuses() {
+        let names: Vec<String> = serde_json::from_str(include_str!(
+            "../../../tests/fixtures/project-bundle/repository-metadata-paths.json"
+        ))
+        .expect("metadata paths");
+        assert!(!names.is_empty());
+        for name in &names {
+            assert!(contains_repository_metadata(name), "{name:?}");
+            let zip = raw_zip_of(&["safe.js", name]);
+            assert!(reject_reason(&zip).is_some(), "{name:?}");
+        }
+        assert!(!contains_repository_metadata(".github/workflows/test.yml"));
     }
 }
