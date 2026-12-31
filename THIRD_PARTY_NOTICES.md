@@ -99,6 +99,7 @@ release ships yet.
 | `rfd` | MIT |
 | `rusqlite` | MIT |
 | `rustls` | Apache-2.0 OR ISC OR MIT |
+| `rustls-webpki` | ISC |
 | `serde_json` | MIT OR Apache-2.0 |
 | `sha2` | MIT OR Apache-2.0 |
 | `tao` | Apache-2.0 |

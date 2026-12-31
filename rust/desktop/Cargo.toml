@@ -22,6 +22,7 @@ regex = "1"
 rfd = { version = "0.15", features = ["common-controls-v6"] }
 rusqlite = { version = "0.44", default-features = false, features = ["bundled", "hooks", "column_decltype"] }
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
+rustls-webpki = { version = "0.103", default-features = false, features = ["std"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 sha2 = "0.10"
 tao = "0.38"

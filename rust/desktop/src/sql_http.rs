@@ -195,7 +195,18 @@ impl PinnedHttpTransport {
         headers: &[(&str, &str)],
         body: &str,
     ) -> Result<HttpSqlResponse, SqlDriverError> {
-        let response = self.send(url, headers, body, Some(self.deadline))?;
+        self.post_until(url, headers, body, Some(self.deadline))
+    }
+
+    /// `post` with its own limit; `None` leaves the end to whoever closes the connection.
+    fn post_until(
+        &self,
+        url: &str,
+        headers: &[(&str, &str)],
+        body: &str,
+        deadline: Option<Instant>,
+    ) -> Result<HttpSqlResponse, SqlDriverError> {
+        let response = self.send(url, headers, body, deadline)?;
         let status = response.status().as_u16();
         let mut resp_headers = HashMap::new();
         for (name, value) in response.headers() {
@@ -2012,8 +2023,19 @@ impl ClickHouseClient {
         sql: &str,
         extra_params: &[(&str, String)],
     ) -> Result<HttpSqlResponse, SqlDriverError> {
+        self.send_sql_until(sql, extra_params, Some(self.transport.deadline))
+    }
+
+    fn send_sql_until(
+        &self,
+        sql: &str,
+        extra_params: &[(&str, String)],
+        deadline: Option<Instant>,
+    ) -> Result<HttpSqlResponse, SqlDriverError> {
         let url = self.build_url(extra_params);
-        let resp = self.transport.post(&url, &self.headers(), sql)?;
+        let resp = self
+            .transport
+            .post_until(&url, &self.headers(), sql, deadline)?;
         if resp.status != 200 {
             return Err(SqlDriverError::sql(clickhouse_error(&resp)));
         }
@@ -2087,7 +2109,9 @@ impl ClickHouseClient {
             params.push(("readonly", "2".to_string()));
         }
         if !is_clickhouse_rows_statement(sql) {
-            let resp = self.send_sql(sql, &params)?;
+            // Only the run's own timer ends this: a limit here could win, and then nothing
+            // would send the KILL QUERY.
+            let resp = self.send_sql_until(sql, &params, None)?;
             let execute_ms = started.elapsed().as_secs_f64() * 1000.0;
             let written = resp
                 .headers
@@ -2397,7 +2421,8 @@ fn next_clickhouse_row(lines: &mut impl BufRead) -> Result<Option<Vec<Value>>, S
         if line.trim_ascii().is_empty() {
             continue;
         }
-        if let Ok(cells) = serde_json::from_slice(&line) {
+        // A String column may hold any bytes, and ClickHouse sends them as they are.
+        if let Ok(cells) = serde_json::from_str(&String::from_utf8_lossy(&line)) {
             return Ok(Some(cells));
         }
         let _ = lines

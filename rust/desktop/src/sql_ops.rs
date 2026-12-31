@@ -3441,6 +3441,72 @@ Match host other
     }
 
     #[test]
+    fn every_clickhouse_write_that_times_out_is_killed_on_the_server() {
+        const RUNS: usize = 40;
+        let user_data = env::temp_dir().join(format!("lingua-sql-kill-{}", generate_uuid_v4()));
+        let svc = free_service(&user_data);
+        let (addr, seen) = spawn_holding_server("INSERT");
+        let id = clickhouse_on(&svc, addr, "none");
+        thread::scope(|scope| {
+            for run in 0..RUNS {
+                let (svc, id) = (&svc, id.clone());
+                scope.spawn(move || {
+                    let run = json!(format!("r{run}"));
+                    let options = json!({ "timeoutMs": 1_000 });
+                    let sql = json!("INSERT INTO t VALUES (1)");
+                    let result = svc.execute(&[run, id, sql, options]);
+                    assert_eq!(result["status"], "timeout", "{result}");
+                });
+            }
+        });
+        let (mut held, mut killed, mut left) = (0, 0, 0);
+        while killed < RUNS || left < RUNS {
+            let step = seen
+                .recv_timeout(Duration::from_secs(5))
+                .unwrap_or_else(|_| panic!("held {held}, killed {killed}, left {left}"));
+            held += usize::from(step == "held");
+            killed += usize::from(step.starts_with("KILL QUERY"));
+            left += usize::from(step == "client left");
+        }
+        assert_eq!((held, killed, left), (RUNS, RUNS, RUNS));
+        let _ = fs::remove_dir_all(&user_data);
+    }
+
+    #[test]
+    fn a_clickhouse_row_with_bytes_that_are_not_text_is_shown_on_any_page() {
+        use std::io::{BufReader, Write};
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        thread::spawn(move || {
+            while let Ok((stream, _)) = listener.accept() {
+                let mut reader = BufReader::new(stream);
+                let Some((_, _, body)) = read_request(&mut reader) else {
+                    continue;
+                };
+                let mut answer = b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n".to_vec();
+                if body.contains("FROM raw") {
+                    answer.extend(b"[\"n\"]\n[\"String\"]\n[\"\xff\xfe\"]\n");
+                    answer.extend(b"[\"a\"]\n".repeat(crate::sql_engine::MAX_RESULT_ROWS));
+                    answer.extend(b"[\"b\xff\"]\n[\"last\"]\n");
+                }
+                let _ = reader.get_mut().write_all(&answer);
+            }
+        });
+        let user_data = env::temp_dir().join(format!("lingua-sql-raw-{}", generate_uuid_v4()));
+        let svc = free_service(&user_data);
+        let id = clickhouse_on(&svc, addr, "none");
+        let options = json!({ "timeoutMs": 20_000 });
+        let page = svc.execute(&[json!("r"), id, json!("SELECT n FROM raw"), options]);
+        assert_eq!(page["status"], "too-large", "{}", page["errorMessage"]);
+        assert_eq!(page["rows"][0], json!({ "n": "\u{fffd}\u{fffd}" }));
+        let next = svc.fetch(&[json!("r"), json!(100), json!(MAX_PAGE_BYTES)]);
+        let rows = json!([{ "n": "a" }, { "n": "b\u{fffd}" }, { "n": "last" }]);
+        assert_eq!(next["rows"], rows, "{next}");
+        assert_eq!(next["done"], true);
+        let _ = fs::remove_dir_all(&user_data);
+    }
+
+    #[test]
     fn a_clickhouse_result_of_any_size_is_paged_while_it_arrives() {
         use std::io::{BufReader, Write};
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();

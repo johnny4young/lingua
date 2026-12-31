@@ -8,14 +8,14 @@ use std::path::Path;
 use std::sync::Arc;
 
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
-use rustls::client::verify_server_cert_signed_by_trust_anchor;
+use rustls::client::{verify_server_cert_signed_by_trust_anchor, verify_server_name};
 use rustls::crypto::{WebPkiSupportedAlgorithms, verify_tls12_signature, verify_tls13_signature};
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName, UnixTime};
 use rustls::server::ParsedCertificate;
 use rustls::{
-    ClientConfig, ClientConnection, DigitallySignedStruct, RootCertStore, SignatureScheme,
-    StreamOwned,
+    CertificateError, ClientConfig, ClientConnection, DigitallySignedStruct, RootCertStore,
+    SignatureScheme, StreamOwned,
 };
 use ureq::unversioned::transport::{
     Buffers, ConnectionDetails, Connector, LazyBuffers, NextTimeout, Transport, TransportAdapter,
@@ -62,10 +62,11 @@ fn read_certificates(path: &str, what: &str) -> Result<Vec<CertificateDer<'stati
 
 fn client_config(ssl: &SslConfig) -> Result<ClientConfig, SqlDriverError> {
     let mut roots = RootCertStore::empty();
+    let mut own = Vec::new();
     if let Some(path) = &ssl.ca_path {
-        let certs = read_certificates(path, "CA certificate")
+        own = read_certificates(path, "CA certificate")
             .map_err(|message| tls_error("tls-untrusted", message))?;
-        if roots.add_parsable_certificates(certs).0 == 0 {
+        if roots.add_parsable_certificates(own.iter().cloned()).0 == 0 {
             let message = "The CA certificate file contained no usable certificates.";
             return Err(tls_error("tls-untrusted", message));
         }
@@ -82,10 +83,14 @@ fn client_config(ssl: &SslConfig) -> Result<ClientConfig, SqlDriverError> {
         "prefer" | "require" => builder
             .dangerous()
             .with_custom_certificate_verifier(Arc::new(AnyCertificate(algorithms))),
-        "verify-ca" => builder
+        mode => builder
             .dangerous()
-            .with_custom_certificate_verifier(Arc::new(ChainOnly { roots, algorithms })),
-        _ => builder.with_root_certificates(roots),
+            .with_custom_certificate_verifier(Arc::new(TrustedChain {
+                roots,
+                own,
+                checks_name: mode != "verify-ca",
+                algorithms,
+            })),
     };
 
     let (Some(cert_path), Some(key_path)) = (&ssl.cert_path, &ssl.key_path) else {
@@ -103,29 +108,54 @@ fn client_config(ssl: &SslConfig) -> Result<ClientConfig, SqlDriverError> {
     })
 }
 
-/// `verify-ca`: the chain and the handshake signatures, not the host name.
+/// `verify-full`, and `verify-ca` without the host name: the chain and the handshake signatures.
 #[derive(Debug)]
-struct ChainOnly {
+struct TrustedChain {
     roots: RootCertStore,
+    /// The certificates of the user's CA file; empty when the public roots apply.
+    own: Vec<CertificateDer<'static>>,
+    checks_name: bool,
     algorithms: WebPkiSupportedAlgorithms,
 }
 
-impl ServerCertVerifier for ChainOnly {
+/// webpki refuses a CA certificate as a server's own only after it has checked its dates.
+fn is_ca_as_server(err: &rustls::Error) -> bool {
+    let rustls::Error::InvalidCertificate(CertificateError::Other(other)) = err else {
+        return false;
+    };
+    matches!(
+        other.0.downcast_ref::<webpki::Error>(),
+        Some(webpki::Error::CaUsedAsEndEntity)
+    )
+}
+
+impl ServerCertVerifier for TrustedChain {
     fn verify_server_cert(
         &self,
         end_entity: &CertificateDer<'_>,
         intermediates: &[CertificateDer<'_>],
-        _server_name: &ServerName<'_>,
+        server_name: &ServerName<'_>,
         _ocsp_response: &[u8],
         now: UnixTime,
     ) -> Result<ServerCertVerified, rustls::Error> {
-        verify_server_cert_signed_by_trust_anchor(
-            &ParsedCertificate::try_from(end_entity)?,
+        let cert = ParsedCertificate::try_from(end_entity)?;
+        let chain = verify_server_cert_signed_by_trust_anchor(
+            &cert,
             &self.roots,
             intermediates,
             now,
             self.algorithms.all,
-        )?;
+        );
+        if let Err(err) = chain {
+            // A self-signed server certificate that is itself the user's CA file, as OpenSSL allows.
+            let is_own = self.own.iter().any(|own| own == end_entity);
+            if !(is_own && is_ca_as_server(&err)) {
+                return Err(err);
+            }
+        }
+        if self.checks_name {
+            verify_server_name(&cert, server_name)?;
+        }
         Ok(ServerCertVerified::assertion())
     }
 
@@ -312,20 +342,47 @@ mod tests {
         signer: &SigningKey,
         ca: bool,
     ) -> Vec<u8> {
-        let (oid, value): (&[u8], _) = if ca {
-            (&[6, 3, 0x55, 0x1d, 0x13], der(0x30, &[&[1, 1, 0xff]]))
-        } else {
-            (
-                &[6, 3, 0x55, 0x1d, 0x11],
-                der(0x30, &[&der(0x82, &[subject.as_bytes()])]),
-            )
-        };
-        let extension = der(0x30, &[oid, &der(4, &[&value])]);
+        let extension = if ca { is_ca() } else { dns_name(subject) };
+        signed(subject, key, issuer, signer, &extension, "49")
+    }
+
+    /// What `openssl req -x509` makes: one certificate that is a CA and also names the server.
+    fn self_signed(key: &SigningKey, last_year: &str) -> Vec<u8> {
+        let extensions = [is_ca(), dns_name("db.internal")].concat();
+        signed(
+            "db.internal",
+            key,
+            "db.internal",
+            key,
+            &extensions,
+            last_year,
+        )
+    }
+
+    fn is_ca() -> Vec<u8> {
+        let value = der(0x30, &[&[1, 1, 0xff]]);
+        der(0x30, &[&[6, 3, 0x55, 0x1d, 0x13], &der(4, &[&value])])
+    }
+
+    fn dns_name(name: &str) -> Vec<u8> {
+        let value = der(0x30, &[&der(0x82, &[name.as_bytes()])]);
+        der(0x30, &[&[6, 3, 0x55, 0x1d, 0x11], &der(4, &[&value])])
+    }
+
+    fn signed(
+        subject: &str,
+        key: &SigningKey,
+        issuer: &str,
+        signer: &SigningKey,
+        extensions: &[u8],
+        last_year: &str,
+    ) -> Vec<u8> {
+        let until = format!("{last_year}1231235959Z");
         let valid = der(
             0x30,
             &[
                 &der(0x17, &[b"200101000000Z"]),
-                &der(0x17, &[b"491231235959Z"]),
+                &der(0x17, &[until.as_bytes()]),
             ],
         );
         let public = der(3, &[&[0], key.verifying_key().as_bytes()]);
@@ -338,7 +395,7 @@ mod tests {
                 &valid,
                 &name(subject),
                 &der(0x30, &[ED25519, &public]),
-                &der(0xa3, &[&der(0x30, &[&extension])]),
+                &der(0xa3, &[&der(0x30, &[extensions])]),
             ],
         );
         let signature = der(3, &[&[0], &signer.sign(&body).to_bytes()]);
@@ -389,10 +446,14 @@ mod tests {
 
         /// A TLS server for `db.internal` that proves its certificate with `key`.
         fn serve(&self, key: &SigningKey) -> u16 {
+            let leaf = certificate("db.internal", &self.leaf, "Test CA", &self.ca, false);
+            Self::serve_certificate(leaf, key)
+        }
+
+        fn serve_certificate(leaf: Vec<u8>, key: &SigningKey) -> u16 {
             let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
             let private = PrivatePkcs8KeyDer::from(pkcs8(key)).into();
             let signer = provider.key_provider.load_private_key(private).unwrap();
-            let leaf = certificate("db.internal", &self.leaf, "Test CA", &self.ca, false);
             let certified = Arc::new(CertifiedKey::new(vec![leaf.into()], signer));
             let config = ServerConfig::builder_with_provider(provider)
                 .with_safe_default_protocol_versions()
@@ -475,6 +536,51 @@ mod tests {
             let stolen = answer("db.internal", port, mode, ca.clone()).unwrap_err();
             assert_eq!(stolen.step, Some("tls"), "{mode}");
         }
+        let _ = fs::remove_dir_all(&fixture.dir);
+    }
+
+    #[test]
+    fn a_self_signed_server_certificate_is_trusted_only_as_the_users_own_ca_file() {
+        let fixture = Fixture::new();
+        let key = &fixture.leaf;
+        let other = SigningKey::from_bytes(&[3; 32]);
+        let served = self_signed(key, "49");
+        let expired = self_signed(key, "21");
+        let own = fixture.pem("own.pem", "CERTIFICATE", &served);
+        let own_expired = fixture.pem("expired.pem", "CERTIFICATE", &expired);
+        // The same name and key, then the same name alone: neither is the served certificate.
+        let renewed = fixture.pem("renewed.pem", "CERTIFICATE", &self_signed(key, "48"));
+        let stranger = fixture.pem("other.pem", "CERTIFICATE", &self_signed(&other, "49"));
+        let outcome = |host: &str, port: u16, mode: &str, ca: &Option<String>| {
+            answer(host, port, mode, ca.clone()).map_err(|err| (err.step, err.fix))
+        };
+        let connected = Ok("ok".to_string());
+        let refused = |fix| Err((Some("tls"), Some(fix)));
+
+        let port = Fixture::serve_certificate(served.clone(), key);
+        let expired_port = Fixture::serve_certificate(expired, key);
+        let stolen_port = Fixture::serve_certificate(served, &other);
+        for mode in ["verify-full", "verify-ca"] {
+            assert_eq!(outcome("db.internal", port, mode, &own), connected);
+            for ca in [&renewed, &stranger, &None] {
+                let result = outcome("db.internal", port, mode, ca);
+                assert_eq!(result, refused("tls-untrusted"), "{mode} {ca:?}");
+            }
+            assert_eq!(
+                outcome("db.internal", expired_port, mode, &own_expired),
+                refused("tls-untrusted")
+            );
+            let stolen = outcome("db.internal", stolen_port, mode, &own).unwrap_err();
+            assert_eq!(stolen.0, Some("tls"), "{mode}");
+        }
+        assert_eq!(
+            outcome("other.internal", port, "verify-full", &own),
+            refused("tls-hostname")
+        );
+        assert_eq!(
+            outcome("other.internal", port, "verify-ca", &own),
+            connected
+        );
         let _ = fs::remove_dir_all(&fixture.dir);
     }
 
