@@ -99,6 +99,54 @@ describe('Go debugger IPC lifecycle', () => {
     });
   });
 
+  it('keeps the session when the only breakpoints cannot be set', async () => {
+    const owner = sender(51);
+    const started = (await handlers.get('debugger:go:start')?.(
+      { sender: owner },
+      {
+        tabId: 'go-tab',
+        fileName: 'main_test.go',
+        source: 'package main\n\nfunc main() {\n\tprintln(2)\n}\n',
+        breakpoints: [4],
+        watches: [],
+      }
+    )) as { kind: string; sessionId: string };
+    // The tab's own name would leave Go with nothing to build.
+    expect(started.kind).toBe('paused');
+    const sync = handlers.get('debugger:go:sync-breakpoints');
+    const synced = { kind: 'synced', sessionId: started.sessionId };
+    await expect(sync?.({ sender: owner }, started.sessionId, [2])).resolves.toEqual(synced);
+    await expect(sync?.({ sender: owner }, started.sessionId, [901, 902])).resolves.toEqual(synced);
+    await expect(
+      handlers.get('debugger:go:command')?.({ sender: owner }, started.sessionId, 'continue')
+    ).resolves.toMatchObject({ kind: 'finished', output: expect.stringContaining('result 2') });
+  });
+
+  it('reports a program stopped while it runs as stopped, not as a failure', async () => {
+    const owner = sender(61);
+    const started = (await handlers.get('debugger:go:start')?.(
+      { sender: owner },
+      {
+        tabId: 'go-tab',
+        fileName: 'main.go',
+        source: 'package main\nfunc main() {\n\tselect {}\n}\n',
+        breakpoints: [3],
+        watches: [],
+      }
+    )) as { sessionId: string };
+    const running = handlers.get('debugger:go:command')?.(
+      { sender: owner },
+      started.sessionId,
+      'continue'
+    );
+    await new Promise(resolve => setTimeout(resolve, 50));
+    const stopped = { kind: 'stopped', sessionId: started.sessionId };
+    await expect(
+      handlers.get('debugger:go:stop')?.({ sender: owner }, started.sessionId)
+    ).resolves.toEqual(stopped);
+    await expect(running).resolves.toEqual(stopped);
+  });
+
   it('pauses at entry with no breakpoints and rejects commands from a different owner', async () => {
     const owner = sender(41);
     const start = handlers.get('debugger:go:start');

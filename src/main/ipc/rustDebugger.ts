@@ -28,6 +28,7 @@ import {
   buildNativeRunnerEnv,
   combinedAllowlist,
 } from '../runners/nativeEnv';
+import { DapRefusedError } from '../debugger/dapClient';
 import { resolveCapabilityPath } from './projectCapabilities';
 import { typedHandle } from './typedHandle';
 import { onOwnerReset } from '../runners/ownerReset';
@@ -217,7 +218,7 @@ export function classifyRustDebuggerStartFailure(
   const message = error instanceof Error ? error.message : String(error);
   if (
     platform === 'darwin' &&
-    /initialized event timed out|launch timed out|transition timed out|developer mode|developer tools|operation not permitted|could not attach|not allowed to attach|attach failed/iu.test(
+    /initialized event timed out|launch timed out|developer mode|developer tools|operation not permitted|could not attach|not allowed to attach|attach failed/iu.test(
       message
     )
   ) {
@@ -397,7 +398,9 @@ async function runCommand(
     return await responseForTransition(record, await record.session.command(command), command);
   } catch (error) {
     const output = record.session.drainOutput();
+    const stopped = sessions.get(record.id) !== record;
     await removeRecord(record);
+    if (stopped) return { kind: 'stopped', sessionId: record.id };
     return errorResponse('command-failed', error instanceof Error ? error.message : String(error), output);
   }
 }
@@ -408,13 +411,13 @@ async function syncBreakpoints(
 ): Promise<RustDebuggerResponse> {
   const requested = normalizeBreakpoints(value);
   try {
-    const verified = await record.session.setBreakpoints(requested);
-    if (requested.length > 0 && verified.length === 0) {
-      throw new Error('LLDB did not verify any requested breakpoint');
-    }
-    record.breakpoints = new Set(verified);
+    record.breakpoints = new Set(await record.session.setBreakpoints(requested));
     return { kind: 'synced', sessionId: record.id };
   } catch (error) {
+    if (error instanceof DapRefusedError) {
+      record.breakpoints = new Set();
+      return { kind: 'synced', sessionId: record.id };
+    }
     await removeRecord(record);
     return errorResponse('command-failed', error instanceof Error ? error.message : String(error));
   }

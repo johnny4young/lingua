@@ -169,6 +169,7 @@ export class GoDebugSession {
       startAdapter: signal => launchDelveAdapter(options, signal),
       closeRequest: { command: 'terminate', arguments: { restart: false } },
       singleThreadCommands: true,
+      captureAdapterOutput: true,
       launchTimeoutMs: DELVE_LAUNCH_TIMEOUT_MS,
       commandTimeoutMs: DELVE_COMMAND_TIMEOUT_MS,
       maxOutputBytes: MAX_GO_DEBUG_OUTPUT_BYTES,

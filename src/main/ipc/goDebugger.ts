@@ -29,6 +29,7 @@ import {
 import { spawnNativeRun } from '../runners/spawnNativeRun';
 import { normalizeBoundedEnvMap } from '../runners/nativeRunRequest';
 import { buildTempGoMod, goProbeTimeoutMs, goToolchainFailure, goToolchainOverride } from '../runners/toolchainVersions';
+import { DapRefusedError } from '../debugger/dapClient';
 import { resolveCapabilityPath } from './projectCapabilities';
 import { typedHandle } from './typedHandle';
 import { onOwnerReset } from '../runners/ownerReset';
@@ -47,6 +48,9 @@ interface GoDebuggerRecord {
   pauseGeneration: number;
   watchGeneration: number;
 }
+
+/** Go skips or rejects some file names, such as main_test.go, so the tab's name is not used. */
+const STAGED_FILE_NAME = 'main.go';
 
 const sessions = new Map<string, GoDebuggerRecord>();
 const preparations = new DebuggerPreparationRegistry();
@@ -100,13 +104,6 @@ function normalizeProgramArgs(value: unknown): string[] {
     .filter((candidate): candidate is string => typeof candidate === 'string')
     .slice(0, MAX_GO_DEBUG_ARGS)
     .map(candidate => candidate.slice(0, MAX_GO_DEBUG_ARG_LENGTH));
-}
-
-function safeGoFileName(value: unknown): string {
-  const base = typeof value === 'string' ? path.basename(value) : 'main.go';
-  const safe = base.replace(/[^a-zA-Z0-9_.-]/gu, '_').slice(0, 120);
-  if (!safe || safe === '.' || safe === '..') return 'main.go';
-  return safe.toLowerCase().endsWith('.go') ? safe : `${safe}.go`;
 }
 
 async function approvedWorkingDirectory(
@@ -207,7 +204,7 @@ export function classifyGoDebuggerStartFailure(
   const message = error instanceof Error ? error.message : String(error);
   if (
     platform === 'darwin' &&
-    /initialized event timed out|launch timed out|transition timed out|developer mode|developer tools|operation not permitted|could not attach/iu.test(
+    /initialized event timed out|launch timed out|developer mode|developer tools|operation not permitted|could not attach/iu.test(
       message
     )
   ) {
@@ -275,7 +272,7 @@ async function startSession(owner: WebContents, rawRequest: unknown): Promise<Go
     preparation.setCleanupPath(tempDir);
     tempDir = await realpath(tempDir);
     signal.throwIfAborted();
-    const scriptPath = path.join(tempDir, safeGoFileName(request.fileName));
+    const scriptPath = path.join(tempDir, STAGED_FILE_NAME);
     await writeFile(scriptPath, request.source, { encoding: 'utf8', mode: 0o600, signal });
     signal.throwIfAborted();
 
@@ -374,7 +371,9 @@ async function runCommand(
     return await responseForTransition(record, await record.session.command(command), command);
   } catch (error) {
     const output = record.session.drainOutput();
+    const stopped = sessions.get(record.id) !== record;
     await removeRecord(record);
+    if (stopped) return { kind: 'stopped', sessionId: record.id };
     return errorResponse('command-failed', error instanceof Error ? error.message : String(error), output);
   }
 }
@@ -385,13 +384,13 @@ async function syncBreakpoints(
 ): Promise<GoDebuggerResponse> {
   const requested = normalizeBreakpoints(value);
   try {
-    const verified = await record.session.setBreakpoints(requested);
-    if (requested.length > 0 && verified.length === 0) {
-      throw new Error('Delve did not verify any requested breakpoint');
-    }
-    record.breakpoints = new Set(verified);
+    record.breakpoints = new Set(await record.session.setBreakpoints(requested));
     return { kind: 'synced', sessionId: record.id };
   } catch (error) {
+    if (error instanceof DapRefusedError) {
+      record.breakpoints = new Set();
+      return { kind: 'synced', sessionId: record.id };
+    }
     await removeRecord(record);
     return errorResponse('command-failed', error instanceof Error ? error.message : String(error));
   }
