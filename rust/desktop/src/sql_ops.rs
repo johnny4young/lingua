@@ -28,8 +28,8 @@ use crate::sql_engine::{
 };
 use crate::sql_import::{
     ENV_FILES, LINGUA_EXPORT_FORMAT, MAX_ENV_BYTES, MAX_IMPORT_BYTES, checked_candidates,
-    env_candidates, import_candidates, is_absolute_local_path, is_client_file, read_small_file,
-    sibling_file,
+    default_port_for, env_candidates, import_candidates, is_absolute_local_path, is_client_file,
+    read_small_file, sibling_file,
 };
 
 const CONNECTIONS_FILE: &str = "sql-connections.json";
@@ -39,6 +39,7 @@ const SECRET_IDS: &str = "secretIds";
 const SECRET_KINDS: [&str; 2] = ["database", "ssh"];
 /// Paid plans have no limit.
 const FREE_SAVED_CONNECTIONS: usize = 3;
+const INTROSPECT_BUDGET: Duration = Duration::from_secs(30);
 const MAX_ADHOC_CONNECTIONS: usize = 20;
 const MAX_SESSION_SECRETS: usize = 128;
 const MAX_TRUSTED_HOST_KEYS: usize = 256;
@@ -122,6 +123,11 @@ impl SqlService {
             mutation_lock: Mutex::new(()),
             runs: SqlRunManager::default(),
         }
+    }
+
+    /// The page went away: nothing can cancel or page its runs any more.
+    pub fn release_page(&self) {
+        self.runs.stop_runs();
     }
 
     pub fn stop_all(&self) {
@@ -700,7 +706,7 @@ impl SqlService {
     }
 
     fn pick_file(&self, _args: &[Value]) -> Value {
-        let Some(chosen) = self.dialogs.pick_file() else {
+        let Some(chosen) = self.dialogs.pick_any_file() else {
             return json!({ "canceled": true });
         };
         if self.sandbox.is_blocked_lexical_or_real(&chosen) {
@@ -885,18 +891,12 @@ impl SqlService {
             .and_then(Value::as_str)
             .unwrap_or("")
             .trim();
-        let port = match conn.get("port").and_then(Value::as_u64) {
-            Some(raw) => match valid_port(raw) {
-                Some(p) => p,
-                None => {
-                    return json!({
-                        "ok": false,
-                        "totalMs": started.elapsed().as_millis() as u64,
-                        "steps": [{ "id": "resolve", "status": "failed", "detail": "Port must be between 1 and 65535." }]
-                    });
-                }
-            },
-            None => default_port_for_engine(engine),
+        let Some(port) = conn["port"].as_u64().and_then(valid_port) else {
+            return json!({
+                "ok": false,
+                "totalMs": started.elapsed().as_millis() as u64,
+                "steps": [{ "id": "resolve", "status": "failed", "detail": "Port must be between 1 and 65535." }]
+            });
         };
         if host.is_empty() {
             return json!({
@@ -988,6 +988,12 @@ impl SqlService {
             return failed_sql_run("postgres", 0, "sql-error", "Invalid runId.", None);
         };
         let conn_id = args.get(1).and_then(Value::as_str).unwrap_or("");
+        // Registered before the work below, which can be slow, so Cancel reaches the run.
+        let run = if args.get(3).is_some_and(|o| o["forceReadOnly"] == true) {
+            self.runs.register(run_id, &format!("{conn_id}#xro"))
+        } else {
+            self.runs.register(run_id, conn_id)
+        };
         let Some(conn) = self.lookup_target(&json!({ "connectionId": conn_id })) else {
             return failed_sql_run(
                 "postgres",
@@ -1059,14 +1065,8 @@ impl SqlService {
                 (true, false) => SqliteAccess::ReadOnly,
                 (false, _) => SqliteAccess::ReadWrite,
             };
-            let session_id = if options.force_read_only {
-                format!("{conn_id}#xro")
-            } else {
-                conn_id.to_string()
-            };
             return self.runs.execute_sqlite(
-                run_id,
-                &session_id,
+                &run,
                 real_path,
                 sql.to_string(),
                 access,
@@ -1159,7 +1159,7 @@ impl SqlService {
             }
             let real_path = fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
             let driver = SqliteDriver::new(real_path, true);
-            return match driver.introspect(&req) {
+            return match driver.introspect(&req, Instant::now() + INTROSPECT_BUDGET) {
                 Ok(val) => val,
                 Err(err) => {
                     let mut out = json!({ "errorMessage": err.message });
@@ -1234,20 +1234,21 @@ impl SqlService {
                 kind: "table".to_string(),
                 signature: None,
             };
-            let detail_res = match driver.introspect(&detail_req) {
-                Ok(v) => v,
-                Err(err) => {
-                    let mut out = json!({
-                        "ok": false,
-                        "reason": "failed",
-                        "message": err.message,
-                    });
-                    if let Some(fix) = err.fix {
-                        out["fix"] = Value::String(fix.to_string());
+            let detail_res =
+                match driver.introspect(&detail_req, Instant::now() + INTROSPECT_BUDGET) {
+                    Ok(v) => v,
+                    Err(err) => {
+                        let mut out = json!({
+                            "ok": false,
+                            "reason": "failed",
+                            "message": err.message,
+                        });
+                        if let Some(fix) = err.fix {
+                            out["fix"] = Value::String(fix.to_string());
+                        }
+                        return out;
                     }
-                    return out;
-                }
-            };
+                };
             let Some(table) =
                 row_edit_table_from_detail("sqlite", schema, table_name, &detail_res["detail"])
             else {
@@ -1318,7 +1319,7 @@ impl SqlService {
                 "error": "unreadable",
             });
         };
-        let Some(chosen) = self.dialogs.pick_file() else {
+        let Some(chosen) = self.dialogs.pick_any_file() else {
             return json!({ "canceled": true });
         };
         if !self.import_readable(source, &chosen) {
@@ -1372,10 +1373,7 @@ impl SqlService {
             let Some(bytes) = read_small_file(&resolved.absolute_path, MAX_ENV_BYTES) else {
                 continue;
             };
-            let Ok(text) = std::str::from_utf8(&bytes) else {
-                continue;
-            };
-            let (mut f, s) = env_candidates(text, file);
+            let (mut f, s) = env_candidates(&String::from_utf8_lossy(&bytes), file);
             found.append(&mut f);
             skipped += s;
         }
@@ -1432,11 +1430,17 @@ fn extract_file_db_path(conn: &Value) -> &str {
 const MAX_FILE_PATH_LEN: usize = 4_096;
 const MAX_HOST_LEN: usize = 253;
 const MAX_IDENT_LEN: usize = 128;
+const MAX_NAME_LEN: usize = 80;
 const MAX_GROUP_LEN: usize = 60;
+
+/// Length as the renderer counts it.
+fn utf16_len(s: &str) -> usize {
+    s.encode_utf16().count()
+}
 
 fn is_valid_file_path(s: &str) -> bool {
     !s.is_empty()
-        && s.len() <= MAX_FILE_PATH_LEN
+        && utf16_len(s) <= MAX_FILE_PATH_LEN
         && is_absolute_local_path(s)
         && !s.bytes().any(|b| b <= 0x1F)
 }
@@ -1490,17 +1494,6 @@ fn is_http_engine(engine: &str) -> bool {
 
 fn valid_port(port: u64) -> Option<u16> {
     (1..=65_535).contains(&port).then_some(port as u16)
-}
-
-fn default_port_for_engine(engine: &str) -> u16 {
-    match engine {
-        "postgres" => 5432,
-        "mysql" => 3306,
-        "sqlserver" => 1433,
-        "clickhouse" => 8443,
-        "libsql" | "neon" | "d1" => 443,
-        _ => 5432,
-    }
 }
 
 fn is_broad_mount_root(path: &Path) -> bool {
@@ -1572,7 +1565,14 @@ pub(crate) fn sanitize_connection_draft(draft: &Map<String, Value>) -> Option<Ma
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .unwrap_or("Connection");
-    let name = &name[..name.floor_char_boundary(name.len().min(80))];
+    let mut units = 0;
+    let name: String = name
+        .chars()
+        .take_while(|ch| {
+            units += ch.len_utf16();
+            units <= MAX_NAME_LEN
+        })
+        .collect();
 
     let read_only = match draft.get("readOnly") {
         None | Some(Value::Null) => true,
@@ -1592,7 +1592,7 @@ pub(crate) fn sanitize_connection_draft(draft: &Map<String, Value>) -> Option<Ma
             let trimmed = s.trim();
             if trimmed.is_empty() {
                 None
-            } else if trimmed.len() <= MAX_GROUP_LEN {
+            } else if utf16_len(trimmed) <= MAX_GROUP_LEN {
                 Some(trimmed.to_string())
             } else {
                 return None;
@@ -1613,7 +1613,7 @@ pub(crate) fn sanitize_connection_draft(draft: &Map<String, Value>) -> Option<Ma
 
     let mut out = Map::new();
     out.insert("engine".to_string(), Value::String(engine.to_string()));
-    out.insert("name".to_string(), Value::String(name.to_string()));
+    out.insert("name".to_string(), Value::String(name));
     out.insert("readOnly".to_string(), Value::Bool(read_only));
     if let Some(e) = env_val {
         out.insert("env".to_string(), Value::String(e));
@@ -1699,13 +1699,6 @@ pub(crate) fn sanitize_connection_draft(draft: &Map<String, Value>) -> Option<Ma
         Value::String(password_mode.to_string()),
     );
 
-    if let Some(raw_port) = draft.get("port")
-        && !raw_port.is_null()
-    {
-        let port = valid_port(raw_port.as_u64()?)?;
-        out.insert("port".to_string(), json!(port));
-    }
-
     if engine != "libsql" {
         for key in ["database", "user"] {
             match draft.get(key) {
@@ -1713,7 +1706,7 @@ pub(crate) fn sanitize_connection_draft(draft: &Map<String, Value>) -> Option<Ma
                 Some(Value::String(s)) => {
                     let trimmed = s.trim();
                     if !trimmed.is_empty() {
-                        if trimmed.len() > MAX_IDENT_LEN {
+                        if utf16_len(trimmed) > MAX_IDENT_LEN {
                             return None;
                         }
                         out.insert(key.to_string(), Value::String(trimmed.to_string()));
@@ -1724,35 +1717,48 @@ pub(crate) fn sanitize_connection_draft(draft: &Map<String, Value>) -> Option<Ma
         }
     }
 
-    if let Some(ssl_val) = draft.get("ssl")
-        && !ssl_val.is_null()
-    {
-        let ssl = ssl_val.as_object()?;
-        let mode = ssl.get("mode").and_then(Value::as_str).filter(|m| {
-            matches!(
-                *m,
-                "disable" | "prefer" | "require" | "verify-ca" | "verify-full"
-            )
-        })?;
-        let mut clean_ssl = Map::new();
-        clean_ssl.insert("mode".to_string(), Value::String(mode.to_string()));
-        for k in ["caPath", "certPath", "keyPath"] {
-            match ssl.get(k) {
-                None | Some(Value::Null) => {}
-                Some(Value::String(s)) => {
-                    let trimmed = s.trim();
-                    if !trimmed.is_empty() {
-                        if !is_valid_file_path(trimmed) {
-                            return None;
+    let ssl = match draft.get("ssl").filter(|ssl| !ssl.is_null()) {
+        Some(ssl_val) if engine != "neon" => {
+            let ssl = ssl_val.as_object()?;
+            let mode = ssl.get("mode").and_then(Value::as_str).filter(|m| {
+                matches!(
+                    *m,
+                    "disable" | "prefer" | "require" | "verify-ca" | "verify-full"
+                )
+            })?;
+            let mut clean_ssl = Map::new();
+            clean_ssl.insert("mode".to_string(), Value::String(mode.to_string()));
+            for k in ["caPath", "certPath", "keyPath"] {
+                match ssl.get(k) {
+                    None | Some(Value::Null) => {}
+                    Some(Value::String(s)) => {
+                        let trimmed = s.trim();
+                        if !trimmed.is_empty() {
+                            if !is_valid_file_path(trimmed) {
+                                return None;
+                            }
+                            clean_ssl.insert(k.to_string(), Value::String(trimmed.to_string()));
                         }
-                        clean_ssl.insert(k.to_string(), Value::String(trimmed.to_string()));
                     }
+                    _ => return None,
                 }
-                _ => return None,
+            }
+            // TLS is on or off for libSQL.
+            if engine == "libsql" {
+                json!({ "mode": if mode == "disable" { mode } else { "verify-full" } })
+            } else {
+                Value::Object(clean_ssl)
             }
         }
-        out.insert("ssl".to_string(), Value::Object(clean_ssl));
-    }
+        _ => json!({ "mode": "verify-full" }),
+    };
+    // Neon is always its HTTPS API, whatever port a pasted Postgres URL named.
+    let port = match draft.get("port") {
+        Some(raw) if engine != "neon" && !raw.is_null() => valid_port(raw.as_u64()?)?,
+        _ => default_port_for(engine, ssl["mode"].as_str()?),
+    };
+    out.insert("port".to_string(), json!(port));
+    out.insert("ssl".to_string(), ssl);
 
     if !is_http_engine(engine)
         && let Some(ssh_val) = draft.get("ssh")
@@ -1769,7 +1775,7 @@ pub(crate) fn sanitize_connection_draft(draft: &Map<String, Value>) -> Option<Ma
             .get("user")
             .and_then(Value::as_str)
             .map(str::trim)
-            .filter(|s| !s.is_empty() && s.len() <= MAX_IDENT_LEN)?;
+            .filter(|s| !s.is_empty() && utf16_len(s) <= MAX_IDENT_LEN)?;
         let auth = ssh
             .get("auth")
             .and_then(Value::as_str)
@@ -1841,7 +1847,7 @@ pub(crate) fn sanitize_connection_draft(draft: &Map<String, Value>) -> Option<Ma
                     .get("user")
                     .and_then(Value::as_str)
                     .map(str::trim)
-                    .filter(|s| !s.is_empty() && s.len() <= MAX_IDENT_LEN)?;
+                    .filter(|s| !s.is_empty() && utf16_len(s) <= MAX_IDENT_LEN)?;
                 clean_jumps.push(json!({ "host": jh, "port": jp, "user": ju }));
             }
             if !clean_jumps.is_empty() {
@@ -1889,7 +1895,16 @@ fn read_connections(user_data_dir: &Path) -> Result<Option<Vec<Value>>, String> 
                 .filter_map(|item| {
                     let obj = item.as_object()?;
                     let id = obj.get("id").and_then(Value::as_str)?.to_string();
-                    let mut clean = sanitize_connection_draft(obj)?;
+                    let mut draft = obj.clone();
+                    if obj
+                        .get("engine")
+                        .and_then(Value::as_str)
+                        .is_some_and(is_file_engine)
+                    {
+                        // Earlier builds stored a mode for files, which have no password.
+                        draft.remove("passwordMode");
+                    }
+                    let mut clean = sanitize_connection_draft(&draft)?;
                     clean.insert("version".to_string(), json!(1));
                     let own = format!("db.{id}.");
                     let refs: Map<String, Value> = SECRET_KINDS
@@ -3240,12 +3255,150 @@ Match host other
         let _ = fs::remove_dir_all(&user_data);
     }
 
+    #[test]
+    fn field_limits_count_characters_and_keep_records_from_earlier_builds() {
+        let user_data = env::temp_dir().join(format!("lingua-sql-cap-{}", generate_uuid_v4()));
+        fs::create_dir_all(&user_data).unwrap();
+        let group = "\u{65e5}".repeat(40);
+        let stored = json!({ "version": 1, "connections": [
+            { "id": "c_group", "engine": "postgres", "name": "\u{436}".repeat(60), "group": group,
+              "host": "db.example.com", "user": "\u{436}".repeat(100), "passwordMode": "none" },
+            { "id": "c_file", "engine": "sqlite", "name": "File", "path": "/data/app.sqlite",
+              "passwordMode": "session" },
+        ]});
+        fs::write(user_data.join(CONNECTIONS_FILE), stored.to_string()).unwrap();
+        let svc = free_service(&user_data);
+        let saved = svc
+            .handle_invoke("sql-db:save", &[postgres("Third")])
+            .unwrap()
+            .unwrap();
+        assert_eq!(saved["ok"], true, "{saved}");
+        let kept = read_connections(&user_data).unwrap().unwrap();
+        assert_eq!(kept.len(), 3);
+        assert_eq!(kept[0]["group"], json!(group));
+        assert_eq!(kept[0]["name"], json!("\u{436}".repeat(60)));
+        assert_eq!(kept[1]["passwordMode"], "none");
+        let _ = fs::remove_dir_all(&user_data);
+    }
+
+    #[test]
+    fn drafts_take_the_tls_and_port_defaults_of_the_electron_app() {
+        let clean = |draft: Value| {
+            let out = sanitize_connection_draft(draft.as_object().unwrap()).unwrap();
+            (out["ssl"]["mode"].clone(), out["port"].clone())
+        };
+        let neon = json!({ "engine": "neon", "name": "N", "host": "ep-a.eu.neon.tech", "port": 5432, "ssl": { "mode": "disable" } });
+        assert_eq!(clean(neon), (json!("verify-full"), json!(443)));
+        let postgres = json!({ "engine": "postgres", "name": "P", "host": "db.example.com" });
+        assert_eq!(clean(postgres), (json!("verify-full"), json!(5432)));
+        let libsql = json!({ "engine": "libsql", "name": "L", "host": "db.example.com", "ssl": { "mode": "prefer" } });
+        assert_eq!(clean(libsql), (json!("verify-full"), json!(443)));
+    }
+
+    #[test]
+    fn a_cancel_reaches_a_run_that_has_not_started_its_statement() {
+        let root = env::temp_dir().join(format!("lingua-sql-early-{}", generate_uuid_v4()));
+        let user_data = root.join("userdata");
+        fs::create_dir_all(&user_data).unwrap();
+        let path = root.join("app.sqlite");
+        rusqlite::Connection::open(&path)
+            .unwrap()
+            .execute_batch("CREATE TABLE t (id)")
+            .unwrap();
+        let svc = free_service(&user_data);
+        let draft = json!({ "engine": "sqlite", "name": "Db", "path": path, "readOnly": false, "passwordMode": "none" });
+        let saved = svc.handle_invoke("sql-db:save", &[draft]).unwrap().unwrap();
+        let args = |sql: &str| {
+            [
+                json!("early"),
+                saved["connection"]["id"].clone(),
+                json!(sql),
+                json!({ "timeoutMs": 5000 }),
+            ]
+        };
+        thread::scope(|scope| {
+            // Holding the catalog stops the run at its connection lookup.
+            let catalog = svc.saved_connections.lock().unwrap();
+            let run = scope.spawn(|| svc.execute(&args("INSERT INTO t VALUES (1)")));
+            let deadline = Instant::now() + Duration::from_secs(3);
+            let mut cancelled = false;
+            while !cancelled && Instant::now() < deadline {
+                cancelled = svc.cancel(&[json!("early")])["cancelled"] == true;
+            }
+            drop(catalog);
+            assert_eq!(run.join().unwrap()["status"], "cancelled");
+        });
+        assert_eq!(svc.execute(&args("SELECT * FROM t"))["rowCount"], 0);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_reloaded_page_ends_its_runs_and_keeps_the_sessions() {
+        let root = env::temp_dir().join(format!("lingua-sql-page-{}", generate_uuid_v4()));
+        let user_data = root.join("userdata");
+        fs::create_dir_all(&user_data).unwrap();
+        let path = root.join("app.sqlite");
+        rusqlite::Connection::open(&path).unwrap();
+        let svc = free_service(&user_data);
+        let draft = json!({ "engine": "sqlite", "name": "Db", "path": path, "readOnly": false, "passwordMode": "none" });
+        let saved = svc.handle_invoke("sql-db:save", &[draft]).unwrap().unwrap();
+        let run = |sql: &str| {
+            svc.execute(&[
+                json!("page"),
+                saved["connection"]["id"].clone(),
+                json!(sql),
+                json!({ "timeoutMs": 60000 }),
+            ])
+        };
+        run("CREATE TEMP TABLE kept (x)");
+        let numbers =
+            "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n) SELECT x FROM n";
+        assert_eq!(run(numbers)["hasMore"], true);
+        svc.release_page();
+        let fetched = svc.fetch(&[json!("page"), json!(1), json!(1024)]);
+        assert_eq!(fetched["closed"], true, "{fetched}");
+        assert_eq!(run("SELECT * FROM kept")["status"], "success");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn env_import_reads_files_that_are_not_utf8() {
+        let root = env::temp_dir().join(format!("lingua-sql-enc-{}", generate_uuid_v4()));
+        let user_data = root.join("userdata");
+        let project = root.join("project");
+        fs::create_dir_all(&user_data).unwrap();
+        fs::create_dir_all(&project).unwrap();
+        let url = "DATABASE_URL=postgres://u@db.example.com/app\n";
+        fs::write(
+            project.join(".env"),
+            [b"# contrase\xf1a\n", url.as_bytes()].concat(),
+        )
+        .unwrap();
+        fs::write(project.join(".env.local"), format!("\u{feff}{url}")).unwrap();
+        let sandbox = Arc::new(FsSandbox::new(&user_data));
+        let (root_id, _) = sandbox.mint_root(&project);
+        let svc = SqlService::new(
+            user_data.clone(),
+            sandbox,
+            Arc::new(FixedFileDialog(root.clone())),
+            free_license(&user_data),
+            Arc::new(SecretVault::session_only()),
+        );
+        let res = svc.import_env(&[json!(root_id)]);
+        assert_eq!(res["found"].as_array().unwrap().len(), 2, "{res}");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// A dialog whose code-file picker hides everything a database needs.
     struct FixedFileDialog(PathBuf);
     impl DialogBackend for FixedFileDialog {
         fn pick_directory(&self) -> Option<PathBuf> {
             None
         }
         fn pick_file(&self) -> Option<PathBuf> {
+            None
+        }
+        fn pick_any_file(&self) -> Option<PathBuf> {
             Some(self.0.clone())
         }
         fn save_file(&self, _default_name: &str, _default_dir: Option<&Path>) -> Option<PathBuf> {
@@ -3270,6 +3423,7 @@ Match host other
         let invalid_drafts = [
             // UNC path (Windows SMB/NTLM leak vector)
             json!({ "engine": "sqlite", "name": "Unc", "path": r"\\attacker.example\share\db.sqlite", "passwordMode": "none" }),
+            json!({ "engine": "sqlite", "name": "MixedUnc", "path": r"/\attacker.example\share\db.sqlite", "passwordMode": "none" }),
             // Relative path
             json!({ "engine": "sqlite", "name": "Rel", "path": "relative.sqlite", "passwordMode": "none" }),
             // Blocked path
@@ -3347,6 +3501,7 @@ Match host other
             .unwrap();
         assert!(res.get("error").is_none(), "{res}");
         assert_eq!(res["found"].as_array().unwrap().len(), 1, "{res}");
+        assert_eq!(svc.pick_file(&[json!("sqlite")])["canceled"], false);
 
         let _ = fs::remove_dir_all(&root);
     }

@@ -307,7 +307,7 @@ impl RunnerService {
             "rust" => &["rustc", "rustc.exe"],
             _ => return json!({ "status": "canceled" }),
         };
-        let Some(chosen) = self.dialogs.pick_executable() else {
+        let Some(chosen) = self.dialogs.pick_any_file() else {
             return json!({ "status": "canceled" });
         };
         // Standard system toolchain paths (`/usr/local/go/bin/go`, `C:\Program Files\Go\bin\go.exe`)

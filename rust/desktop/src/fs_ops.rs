@@ -88,7 +88,7 @@ pub struct ThreeWayDialogCopy {
 pub trait DialogBackend: Send + Sync {
     fn pick_directory(&self) -> Option<PathBuf>;
     fn pick_file(&self) -> Option<PathBuf>;
-    fn pick_executable(&self) -> Option<PathBuf> {
+    fn pick_any_file(&self) -> Option<PathBuf> {
         self.pick_file()
     }
     fn save_file(&self, default_name: &str, default_dir: Option<&Path>) -> Option<PathBuf>;
@@ -225,7 +225,7 @@ impl DialogBackend for NativeDialogBackend {
         .flatten()
     }
 
-    fn pick_executable(&self) -> Option<PathBuf> {
+    fn pick_any_file(&self) -> Option<PathBuf> {
         self.run_on_ui(|| rfd::FileDialog::new().pick_file())
             .flatten()
     }

@@ -8,9 +8,11 @@ use std::sync::{Arc, Condvar, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use rusqlite::config::DbConfig;
+use rusqlite::fallible_iterator::FallibleIterator;
 use rusqlite::hooks::{AuthAction, Authorization};
 use rusqlite::types::ValueRef;
-use rusqlite::{Connection, InterruptHandle, OpenFlags, params_from_iter};
+use rusqlite::{Batch, Connection, InterruptHandle, OpenFlags, Statement, params_from_iter};
 use serde_json::{Map, Number, Value, json};
 
 use crate::fs_ops::base64_encode;
@@ -95,6 +97,20 @@ impl SqlDriverError {
     }
 }
 
+impl From<rusqlite::Error> for SqlDriverError {
+    fn from(err: rusqlite::Error) -> Self {
+        if is_interrupted(&err) {
+            Self::timed_out()
+        } else {
+            Self::sql(err.to_string())
+        }
+    }
+}
+
+fn is_interrupted(err: &rusqlite::Error) -> bool {
+    err.sqlite_error_code() == Some(rusqlite::ErrorCode::OperationInterrupted)
+}
+
 #[derive(Debug, Clone)]
 pub enum RowEditFailure {
     Conflict { change: usize, touched: u64 },
@@ -132,13 +148,40 @@ pub struct SqlEditError {
     pub edit: Option<RowEditFailure>,
 }
 
+impl From<RowEditFailure> for SqlEditError {
+    fn from(failure: RowEditFailure) -> Self {
+        Self {
+            message: failure.message(),
+            fix: None,
+            edit: Some(failure),
+        }
+    }
+}
+
+impl From<rusqlite::Error> for SqlEditError {
+    fn from(err: rusqlite::Error) -> Self {
+        if is_interrupted(&err) {
+            return RowEditFailure::TooSlow.into();
+        }
+        Self {
+            message: err.to_string(),
+            fix: None,
+            edit: None,
+        }
+    }
+}
+
 // ------------------------------------------------------------- SqlDriver
 
 /// Abstraction implemented by each database engine (SQLite here; remote
 /// drivers in follow-up slices plug directly into this contract).
 pub trait SqlDriver: Send + Sync {
     fn version(&self) -> Result<String, SqlDriverError>;
-    fn introspect(&self, request: &SqlIntrospectRequest) -> Result<Value, SqlDriverError>;
+    fn introspect(
+        &self,
+        request: &SqlIntrospectRequest,
+        deadline: Instant,
+    ) -> Result<Value, SqlDriverError>;
     fn apply_edits(
         &self,
         statements: &[RowEditStatement],
@@ -1490,8 +1533,11 @@ impl SqliteDriver {
         Self { path, read_only }
     }
 
-    fn open(&self, read_only: bool) -> Result<Connection, SqlDriverError> {
-        open_sqlite_connection(&self.path, read_only)
+    /// Opens the file; statements still running at `deadline` are interrupted.
+    fn open_until(&self, read_only: bool, deadline: Instant) -> Result<Connection, SqlDriverError> {
+        let mut conn = open_sqlite_connection(&self.path, read_only)?;
+        conn.progress_handler(1000, Some(move || Instant::now() >= deadline))?;
+        Ok(conn)
     }
 }
 
@@ -1517,6 +1563,14 @@ pub fn open_sqlite_connection(path: &Path, read_only: bool) -> Result<Connection
     };
     let mut conn = Connection::open_with_flags(path, flags)
         .map_err(|e| SqlDriverError::file(e.to_string(), "file-unreadable"))?;
+    // As in node:sqlite, a misspelled quoted name is an error rather than a string.
+    for fallback in [
+        DbConfig::SQLITE_DBCONFIG_DQS_DML,
+        DbConfig::SQLITE_DBCONFIG_DQS_DDL,
+    ] {
+        conn.set_db_config(fallback, false)
+            .map_err(|e| SqlDriverError::file(e.to_string(), "file-unreadable"))?;
+    }
     conn.authorizer(Some(|ctx: rusqlite::hooks::AuthContext<'_>| {
         if matches!(ctx.action, AuthAction::Attach { .. }) {
             Authorization::Deny
@@ -1526,6 +1580,33 @@ pub fn open_sqlite_connection(path: &Path, read_only: bool) -> Result<Connection
     }))
     .map_err(|e| SqlDriverError::file(e.to_string(), "file-unreadable"))?;
     Ok(conn)
+}
+
+/// Prepares the one statement in `sql`. `Connection::prepare` recurses once per
+/// statement, so a long script would overflow the stack.
+fn prepare_one<'c>(conn: &'c Connection, sql: &str) -> rusqlite::Result<Statement<'c>> {
+    let mut batch = Batch::new(conn, sql);
+    let first = batch.next()?.ok_or(rusqlite::Error::Empty)?;
+    match batch.next()? {
+        None => Ok(first),
+        Some(_) => Err(rusqlite::Error::MultipleStatement),
+    }
+}
+
+/// Which file a path names, so a replaced one is noticed. Windows keeps an
+/// open database from being replaced.
+fn file_identity(path: &Path) -> Option<(u64, u64)> {
+    let meta = std::fs::metadata(path).ok()?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        Some((meta.dev(), meta.ino()))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = meta;
+        Some((0, 0))
+    }
 }
 
 pub fn sqlite_column_type(declared: Option<&str>) -> String {
@@ -1575,15 +1656,17 @@ fn sqlite_cell_to_json(val: ValueRef<'_>) -> Value {
 
 impl SqlDriver for SqliteDriver {
     fn version(&self) -> Result<String, SqlDriverError> {
-        let conn = self.open(self.read_only)?;
-        let ver: String = conn
-            .query_row("SELECT sqlite_version()", [], |r| r.get(0))
-            .map_err(|e| SqlDriverError::sql(e.to_string()))?;
+        let conn = open_sqlite_connection(&self.path, self.read_only)?;
+        let ver: String = conn.query_row("SELECT sqlite_version()", [], |r| r.get(0))?;
         Ok(format!("SQLite {ver}"))
     }
 
-    fn introspect(&self, request: &SqlIntrospectRequest) -> Result<Value, SqlDriverError> {
-        let conn = self.open(true)?;
+    fn introspect(
+        &self,
+        request: &SqlIntrospectRequest,
+        deadline: Instant,
+    ) -> Result<Value, SqlDriverError> {
+        let conn = self.open_until(true, deadline)?;
         match request {
             SqlIntrospectRequest::Schemas => {
                 let objects: i64 = conn
@@ -1591,8 +1674,7 @@ impl SqlDriver for SqliteDriver {
                         "SELECT COUNT(*) FROM sqlite_master WHERE type IN ('table','view') AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\'",
                         [],
                         |r| r.get(0),
-                    )
-                    .map_err(|e| SqlDriverError::sql(e.to_string()))?;
+                    )?;
                 Ok(json!({
                     "schemas": [{ "name": "main", "objects": objects.max(0) as u64 }]
                 }))
@@ -1605,15 +1687,13 @@ impl SqlDriver for SqliteDriver {
                     .prepare(&format!(
                         "SELECT type AS kind, name FROM sqlite_master WHERE type IN ('table','view') AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\' ORDER BY type, name LIMIT {}",
                         MAX_INTROSPECT_OBJECTS + 1
-                    ))
-                    .map_err(|e| SqlDriverError::sql(e.to_string()))?;
-                let rows = stmt
-                    .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
-                    .map_err(|e| SqlDriverError::sql(e.to_string()))?;
+                    ))?;
+                let rows =
+                    stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
                 let mut objects = Vec::new();
                 let mut truncated = false;
                 for item in rows {
-                    let (kind, name) = item.map_err(|e| SqlDriverError::sql(e.to_string()))?;
+                    let (kind, name) = item?;
                     if objects.len() >= MAX_INTROSPECT_OBJECTS {
                         truncated = true;
                         break;
@@ -1630,21 +1710,18 @@ impl SqlDriver for SqliteDriver {
                     .prepare(&format!(
                         "SELECT m.name AS tbl, p.name AS name, p.type AS type FROM sqlite_master m JOIN pragma_table_info(m.name) p WHERE m.type IN ('table','view') AND m.name NOT LIKE 'sqlite\\_%' ESCAPE '\\' ORDER BY m.name, p.cid LIMIT {}",
                         MAX_INTROSPECT_COLUMNS + 1
+                    ))?;
+                let rows = stmt.query_map([], |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, Option<String>>(2)?,
                     ))
-                    .map_err(|e| SqlDriverError::sql(e.to_string()))?;
-                let rows = stmt
-                    .query_map([], |r| {
-                        Ok((
-                            r.get::<_, String>(0)?,
-                            r.get::<_, String>(1)?,
-                            r.get::<_, Option<String>>(2)?,
-                        ))
-                    })
-                    .map_err(|e| SqlDriverError::sql(e.to_string()))?;
+                })?;
                 let mut columns = Vec::new();
                 let mut truncated = false;
                 for item in rows {
-                    let (tbl, name, ty) = item.map_err(|e| SqlDriverError::sql(e.to_string()))?;
+                    let (tbl, name, ty) = item?;
                     if columns.len() >= MAX_INTROSPECT_COLUMNS {
                         truncated = true;
                         break;
@@ -1669,21 +1746,17 @@ impl SqlDriver for SqliteDriver {
                 let mut fk_stmt = conn
                     .prepare(
                         "SELECT [from] AS col, [table] AS ref_table, [to] AS ref_column FROM pragma_foreign_key_list(?1)",
-                    )
-                    .map_err(|e| SqlDriverError::sql(e.to_string()))?;
+                    )?;
                 let mut references: HashMap<String, Value> = HashMap::new();
-                let fk_rows = fk_stmt
-                    .query_map([name.as_str()], |r| {
-                        Ok((
-                            r.get::<_, String>(0)?,
-                            r.get::<_, String>(1)?,
-                            r.get::<_, Option<String>>(2)?,
-                        ))
-                    })
-                    .map_err(|e| SqlDriverError::sql(e.to_string()))?;
+                let fk_rows = fk_stmt.query_map([name.as_str()], |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, Option<String>>(2)?,
+                    ))
+                })?;
                 for fk in fk_rows {
-                    let (col, ref_table, ref_col) =
-                        fk.map_err(|e| SqlDriverError::sql(e.to_string()))?;
+                    let (col, ref_table, ref_col) = fk?;
                     references.insert(
                         col,
                         json!({
@@ -1697,23 +1770,19 @@ impl SqlDriver for SqliteDriver {
                 let mut col_stmt = conn
                     .prepare(
                         "SELECT name, type, \"notnull\" AS not_null, dflt_value AS dflt, pk FROM pragma_table_info(?1) ORDER BY cid",
-                    )
-                    .map_err(|e| SqlDriverError::sql(e.to_string()))?;
-                let col_rows = col_stmt
-                    .query_map([name.as_str()], |r| {
-                        Ok((
-                            r.get::<_, String>(0)?,
-                            r.get::<_, Option<String>>(1)?,
-                            r.get::<_, i64>(2)?,
-                            r.get::<_, Option<String>>(3)?,
-                            r.get::<_, i64>(4)?,
-                        ))
-                    })
-                    .map_err(|e| SqlDriverError::sql(e.to_string()))?;
+                    )?;
+                let col_rows = col_stmt.query_map([name.as_str()], |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, Option<String>>(1)?,
+                        r.get::<_, i64>(2)?,
+                        r.get::<_, Option<String>>(3)?,
+                        r.get::<_, i64>(4)?,
+                    ))
+                })?;
                 let mut columns = Vec::new();
                 for col in col_rows {
-                    let (col_name, ty, not_null, dflt, pk) =
-                        col.map_err(|e| SqlDriverError::sql(e.to_string()))?;
+                    let (col_name, ty, not_null, dflt, pk) = col?;
                     let mut entry = Map::new();
                     entry.insert("name".to_string(), Value::String(col_name.clone()));
                     entry.insert(
@@ -1739,23 +1808,19 @@ impl SqlDriver for SqliteDriver {
                 let mut idx_stmt = conn
                     .prepare(
                         "SELECT l.name AS name, l.\"unique\" AS uniq, l.origin AS origin, i.name AS col FROM pragma_index_list(?1) l JOIN pragma_index_info(l.name) i ORDER BY l.name, i.seqno",
-                    )
-                    .map_err(|e| SqlDriverError::sql(e.to_string()))?;
-                let idx_rows = idx_stmt
-                    .query_map([name.as_str()], |r| {
-                        Ok((
-                            r.get::<_, String>(0)?,
-                            r.get::<_, i64>(1)?,
-                            r.get::<_, String>(2)?,
-                            r.get::<_, Option<String>>(3)?,
-                        ))
-                    })
-                    .map_err(|e| SqlDriverError::sql(e.to_string()))?;
+                    )?;
+                let idx_rows = idx_stmt.query_map([name.as_str()], |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, i64>(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, Option<String>>(3)?,
+                    ))
+                })?;
                 let mut idx_order: Vec<String> = Vec::new();
                 let mut idx_map: HashMap<String, (Vec<String>, bool, bool)> = HashMap::new();
                 for row in idx_rows {
-                    let (idx_name, uniq, origin, col) =
-                        row.map_err(|e| SqlDriverError::sql(e.to_string()))?;
+                    let (idx_name, uniq, origin, col) = row?;
                     let entry = idx_map.entry(idx_name.clone()).or_insert_with(|| {
                         idx_order.push(idx_name);
                         (Vec::new(), uniq == 1, origin == "pk")
@@ -1804,70 +1869,48 @@ impl SqlDriver for SqliteDriver {
                 edit: None,
             });
         }
-        let conn = self.open(false).map_err(|e| SqlEditError {
+        let mut conn = self.open_until(false, deadline).map_err(|e| SqlEditError {
             message: e.message,
             fix: e.fix,
             edit: None,
         })?;
         let _ = conn.busy_timeout(Duration::from_millis(EDIT_LOCK_WAIT_MS));
-        conn.execute_batch("BEGIN IMMEDIATE")
-            .map_err(|e| SqlEditError {
-                message: e.to_string(),
-                fix: None,
-                edit: None,
-            })?;
-        let rollback = |c: &Connection| {
-            if !c.is_autocommit() {
-                let _ = c.execute_batch("ROLLBACK");
-            }
-        };
-        for (index, stmt) in statements.iter().enumerate() {
-            if Instant::now() > deadline {
-                rollback(&conn);
-                let failure = RowEditFailure::TooSlow;
-                return Err(SqlEditError {
-                    message: failure.message(),
-                    fix: None,
-                    edit: Some(failure),
-                });
-            }
-            let touched = match conn
-                .prepare(&stmt.sql)
-                .and_then(|mut s| s.execute(params_from_iter(stmt.params.iter())))
-            {
-                Ok(n) => n as u64,
-                Err(e) => {
-                    rollback(&conn);
-                    return Err(SqlEditError {
-                        message: e.to_string(),
-                        fix: None,
-                        edit: None,
-                    });
-                }
-            };
-            if touched != 1 {
-                rollback(&conn);
-                let failure = RowEditFailure::Conflict {
-                    change: index + 1,
-                    touched,
-                };
-                return Err(SqlEditError {
-                    message: failure.message(),
-                    fix: None,
-                    edit: Some(failure),
-                });
-            }
+        conn.execute_batch("BEGIN IMMEDIATE")?;
+        let applied = apply_in_transaction(&conn, statements, deadline);
+        // SQLite may already have rolled back, after a full disk for one.
+        if applied.is_err() && !conn.is_autocommit() {
+            let _ = conn.progress_handler(0, None::<fn() -> bool>);
+            let _ = conn.execute_batch("ROLLBACK");
         }
-        if let Err(e) = conn.execute_batch("COMMIT") {
-            rollback(&conn);
-            return Err(SqlEditError {
-                message: e.to_string(),
-                fix: None,
-                edit: None,
-            });
-        }
-        Ok(statements.len())
+        applied
     }
+}
+
+fn apply_in_transaction(
+    conn: &Connection,
+    statements: &[RowEditStatement],
+    deadline: Instant,
+) -> Result<usize, SqlEditError> {
+    let in_time = || {
+        if Instant::now() < deadline {
+            Ok(())
+        } else {
+            Err(RowEditFailure::TooSlow)
+        }
+    };
+    for (index, stmt) in statements.iter().enumerate() {
+        in_time()?;
+        let touched = conn
+            .prepare(&stmt.sql)?
+            .execute(params_from_iter(stmt.params.iter()))? as u64;
+        if touched != 1 {
+            let change = index + 1;
+            return Err(RowEditFailure::Conflict { change, touched }.into());
+        }
+    }
+    in_time()?;
+    conn.execute_batch("COMMIT")?;
+    Ok(statements.len())
 }
 
 // --------------------------------------------------- Streaming Run Manager
@@ -1958,6 +2001,8 @@ impl RunControl {
     }
 }
 
+type FileHandle = (Connection, Option<(u64, u64)>);
+
 /// One SQLite handle per connection, reused between runs so transactions and
 /// temporary tables last, and lent to one run at a time in the order they came.
 struct SqliteSession {
@@ -1971,13 +2016,14 @@ struct SqliteSession {
 struct SessionSlot {
     /// The run at the front holds the handle.
     queue: VecDeque<Arc<RunControl>>,
-    idle: Option<Connection>,
+    idle: Option<FileHandle>,
 }
 
 struct SessionLease {
     session: Arc<SqliteSession>,
     run: Arc<RunControl>,
-    conn: Option<Connection>,
+    access: SqliteAccess,
+    handle: Option<FileHandle>,
 }
 
 impl SqliteSession {
@@ -1990,11 +2036,16 @@ impl SqliteSession {
         })
     }
 
-    fn lease(self: &Arc<Self>, run: &Arc<RunControl>) -> Result<SessionLease, SqlDriverError> {
+    fn lease(
+        self: &Arc<Self>,
+        run: &Arc<RunControl>,
+        access: SqliteAccess,
+    ) -> Result<SessionLease, SqlDriverError> {
         let mut lease = SessionLease {
             session: Arc::clone(self),
             run: Arc::clone(run),
-            conn: None,
+            access,
+            handle: None,
         };
         let mut slot = self.slot.lock().expect("sqlite session slot");
         while !slot
@@ -2011,10 +2062,19 @@ impl SqliteSession {
                 .wait_timeout(slot, SESSION_WAIT_POLL)
                 .expect("sqlite session slot");
         }
-        lease.conn = slot.idle.take();
+        let file = file_identity(&self.path);
+        if access != SqliteAccess::OneWrite {
+            // A replaced file is opened again, except inside a transaction: its later
+            // writes would then commit on their own.
+            lease.handle = slot
+                .idle
+                .take()
+                .filter(|(conn, opened)| *opened == file || !conn.is_autocommit());
+        }
         drop(slot);
-        if lease.conn.is_none() {
-            lease.conn = Some(open_sqlite_connection(&self.path, self.read_only)?);
+        if lease.handle.is_none() {
+            let conn = open_sqlite_connection(&self.path, access == SqliteAccess::ReadOnly)?;
+            lease.handle = Some((conn, file));
         }
         let conn = lease.connection();
         let flags = Arc::clone(run);
@@ -2028,7 +2088,7 @@ impl SqliteSession {
 
 impl SessionLease {
     fn connection(&mut self) -> &mut Connection {
-        self.conn.as_mut().expect("leased sqlite connection")
+        &mut self.handle.as_mut().expect("leased sqlite connection").0
     }
 }
 
@@ -2037,8 +2097,10 @@ impl Drop for SessionLease {
         // A late cancel of this run must not interrupt the next one on the same handle.
         *self.run.interrupt.lock().expect("run interrupt") = None;
         let mut slot = self.session.slot.lock().expect("sqlite session slot");
-        if let Some(conn) = self.conn.take() {
-            slot.idle = Some(conn);
+        if self.access != SqliteAccess::OneWrite
+            && let Some(handle) = self.handle.take()
+        {
+            slot.idle = Some(handle);
         }
         slot.queue.retain(|run| !Arc::ptr_eq(run, &self.run));
         self.session.freed.notify_all();
@@ -2106,36 +2168,66 @@ pub fn failed_sql_run(
     out
 }
 
+/// A run `cancel` can reach, from the moment the request arrives until it is dropped.
+pub struct RegisteredRun<'a> {
+    manager: &'a SqlRunManager,
+    id: String,
+    control: Arc<RunControl>,
+}
+
+impl Drop for RegisteredRun<'_> {
+    fn drop(&mut self) {
+        let mut state = self.manager.state.lock().expect("sql run state mutex");
+        state.take_inflight(&self.id, &self.control);
+    }
+}
+
+impl SqlRunRegistry {
+    /// Removes the run unless a newer one took its id; false when it was already gone.
+    fn take_inflight(&mut self, run_id: &str, control: &Arc<RunControl>) -> bool {
+        let current = self
+            .inflight
+            .get(run_id)
+            .is_some_and(|run| Arc::ptr_eq(run, control));
+        if current {
+            self.inflight.remove(run_id);
+        }
+        current
+    }
+}
+
 impl SqlRunManager {
+    pub fn register(&self, run_id: &str, session_id: &str) -> RegisteredRun<'_> {
+        let control = Arc::new(RunControl::new(session_id));
+        let mut state = self.state.lock().expect("sql run state mutex");
+        let replaced = state
+            .inflight
+            .insert(run_id.to_string(), Arc::clone(&control));
+        drop(state);
+        if let Some(run) = replaced {
+            run.cancel();
+        }
+        RegisteredRun {
+            manager: self,
+            id: run_id.to_string(),
+            control,
+        }
+    }
+
     pub fn execute_sqlite(
         &self,
-        run_id: &str,
-        session_id: &str,
+        run: &RegisteredRun<'_>,
         path: PathBuf,
         sql: String,
         access: SqliteAccess,
         timeout_ms: u64,
     ) -> Value {
         let started = Instant::now();
-        let control = Arc::new(RunControl::new(session_id));
-        let session = self.begin_run(run_id, &control, path, access);
-
-        let watchdog = Arc::clone(&control);
-        thread::spawn(move || watchdog.time_out_after(Duration::from_millis(timeout_ms)));
-
-        let (reply_tx, reply_rx) = mpsc::sync_channel::<WorkerReply>(1);
-        let worker_control = Arc::clone(&control);
-        thread::spawn(move || run_sqlite_worker(&session, &sql, &worker_control, &reply_tx));
-        let outcome = reply_rx
-            .recv()
-            .unwrap_or_else(|_| Err(SqlDriverError::sql("SQLite worker stopped unexpectedly.")));
-        control.settle();
-
+        let control = &run.control;
+        let result = control
+            .check()
+            .and_then(|()| self.run_on_session(run, path, sql, access, timeout_ms));
         let duration_ms = started.elapsed().as_millis() as u64;
-        let (result, unkept) = self.finish_run(run_id, &control, outcome);
-        if let Some(stream) = unkept {
-            stream.abort();
-        }
         match result {
             Ok(mut result) => {
                 result["durationMs"] = json!(duration_ms);
@@ -2156,48 +2248,68 @@ impl SqlRunManager {
         }
     }
 
-    /// Registers the run and closes the results it replaces in one step, so the
+    fn run_on_session(
+        &self,
+        run: &RegisteredRun<'_>,
+        path: PathBuf,
+        sql: String,
+        access: SqliteAccess,
+        timeout_ms: u64,
+    ) -> Result<Value, SqlDriverError> {
+        let session = self.begin_run(run, path, access);
+        let watchdog = Arc::clone(&run.control);
+        thread::spawn(move || watchdog.time_out_after(Duration::from_millis(timeout_ms)));
+
+        let (reply_tx, reply_rx) = mpsc::sync_channel::<WorkerReply>(1);
+        let worker_control = Arc::clone(&run.control);
+        let worker_session = Arc::clone(&session);
+        thread::spawn(move || {
+            run_sqlite_worker(&worker_session, &sql, access, &worker_control, &reply_tx);
+        });
+        let outcome = reply_rx
+            .recv()
+            .unwrap_or_else(|_| Err(SqlDriverError::sql("SQLite worker stopped unexpectedly.")));
+        run.control.settle();
+
+        let (result, unkept) = self.finish_run(run, &session, outcome);
+        if let Some(stream) = unkept {
+            stream.abort();
+        }
+        result
+    }
+
+    /// Queues the run and closes the results it replaces in one step, so the
     /// run before it on the session either is closed here or sees it waiting.
     fn begin_run(
         &self,
-        run_id: &str,
-        control: &Arc<RunControl>,
+        run: &RegisteredRun<'_>,
         path: PathBuf,
         access: SqliteAccess,
     ) -> Arc<SqliteSession> {
+        let session_id = &run.control.session_id;
+        let read_only = access != SqliteAccess::ReadWrite;
         let mut state = self.state.lock().expect("sql run state mutex");
-        let replaced = state
-            .inflight
-            .insert(run_id.to_string(), Arc::clone(control));
         let closed: Vec<OpenStreamRun> = state
             .open_runs
-            .extract_if(|id, run| id == run_id || run.control.session_id == control.session_id)
-            .map(|(_, run)| run)
+            .extract_if(|id, open| *id == run.id || open.control.session_id == *session_id)
+            .map(|(_, open)| open)
             .collect();
-        let read_only = access == SqliteAccess::ReadOnly;
-        let session = if access == SqliteAccess::OneWrite {
-            SqliteSession::new(path, read_only)
-        } else {
-            let current = state
+        let current = state
+            .sessions
+            .get(session_id)
+            .filter(|s| s.path == path && s.read_only == read_only)
+            .cloned();
+        let session = current.unwrap_or_else(|| {
+            let fresh = SqliteSession::new(path, read_only);
+            state
                 .sessions
-                .get(&control.session_id)
-                .filter(|s| s.path == path && s.read_only == read_only)
-                .cloned();
-            current.unwrap_or_else(|| {
-                let fresh = SqliteSession::new(path, read_only);
-                state
-                    .sessions
-                    .insert(control.session_id.clone(), Arc::clone(&fresh));
-                fresh
-            })
-        };
+                .insert(session_id.clone(), Arc::clone(&fresh));
+            fresh
+        });
         let mut slot = session.slot.lock().expect("sqlite session slot");
-        slot.queue.push_back(Arc::clone(control));
+        slot.queue.push_back(Arc::clone(&run.control));
         drop(slot);
         drop(state);
-        if let Some(run) = replaced {
-            run.cancel();
-        }
         closed.into_iter().for_each(OpenStreamRun::abort);
         session
     }
@@ -2206,18 +2318,12 @@ impl SqlRunManager {
     /// cancel cannot miss it. Returns the stream when nothing will page it.
     fn finish_run(
         &self,
-        run_id: &str,
-        control: &Arc<RunControl>,
+        run: &RegisteredRun<'_>,
+        session: &SqliteSession,
         outcome: WorkerReply,
     ) -> (Result<Value, SqlDriverError>, Option<OpenStreamRun>) {
         let mut state = self.state.lock().expect("sql run state mutex");
-        let current = state
-            .inflight
-            .get(run_id)
-            .is_some_and(|run| Arc::ptr_eq(run, control));
-        if current {
-            state.inflight.remove(run_id);
-        }
+        let current = state.take_inflight(&run.id, &run.control);
         let (result, stream) = match outcome {
             Ok(ok) => ok,
             Err(err) => return (Err(err), None),
@@ -2225,19 +2331,22 @@ impl SqlRunManager {
         let Some(stream) = stream else {
             return (Ok(result), None);
         };
-        if !current || control.cancelled.load(Ordering::SeqCst) {
+        if !current || run.control.cancelled.load(Ordering::SeqCst) {
             let cancelled = SqlDriverError::cancelled("Query cancelled");
             return (Err(cancelled), Some(stream));
         }
         // A newer run waits for this session: it closes this result, as in Electron.
-        if state
-            .inflight
-            .values()
-            .any(|run| run.session_id == control.session_id)
+        if session
+            .slot
+            .lock()
+            .expect("sqlite session slot")
+            .queue
+            .len()
+            > 1
         {
             return (Ok(result), Some(stream));
         }
-        state.open_runs.insert(run_id.to_string(), stream);
+        state.open_runs.insert(run.id.clone(), stream);
         (Ok(result), None)
     }
 
@@ -2277,21 +2386,26 @@ impl SqlRunManager {
     }
 
     pub fn cancel(&self, run_id: &str) -> bool {
-        self.stop_runs(|id, _| id == run_id, |_| false)
+        self.stop(|id, _| id == run_id, |_| false)
     }
 
     pub fn close_connection(&self, connection_id: &str) {
         let forced_read_only = format!("{connection_id}#xro");
         let owned = |session: &str| session == connection_id || session == forced_read_only;
-        self.stop_runs(|_, run| owned(&run.session_id), owned);
+        self.stop(|_, run| owned(&run.session_id), owned);
+    }
+
+    /// Ends every run and keeps the sessions.
+    pub fn stop_runs(&self) {
+        self.stop(|_, _| true, |_| false);
     }
 
     pub fn stop_all(&self) {
-        self.stop_runs(|_, _| true, |_| true);
+        self.stop(|_, _| true, |_| true);
     }
 
     /// Stops the matching runs and drops the matching sessions; an open transaction rolls back.
-    fn stop_runs(
+    fn stop(
         &self,
         stops: impl Fn(&str, &RunControl) -> bool,
         drops_session: impl Fn(&str) -> bool,
@@ -2325,10 +2439,11 @@ impl SqlRunManager {
 fn run_sqlite_worker(
     session: &Arc<SqliteSession>,
     sql: &str,
+    access: SqliteAccess,
     control: &Arc<RunControl>,
     reply_tx: &mpsc::SyncSender<WorkerReply>,
 ) {
-    if let Err(err) = serve_sqlite_run(session, sql, control, reply_tx) {
+    if let Err(err) = serve_sqlite_run(session, sql, access, control, reply_tx) {
         let _ = reply_tx.send(Err(err));
     }
 }
@@ -2338,15 +2453,16 @@ fn run_sqlite_worker(
 fn serve_sqlite_run(
     session: &Arc<SqliteSession>,
     sql: &str,
+    access: SqliteAccess,
     control: &Arc<RunControl>,
     reply_tx: &mpsc::SyncSender<WorkerReply>,
 ) -> Result<(), SqlDriverError> {
-    let mut lease = session.lease(control)?;
+    let mut lease = session.lease(control, access)?;
     let conn = lease.connection();
     let failed = |err: rusqlite::Error| classify_sqlite_error(&err, control);
 
     let plan_start = Instant::now();
-    let mut stmt = conn.prepare(sql).map_err(failed)?;
+    let mut stmt = prepare_one(conn, sql).map_err(failed)?;
     // A stop that lands before the first step would be cleared by sqlite3_step.
     control.check()?;
     let plan_ms = plan_start.elapsed().as_secs_f64() * 1000.0;
@@ -2388,19 +2504,27 @@ fn serve_sqlite_run(
         .collect();
 
     let exec_start = Instant::now();
+    let writes = !stmt.readonly();
     let mut rows_iter = stmt.query([]).map_err(failed)?;
+    let mut step = || {
+        let row = rows_iter.next()?;
+        Ok(row.map(|row| sqlite_row_to_json(row, &col_names)))
+    };
 
     // Step to the first row so executeMs captures query execution before row fetching.
-    let mut pending_row = rows_iter
-        .next()
-        .map_err(failed)?
-        .map(|row| sqlite_row_to_json(row, &col_names));
+    let mut pending_row = step().map_err(failed)?;
+    // A write commits with its last row, so read them all before reporting any.
+    let mut written = Vec::new();
+    while writes && let Some(row) = step().map_err(failed)? {
+        written.push(row);
+    }
+    let mut written = written.into_iter();
+    let mut next_row = || if writes { Ok(written.next()) } else { step() };
     let exec_ms = exec_start.elapsed().as_secs_f64() * 1000.0;
     let fetch_start = Instant::now();
 
     let (page_rows, _bytes, done) = read_sqlite_page(
-        &mut rows_iter,
-        &col_names,
+        &mut next_row,
         &mut pending_row,
         MAX_RESULT_ROWS,
         MAX_RESULT_PREVIEW_BYTES,
@@ -2447,13 +2571,7 @@ fn serve_sqlite_run(
                     let _ = reply.send(closed_sql_result());
                     break;
                 }
-                match read_sqlite_page(
-                    &mut rows_iter,
-                    &col_names,
-                    &mut pending_row,
-                    limit,
-                    max_bytes,
-                ) {
+                match read_sqlite_page(&mut next_row, &mut pending_row, limit, max_bytes) {
                     Ok((rows, bytes, page_done)) => {
                         let _ = reply.send(json!({
                             "rows": rows,
@@ -2493,8 +2611,7 @@ fn sqlite_row_to_json(row: &rusqlite::Row<'_>, col_names: &[String]) -> Value {
 }
 
 fn read_sqlite_page(
-    rows_iter: &mut rusqlite::Rows<'_>,
-    col_names: &[String],
+    next_row: &mut dyn FnMut() -> rusqlite::Result<Option<Value>>,
     pending_row: &mut Option<Value>,
     max_rows: usize,
     max_bytes: usize,
@@ -2507,8 +2624,8 @@ fn read_sqlite_page(
         let next_val = if let Some(val) = pending_row.take() {
             val
         } else {
-            match rows_iter.next()? {
-                Some(row) => sqlite_row_to_json(row, col_names),
+            match next_row()? {
+                Some(row) => row,
                 None => {
                     exhausted = true;
                     break;
@@ -2526,10 +2643,8 @@ fn read_sqlite_page(
 
     // Peek one row ahead when we stopped at max_rows so `done` is accurate on exact multiples.
     if !exhausted && pending_row.is_none() {
-        match rows_iter.next()? {
-            Some(row) => *pending_row = Some(sqlite_row_to_json(row, col_names)),
-            None => exhausted = true,
-        }
+        *pending_row = next_row()?;
+        exhausted = pending_row.is_none();
     }
 
     let done = exhausted && pending_row.is_none();
@@ -2540,7 +2655,7 @@ fn classify_sqlite_error(err: &rusqlite::Error, control: &RunControl) -> SqlDriv
     if let Err(stopped) = control.check() {
         return stopped;
     }
-    if err.sqlite_error_code() == Some(rusqlite::ErrorCode::OperationInterrupted) {
+    if is_interrupted(err) {
         return SqlDriverError::cancelled("Query execution was interrupted");
     }
     SqlDriverError::sql(err.to_string())
@@ -2565,6 +2680,21 @@ fn build_phases(plan_ms: Option<f64>, execute_ms: f64, fetch_ms: Option<f64>) ->
 mod tests {
     use super::*;
     use crate::ipc::generate_uuid_v4;
+
+    impl SqlRunManager {
+        fn run_now(
+            &self,
+            run_id: &str,
+            session_id: &str,
+            path: PathBuf,
+            sql: String,
+            access: SqliteAccess,
+            timeout_ms: u64,
+        ) -> Value {
+            let run = self.register(run_id, session_id);
+            self.execute_sqlite(&run, path, sql, access, timeout_ms)
+        }
+    }
 
     fn temp_sqlite(name: &str, init_sql: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("lingua-sqlite-{name}-{}", generate_uuid_v4()));
@@ -2591,7 +2721,7 @@ mod tests {
         let driver = SqliteDriver::new(path.clone(), true);
         assert!(driver.version().unwrap().starts_with("SQLite "));
 
-        let first = mgr.execute_sqlite(
+        let first = mgr.run_now(
             "r1",
             "c1",
             path.clone(),
@@ -2617,7 +2747,7 @@ mod tests {
         }
         drop(conn);
 
-        let paged = mgr.execute_sqlite(
+        let paged = mgr.run_now(
             "r2",
             "c1",
             path.clone(),
@@ -2641,7 +2771,7 @@ mod tests {
         assert_eq!(mgr.fetch("r2", 10, MAX_PAGE_BYTES)["closed"], true);
 
         // Read-only handle refuses DML at the SQLite layer; read-write succeeds with affectedRows.
-        let ro_write = mgr.execute_sqlite(
+        let ro_write = mgr.run_now(
             "r3",
             "c1",
             path.clone(),
@@ -2650,7 +2780,7 @@ mod tests {
             5_000,
         );
         assert_eq!(ro_write["status"], "sql-error", "{ro_write}");
-        let rw_write = mgr.execute_sqlite(
+        let rw_write = mgr.run_now(
             "r4",
             "c1",
             path.clone(),
@@ -2670,7 +2800,7 @@ mod tests {
         let mgr = Arc::new(SqlRunManager::default());
 
         // ATTACH DATABASE must be denied by the SQLite authorizer.
-        let attach = mgr.execute_sqlite(
+        let attach = mgr.run_now(
             "att",
             "c1",
             path.clone(),
@@ -2690,7 +2820,7 @@ mod tests {
 
         // Runaway recursive CTE hits timeout cleanly.
         let slow_sql = "WITH RECURSIVE cnt(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM cnt) SELECT COUNT(*) FROM cnt";
-        let timed = mgr.execute_sqlite(
+        let timed = mgr.run_now(
             "to",
             "c1",
             path.clone(),
@@ -2704,7 +2834,7 @@ mod tests {
         let mgr_bg = Arc::clone(&mgr);
         let path_bg = path.clone();
         let handle = thread::spawn(move || {
-            mgr_bg.execute_sqlite(
+            mgr_bg.run_now(
                 "cn",
                 "c1",
                 path_bg,
@@ -2727,7 +2857,7 @@ mod tests {
         let mgr = SqlRunManager::default();
         let run_for = |connection: &str, sql: &str, timeout_ms: u64| {
             let run_id = generate_uuid_v4();
-            mgr.execute_sqlite(
+            mgr.run_now(
                 &run_id,
                 connection,
                 path.clone(),
@@ -2779,7 +2909,7 @@ mod tests {
                      SELECT x FROM (SELECT x FROM n ORDER BY -x)";
         let (mgr_bg, path_bg) = (Arc::clone(&mgr), path.clone());
         let first = thread::spawn(move || {
-            mgr_bg.execute_sqlite(
+            mgr_bg.run_now(
                 "a",
                 "c1",
                 path_bg,
@@ -2791,7 +2921,7 @@ mod tests {
         while mgr.state.lock().unwrap().inflight.is_empty() {
             thread::yield_now();
         }
-        let second = mgr.execute_sqlite(
+        let second = mgr.run_now(
             "b",
             "c1",
             path.clone(),
@@ -2811,7 +2941,7 @@ mod tests {
         let path = temp_sqlite("once", "CREATE TABLE t (id INTEGER PRIMARY KEY);");
         let mgr = SqlRunManager::default();
         let run = |sql: &str, access: SqliteAccess| {
-            mgr.execute_sqlite("r", "c1", path.clone(), sql.to_string(), access, 5_000)
+            mgr.run_now("r", "c1", path.clone(), sql.to_string(), access, 5_000)
         };
         let insert = "INSERT INTO t VALUES (1)";
         run("CREATE TEMP TABLE kept (x)", SqliteAccess::ReadOnly);
@@ -2833,6 +2963,137 @@ mod tests {
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 
+    fn count_rows(path: &Path, table: &str) -> i64 {
+        let conn = Connection::open(path).unwrap();
+        conn.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0))
+            .unwrap()
+    }
+
+    #[test]
+    fn a_write_with_more_rows_than_a_page_is_committed_before_it_answers() {
+        let insert =
+            "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n WHERE x < 30000)
+                      INSERT INTO t SELECT x FROM n RETURNING id";
+        for access in [SqliteAccess::ReadWrite, SqliteAccess::OneWrite] {
+            let path = temp_sqlite("returning", "CREATE TABLE t (id INTEGER PRIMARY KEY);");
+            let mgr = SqlRunManager::default();
+            let page = mgr.run_now("r", "c1", path.clone(), insert.into(), access, 30_000);
+            assert_eq!(page["hasMore"], true, "{page}");
+            assert_eq!(count_rows(&path, "t"), 30_000, "{access:?}");
+            let rest = mgr.fetch("r", MAX_PAGE_ROWS, MAX_PAGE_BYTES);
+            assert_eq!(rest["rows"].as_array().unwrap().len(), MAX_PAGE_ROWS);
+            assert_eq!(rest["rows"][0]["id"], "10001");
+            let _ = std::fs::remove_dir_all(path.parent().unwrap());
+        }
+    }
+
+    #[test]
+    fn a_long_script_is_refused_without_overflowing_the_stack() {
+        let path = temp_sqlite("script", "CREATE TABLE t (id INTEGER PRIMARY KEY);");
+        let mgr = SqlRunManager::default();
+        let run = |sql: String| {
+            mgr.run_now(
+                "r",
+                "c1",
+                path.clone(),
+                sql,
+                SqliteAccess::ReadWrite,
+                60_000,
+            )
+        };
+        let refused = run("BEGIN;".repeat(40_000));
+        assert_eq!(refused["errorMessage"], "Multiple statements provided");
+        assert_eq!(run("SELECT 1; -- done".into())["status"], "success");
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn a_misspelled_quoted_column_fails_instead_of_matching_every_row() {
+        let path = temp_sqlite(
+            "dqs",
+            "CREATE TABLE t (id, archived); INSERT INTO t VALUES (1, 'no');",
+        );
+        let mgr = SqlRunManager::default();
+        let run = mgr.run_now(
+            "r",
+            "c1",
+            path.clone(),
+            "DELETE FROM t WHERE \"archvied\" <> 'no'".into(),
+            SqliteAccess::ReadWrite,
+            5_000,
+        );
+        assert_eq!(run["status"], "sql-error", "{run}");
+        assert_eq!(count_rows(&path, "t"), 1);
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_replaced_database_file_is_opened_again() {
+        let path = temp_sqlite("swap", "CREATE TABLE t (id); INSERT INTO t VALUES (1);");
+        let next = temp_sqlite("swap-next", "CREATE TABLE t (id);");
+        let mgr = SqlRunManager::default();
+        let run = |sql: &str| {
+            mgr.run_now(
+                "r",
+                "c1",
+                path.clone(),
+                sql.into(),
+                SqliteAccess::ReadWrite,
+                5_000,
+            )
+        };
+        assert_eq!(run("SELECT * FROM t")["rowCount"], 1);
+        std::fs::rename(&next, &path).unwrap();
+        assert_eq!(run("SELECT * FROM t")["rowCount"], 0);
+
+        // Inside a transaction the old file stays, so no later write commits on its own.
+        run("BEGIN");
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(run("SELECT * FROM t")["status"], "success");
+        run("ROLLBACK");
+        assert_eq!(run("SELECT * FROM t")["fix"], "file-missing");
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+        let _ = std::fs::remove_dir_all(next.parent().unwrap());
+    }
+
+    #[test]
+    fn row_edits_and_catalog_reads_stop_at_their_deadline() {
+        let path = temp_sqlite(
+            "deadline",
+            "CREATE TABLE t (id INTEGER PRIMARY KEY); INSERT INTO t VALUES (1);
+             CREATE TRIGGER slow AFTER DELETE ON t BEGIN
+               INSERT INTO t WITH RECURSIVE n(x) AS (SELECT 2 UNION ALL SELECT x + 1 FROM n WHERE x < 20000000)
+                 SELECT MAX(x) FROM n;
+             END;",
+        );
+        let driver = SqliteDriver::new(path.clone(), false);
+        let delete = RowEditStatement {
+            sql: "DELETE FROM t WHERE id = ?".into(),
+            params: vec![Some("1".into())],
+        };
+        let failed = driver
+            .apply_edits(&[delete], Instant::now() + Duration::from_millis(100))
+            .unwrap_err();
+        assert!(
+            matches!(failed.edit, Some(RowEditFailure::TooSlow)),
+            "{failed:?}"
+        );
+        assert_eq!(count_rows(&path, "t"), 1);
+
+        let conn = Connection::open(&path).unwrap();
+        for i in 0..500 {
+            conn.execute_batch(&format!("CREATE TABLE extra_{i} (a, b)"))
+                .unwrap();
+        }
+        let request = SqlIntrospectRequest::Columns {
+            schema: "main".into(),
+        };
+        let stopped = driver.introspect(&request, Instant::now()).unwrap_err();
+        assert!(stopped.timed_out, "{stopped:?}");
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
     #[test]
     fn sqlite_introspects_schema_and_applies_transactional_row_edits() {
         let path = temp_sqlite(
@@ -2849,25 +3110,34 @@ mod tests {
              INSERT INTO users (id, org_id, name) VALUES (1, 1, 'Alice'), (2, 1, 'Bob');",
         );
         let driver = SqliteDriver::new(path.clone(), false);
+        let soon = Instant::now() + Duration::from_secs(30);
 
-        let schemas = driver.introspect(&SqlIntrospectRequest::Schemas).unwrap();
+        let schemas = driver
+            .introspect(&SqlIntrospectRequest::Schemas, soon)
+            .unwrap();
         assert_eq!(schemas["schemas"][0]["name"], "main");
         assert_eq!(schemas["schemas"][0]["objects"], 2);
 
         let objects = driver
-            .introspect(&SqlIntrospectRequest::Objects {
-                schema: "main".to_string(),
-            })
+            .introspect(
+                &SqlIntrospectRequest::Objects {
+                    schema: "main".to_string(),
+                },
+                soon,
+            )
             .unwrap();
         assert_eq!(objects["objects"].as_array().unwrap().len(), 2);
 
         let detail = driver
-            .introspect(&SqlIntrospectRequest::Detail {
-                schema: "main".to_string(),
-                name: "users".to_string(),
-                kind: "table".to_string(),
-                signature: None,
-            })
+            .introspect(
+                &SqlIntrospectRequest::Detail {
+                    schema: "main".to_string(),
+                    name: "users".to_string(),
+                    kind: "table".to_string(),
+                    signature: None,
+                },
+                soon,
+            )
             .unwrap();
         let table = row_edit_table_from_detail("sqlite", "main", "users", &detail["detail"])
             .expect("editable table");
@@ -2961,7 +3231,7 @@ mod tests {
     fn sqlite_encodes_non_finite_reals_as_js_strings() {
         let path = temp_sqlite("nonfinite", "CREATE TABLE t (x REAL);");
         let mgr = SqlRunManager::default();
-        let res = mgr.execute_sqlite(
+        let res = mgr.run_now(
             "nf1",
             "c1",
             path.clone(),
@@ -2990,7 +3260,7 @@ mod tests {
         drop(conn);
 
         let mgr = Arc::new(SqlRunManager::default());
-        let first = mgr.execute_sqlite(
+        let first = mgr.run_now(
             "r-race",
             "c1",
             path.clone(),
@@ -3005,7 +3275,7 @@ mod tests {
         thread::sleep(Duration::from_millis(20));
 
         // Replace r-race with a fresh paged run while old fetch is blocked in SQLite.
-        let second = mgr.execute_sqlite(
+        let second = mgr.run_now(
             "r-race",
             "c2",
             path.clone(),

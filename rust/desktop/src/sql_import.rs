@@ -58,6 +58,10 @@ pub struct ImportCandidate {
 
 /// Reads up to `max_bytes` from a regular file, validating the open handle to avoid TOCTOU.
 pub fn read_small_file(path: &Path, max_bytes: usize) -> Option<Vec<u8>> {
+    // Opening a named pipe would wait for a writer.
+    if !fs::metadata(path).ok()?.is_file() {
+        return None;
+    }
     let mut file = fs::File::open(path).ok()?;
     let meta = file.metadata().ok()?;
     if !meta.is_file() || meta.len() > max_bytes as u64 {
@@ -110,7 +114,7 @@ fn normalize_client_path(path: &Path) -> Option<Vec<String>> {
         } else {
             return None;
         }
-    } else if raw.starts_with(r"\\") || raw.starts_with("//") {
+    } else if starts_with_two_slashes(&raw) {
         return None;
     } else {
         raw.as_ref()
@@ -260,11 +264,11 @@ pub fn import_candidates(
         });
     };
     let parsed = match source {
-        "lingua" => std::str::from_utf8(bytes).ok().and_then(lingua_candidates),
-        "dbeaver" => std::str::from_utf8(bytes).ok().and_then(dbeaver_candidates),
+        "lingua" => lingua_candidates(&String::from_utf8_lossy(bytes)),
+        "dbeaver" => dbeaver_candidates(&String::from_utf8_lossy(bytes)),
         "datagrip" => {
-            let xml = std::str::from_utf8(bytes).ok();
-            let local = sibling.and_then(|s| std::str::from_utf8(s).ok());
+            let xml = String::from_utf8_lossy(bytes);
+            let local = sibling.map(String::from_utf8_lossy);
             let project_dir = picked.parent().and_then(|folder| {
                 if folder.file_name().and_then(|n| n.to_str()) == Some(".idea") {
                     folder.parent().map(|p| p.to_string_lossy().into_owned())
@@ -272,9 +276,12 @@ pub fn import_candidates(
                     None
                 }
             });
-            xml.and_then(|x| {
-                datagrip_candidates(x, local, project_dir.as_deref(), &home.to_string_lossy())
-            })
+            datagrip_candidates(
+                &xml,
+                local.as_deref(),
+                project_dir.as_deref(),
+                &home.to_string_lossy(),
+            )
         }
         "tableplus" => tableplus_candidates(bytes, sibling, home),
         _ => None,
@@ -292,8 +299,13 @@ pub fn import_candidates(
 
 // --------------------------------------------------- Connection URL parser
 
+/// Windows reads any two leading slashes as a network share or a device path.
+fn starts_with_two_slashes(value: &str) -> bool {
+    matches!(value.as_bytes(), [b'/' | b'\\', b'/' | b'\\', ..])
+}
+
 pub(crate) fn is_absolute_local_path(value: &str) -> bool {
-    if value.starts_with("//") || value.starts_with("\\\\") {
+    if starts_with_two_slashes(value) {
         return false;
     }
     if value.starts_with('/') {
@@ -325,7 +337,7 @@ fn percent_decode(raw: &str) -> String {
     String::from_utf8(out).unwrap_or_else(|_| raw.to_string())
 }
 
-fn default_port_for(engine: &str, ssl_mode: &str) -> u16 {
+pub(crate) fn default_port_for(engine: &str, ssl_mode: &str) -> u16 {
     if ssl_mode == "disable" {
         return match engine {
             "clickhouse" => 8123,
@@ -803,6 +815,8 @@ pub fn env_candidates(text: &str, file: &str) -> (Vec<ImportCandidate>, usize) {
     let mut found = Vec::new();
     let mut skipped = 0usize;
     let env = env_of_file(file);
+    // JavaScript's trim drops the byte order mark; Rust's keeps it.
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     for line in text.split('\n') {
         if line.len() > MAX_ENV_LINE {
             continue;
@@ -1641,6 +1655,7 @@ fn parse_binary_plist(data: &[u8]) -> Option<Rc<PlistValue>> {
         top,
         &mut seen,
         &mut built,
+        &mut data.len(),
     )
 }
 
@@ -1654,6 +1669,7 @@ fn read_bplist_object(
     obj_ref: usize,
     seen: &mut Vec<usize>,
     built: &mut HashMap<usize, Rc<PlistValue>>,
+    unread: &mut usize,
 ) -> Option<Rc<PlistValue>> {
     if let Some(existing) = built.get(&obj_ref) {
         return Some(Rc::clone(existing));
@@ -1704,6 +1720,8 @@ fn read_bplist_object(
                 _ => 1,
             };
             let byte_len = length.checked_mul(width)?;
+            // Objects that share bytes would multiply the memory a small file takes.
+            *unread = unread.checked_sub(byte_len)?;
             if at.checked_add(byte_len)? > data.len() {
                 None
             } else {
@@ -1734,6 +1752,7 @@ fn read_bplist_object(
                                 r,
                                 seen,
                                 built,
+                                unread,
                             )?);
                         }
                         Some(PlistValue::Array(arr))
@@ -1752,6 +1771,7 @@ fn read_bplist_object(
                                 kr,
                                 seen,
                                 built,
+                                unread,
                             )?;
                             if let PlistValue::String(k) = key.as_ref() {
                                 let val = read_bplist_object(
@@ -1763,6 +1783,7 @@ fn read_bplist_object(
                                     vr,
                                     seen,
                                     built,
+                                    unread,
                                 )?;
                                 if k != "__proto__" {
                                     dict.insert(k.clone(), val);
@@ -2078,6 +2099,56 @@ pub fn tableplus_candidates(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_named_pipe_is_not_read() {
+        let pipe =
+            std::env::temp_dir().join(format!("lingua-fifo-{}", crate::ipc::generate_uuid_v4()));
+        let made = std::process::Command::new("mkfifo")
+            .arg(&pipe)
+            .status()
+            .unwrap();
+        assert!(made.success());
+        let (tx, rx) = std::sync::mpsc::channel();
+        let target = pipe.clone();
+        std::thread::spawn(move || tx.send(read_small_file(&target, 1024)));
+        let read = rx.recv_timeout(std::time::Duration::from_secs(5));
+        assert_eq!(read, Ok(None));
+        let _ = fs::remove_file(&pipe);
+    }
+
+    #[test]
+    fn network_paths_are_refused_with_either_slash() {
+        for path in [
+            r"\\host\share\a.db",
+            "//host/share/a.db",
+            r"/\host\share\a.db",
+            r"\/host/share/a.db",
+        ] {
+            assert!(!is_absolute_local_path(path), "{path}");
+        }
+        assert!(is_absolute_local_path("/a.db") && is_absolute_local_path(r"C:\a.db"));
+    }
+
+    #[test]
+    fn binary_plist_rejects_overlapping_containers() {
+        // Objects 1 and 2 are the same 200-element array, which no writer produces.
+        let mut data = b"bplist00".to_vec();
+        data.extend([0xa2, 1, 2]);
+        let mut offsets = vec![8, data.len(), data.len()];
+        data.extend([0xaf, 0x10, 200]);
+        data.resize(data.len() + 200, 3);
+        offsets.push(data.len());
+        data.push(0x09);
+        let table = data.len();
+        data.extend(offsets.iter().map(|&at| at as u8));
+        data.extend([0, 0, 0, 0, 0, 0, 1, 1]);
+        for word in [offsets.len(), 0, table] {
+            data.extend((word as u64).to_be_bytes());
+        }
+        assert!(parse_binary_plist(&data).is_none());
+    }
 
     #[test]
     fn env_import_extracts_urls_drops_passwords_and_marks_prod_readonly() {
