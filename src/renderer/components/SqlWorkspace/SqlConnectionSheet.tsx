@@ -20,6 +20,7 @@ import {
   parseConnectionDraft,
   parseConnectionUrl,
   takeUrlPassword,
+  sameConnectionTarget,
   sameSshTarget,
   sslProblem,
   WEB_SQL_ENGINES,
@@ -113,8 +114,15 @@ export function SqlConnectionSheet({ mode, onClose, onDone }: Props) {
       (isFileSqlEngine(draft.engine) ? draft.path?.split(/[\\/]/).pop() || '' : draft.engine === 'd1' ? draft.d1?.databaseId.slice(0, 8) || '' : draft.database || draft.host || ''),
   };
   if (!network) delete named.ssh;
+  const parsed = parseConnectionDraft(named);
   const tlsProblem = sslProblem(named);
-  const valid = parseConnectionDraft(named) !== null && !tlsProblem;
+  const testable = parsed !== null && !tlsProblem;
+  // A connection saved with a TLS problem still takes a new name or environment; it just cannot connect.
+  const before = editing && parseConnectionDraft(editing);
+  const sameSsl = before !== null && parsed?.engine === before.engine && JSON.stringify(parsed.ssl) === JSON.stringify(before.ssl);
+  const savable = parsed !== null && (!tlsProblem || sameSsl);
+  // Saving another target without a password drops the stored one.
+  const passwordKept = editing?.hasPassword === true && sameConnectionTarget(before ?? editing, parsed ?? named);
   const secret = password.length > 0 ? password : undefined;
   const sshSecret = sshSecretInput.length > 0 ? sshSecretInput : undefined;
   const safety: SqlSafetySwitches = { readOnly: draft.readOnly, confirmWrites: draft.confirmWrites === true, allowPrivateHost: draft.allowPrivateHost !== false };
@@ -258,11 +266,11 @@ export function SqlConnectionSheet({ mode, onClose, onDone }: Props) {
 
   const runTest = async () => {
     const db = sqlDbBridge();
-    if (!db || !valid) return;
+    if (!db || !testable) return;
     const effectiveSecret = flushUrlSecret();
     setTest('running');
     // A saved connection tests with what main keeps, unless something was typed or changed.
-    const kept = editing && !effectiveSecret && !sshSecret && JSON.stringify(parseConnectionDraft(editing)) === JSON.stringify(parseConnectionDraft(named));
+    const kept = editing && !effectiveSecret && !sshSecret && JSON.stringify(before) === JSON.stringify(parsed);
     const result = await db.test(
       kept ? { connectionId: editing.id } : { draft: named, ...(effectiveSecret ? { password: effectiveSecret } : {}), ...(sshSecret ? { sshPassword: sshSecret } : {}) }
     );
@@ -271,7 +279,7 @@ export function SqlConnectionSheet({ mode, onClose, onDone }: Props) {
   };
 
   const save = async () => {
-    if (!valid) return;
+    if (!savable) return;
     const effectiveSecret = flushUrlSecret();
     setBusy(true);
     setError(null);
@@ -339,7 +347,7 @@ export function SqlConnectionSheet({ mode, onClose, onDone }: Props) {
           setPassword(event.target.value);
           setTest(null);
         }}
-        placeholder={editing?.hasPassword ? t('sqlWorkspace.connection.passwordKept') : ''}
+        placeholder={passwordKept ? t('sqlWorkspace.connection.passwordKept') : ''}
         autoComplete="off"
         data-testid="sql-connection-password"
         className={INPUT}
@@ -395,11 +403,11 @@ export function SqlConnectionSheet({ mode, onClose, onDone }: Props) {
       }
       footerLegend={
         <div className="flex min-w-0 items-center gap-2" data-testid="sql-connection-sheet-footer">
-          <button type="button" data-testid="sql-connection-save" onClick={() => void save()} disabled={!valid || busy} className={PRIMARY}>
+          <button type="button" data-testid="sql-connection-save" onClick={() => void save()} disabled={!savable || busy} className={PRIMARY}>
             {busy ? <Loader2 size={12} aria-hidden="true" className="animate-spin" /> : null}
             {actionLabel}
           </button>
-          <button type="button" data-testid="sql-connection-test" onClick={() => void runTest()} disabled={!valid || test === 'running'} className={BUTTON}>
+          <button type="button" data-testid="sql-connection-test" onClick={() => void runTest()} disabled={!testable || test === 'running'} className={BUTTON}>
             {test === 'running' ? <Loader2 size={12} aria-hidden="true" className="animate-spin" /> : null}
             {t('sqlWorkspace.connection.test')}
           </button>
@@ -578,7 +586,11 @@ export function SqlConnectionSheet({ mode, onClose, onDone }: Props) {
                         <button
                           type="button"
                           data-testid={`sql-connection-file-${kind}-remove`}
-                          onClick={() => patch({ ssl: { ...draft.ssl!, [field]: undefined } })}
+                          onClick={(event) => {
+                            // This button goes away with the file, and the sheet's keys need focus inside it.
+                            event.currentTarget.parentElement?.querySelector('button')?.focus();
+                            patch({ ssl: { ...draft.ssl!, [field]: undefined } });
+                          }}
                           aria-label={t('sqlWorkspace.connection.file.remove', { name: file })}
                           className={cn(BUTTON, 'h-6 rounded-l-none')}
                         >

@@ -631,6 +631,24 @@ export function sameSshTarget(a: SqlConnectionDraft['ssh'], b: SqlConnectionDraf
   return a.host === b.host && a.port === b.port && a.user === b.user && a.auth === b.auth && a.keyPath === b.keyPath && sameHops(a.jumps, b.jumps);
 }
 
+/** A saved password belongs to one target; another host, user or TLS mode must be given it again. */
+export function sameConnectionTarget(a: SqlConnectionDraft, b: SqlConnectionDraft): boolean {
+  return (
+    a.engine === b.engine &&
+    a.host === b.host &&
+    a.port === b.port &&
+    a.database === b.database &&
+    a.user === b.user &&
+    a.path === b.path &&
+    a.d1?.accountId === b.d1?.accountId &&
+    a.d1?.databaseId === b.d1?.databaseId &&
+    a.ssl?.mode === b.ssl?.mode &&
+    a.ssl?.caPath === b.ssl?.caPath &&
+    // A tunnel decides which machine answers for the database host.
+    sameSshTarget(a.ssh, b.ssh)
+  );
+}
+
 /** Secret-store id of a connection's password; only main reads it. */
 export const connectionSecretId = (connectionId: string) => `db.${connectionId}`;
 

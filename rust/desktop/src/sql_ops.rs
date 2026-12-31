@@ -1587,6 +1587,8 @@ impl SqlService {
         conn: &Value,
         explicit: Option<&str>,
     ) -> Result<Option<String>, SqlDriverError> {
+        // A connection refused for its settings never opens the keychain.
+        http_endpoint_for(conn)?;
         if let Some(pw) = explicit {
             return Ok(Some(pw.to_string()));
         }
@@ -3422,6 +3424,30 @@ Match host other
         let edited = svc.save(&[renamed, json!("c_0")]).unwrap();
         assert_eq!(edited["connection"]["name"], "Renamed", "{edited}");
         assert_eq!(edited["connection"]["ssl"], json!({ "mode": "verify-ca" }));
+        let _ = fs::remove_dir_all(&user_data);
+    }
+
+    #[test]
+    fn tls_settings_that_cannot_be_checked_never_reach_the_keychain() {
+        let (user_data, mock) = keychain_profile("ssl-kr");
+        let svc = keychain_service(&user_data, &mock);
+        let ssl = json!({ "mode": "verify-ca" });
+        let draft = json!({ "engine": "clickhouse", "name": "CH", "host": "127.0.0.1", "port": 1,
+            "ssl": ssl, "readOnly": false, "passwordMode": "keychain" });
+        let saved = svc.save(&[draft, Value::Null, json!("fake-password")]);
+        let id = saved.unwrap()["connection"]["id"].clone();
+        assert_eq!(mock.values(), ["fake-password"]);
+        mock.calls.lock().unwrap().clear();
+
+        let options = json!({ "timeoutMs": 5000 });
+        let tested = svc.handle_invoke("sql-db:test", &[json!({ "connectionId": id })]);
+        assert_eq!(tested.unwrap().unwrap()["steps"][0]["fix"], "tls-ca-needed");
+        let run = svc.execute(&[json!("r"), id.clone(), json!("SELECT 1"), options]);
+        assert_eq!(run["fix"], "tls-ca-needed", "{run}");
+        let explored = svc.introspect(&[id.clone(), json!({ "level": "schemas" })]);
+        assert_eq!(explored["fix"], "tls-ca-needed", "{explored}");
+        let _ = svc.handle_invoke("sql-db:estimate", &[id, json!("SELECT 1")]);
+        assert_eq!(*mock.calls.lock().unwrap(), Vec::<String>::new());
         let _ = fs::remove_dir_all(&user_data);
     }
 

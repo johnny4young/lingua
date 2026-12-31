@@ -2330,7 +2330,7 @@ refuses `verify-ca` without a CA file (except on SQL Server, whose driver
 always checks the name) and half a client certificate before the lookup, the
 keychain read and the tunnel (`sslProblem` in `src/shared/sqlConnections.ts`,
 which the form shares and `check_settings` in `rust/desktop/src/sql_http_tls.rs`
-mirrors),
+mirrors, there too before the lookup and the keychain read),
 refuses a SQLite or certificate file on a network share or in a protected
 folder (checked as given and after resolving symlinks), estimates only a single query or DML statement
 (EXPLAIN inside a transaction that is always rolled back; SHOWPLAN on SQL
