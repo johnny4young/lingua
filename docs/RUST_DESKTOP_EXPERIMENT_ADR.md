@@ -79,6 +79,16 @@ migration.
   imports (`sql-db:import-env` inside approved project roots and
   `sql-db:import-file` for Lingua JSON, DBeaver, DataGrip, and XML/binary
   TablePlus plists) strip all passwords before returning drafts.
+- HTTP-based remote SQL connections — Cloudflare D1, Turso/libSQL (Hrana
+  `/v2/pipeline`), Neon (`/sql`), and ClickHouse (HTTP/HTTPS with `prefer`
+  plain-HTTP fallback and `KILL QUERY` cancel) — execute natively over a
+  DNS-pinned `ureq`/`rustls` transport (`sql-db:test`, paged `sql-db:execute`/
+  `sql-db:fetch`/`sql-db:cancel`, `sql-db:introspect`, Neon/ClickHouse
+  `sql-db:estimate`, and libSQL/Neon transactional `sql-db:apply-edits`), with
+  Keychain/session credential lookup, `password-needed` recovery on auth
+  failure, and plain-HTTP libSQL restricted to private/local hosts. Stop and
+  the timeout close the request's connection. ClickHouse rows are paged as they
+  arrive; the other three send an answer whole, up to 64 MiB.
 
 Known gaps against the Electron app:
 
@@ -87,14 +97,12 @@ Known gaps against the Electron app:
 - Local SQL has no native DuckDB engine. `sql-local:status` reports it as
   unavailable, so the renderer uses DuckDB-WASM, and folder mounts are metadata
   only.
-- Remote database connections (PostgreSQL, MySQL, SQL Server, ClickHouse,
-  libSQL, Neon, Cloudflare D1) can be saved, imported, exported, and tested via
-  DNS/TCP only (not SSH or Cloudflare D1), and file DuckDB connections via
-  policy and file-existence checks only, with OS Keychain credential
+- Socket database engines (PostgreSQL, MySQL, SQL Server), SSH tunnels, and
+  file DuckDB connections can be saved, imported, exported, and tested via
+  DNS/TCP or file-existence checks only (not SSH), with OS Keychain credential
   persistence; none of them have native query, introspection, write-estimate,
   row-edit, or SSH tunnel engines wired yet. Cross-source `remote(...)` staging
-  (`sql-db:stage-remote`) is not yet wired for any connection (SQLite
-  included).
+  (`sql-db:stage-remote`) is not yet wired for any connection.
 
 Deliberate differences from the Electron app in SQLite connections:
 
