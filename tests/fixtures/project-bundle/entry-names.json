@@ -37,6 +37,8 @@
     "sub/.env",
     "a..b.txt",
     "git~notes.txt",
-    ".gitignore"
+    ".gitignore",
+    "..notes.txt",
+    "__proto__"
   ]
 }

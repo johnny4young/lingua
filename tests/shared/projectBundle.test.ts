@@ -95,6 +95,19 @@ describe('packBundle', () => {
     expect(Array.from(result.files[0]!.bytes)).toEqual(Array.from(bytes));
   });
 
+  it('keeps a root file named like the object prototype', () => {
+    const zip = packBundle([file('__proto__'), file('src/__proto__'), file('a.ts')], {
+      createdAt: CREATED_AT,
+    });
+    const result = unpackBundle(zip);
+    expect(result.ok && result.manifest?.fileCount).toBe(3);
+    expect(result.ok && result.files).toEqual([
+      file('__proto__'),
+      file('src/__proto__'),
+      file('a.ts'),
+    ]);
+  });
+
   it('throws on an unsafe entry path instead of packing it', () => {
     expect(() =>
       packBundle([file('../escape.js')], { createdAt: CREATED_AT })
@@ -487,7 +500,11 @@ describe('crafted archives', () => {
   });
 
   it('refuses a file that is also a folder', () => {
-    for (const names of [['src', 'src/'], ['src/a.txt', 'src-b.txt', 'SRC']]) {
+    for (const names of [
+      ['src', 'src/'],
+      ['src/a.txt', 'src-b.txt', 'src'],
+      ['\u00e9/a.txt', 'e\u0301'],
+    ]) {
       const zip = zipSync(Object.fromEntries(names.map(name => [name, new Uint8Array(0)])));
       expect(unpackBundle(zip)).toEqual({ ok: false, reason: 'malformed-zip' });
     }
@@ -513,5 +530,23 @@ describe('crafted archives', () => {
     expect(read('caf#U00e9.txt', 'caf\u00e9.txt')).toEqual(['caf\u00e9.txt']);
     expect(read('safe.txt', 'evil.txt')).toBe('malformed-zip');
     expect(read('a_b.txt', 'a/b.txt')).toBe('malformed-zip');
+    // The short name must keep its extension and letters of the long one.
+    expect(read('PROGRA~1/A.TXT', 'Program Files/a.txt')).toEqual(['Program Files/a.txt']);
+    expect(read('LONGFI~1.TXT', 'LongFileName.sh')).toBe('malformed-zip');
+    expect(read('OTHERF~1.TXT', 'LongFileName.txt')).toBe('malformed-zip');
+  });
+
+  it.each([
+    // A `$` regex took about 30 seconds.
+    ['trailing spaces', 4, `${' '.repeat(65_000)}x`],
+    // Normalizing sorts a run of marks by class, one insertion at a time.
+    ['combining marks', 16, `${'\u0301'.repeat(16_000)}${'\u0327'.repeat(16_000)}x`],
+  ])('reads a very long name with many %s in linear time', (_, count, name) => {
+    const names = Array.from({ length: count }, (_unused, index) => `${name}${index}`);
+    const zip = zipSync(Object.fromEntries(names.map(entry => [entry, strToU8('x')])));
+    const start = performance.now();
+    const result = unpackBundle(zip);
+    expect(performance.now() - start).toBeLessThan(5_000);
+    expect(result.ok && result.files.map(entry => entry.path)).toEqual(names);
   });
 });

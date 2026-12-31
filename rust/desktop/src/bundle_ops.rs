@@ -1,14 +1,14 @@
 use std::collections::{BTreeSet, HashSet};
 use std::fs;
-use std::io::{Cursor, Read, Write};
+use std::io::{Cursor, ErrorKind, Read, Write};
 use std::ops::Bound::{Included, Unbounded};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::SystemTime;
 
 use icu_normalizer::ComposingNormalizerBorrowed;
 use serde_json::{Value, json};
-use zip::read::Config;
+use zip::read::{ArchiveOffset, Config};
 use zip::unstable::read::ZipIterable;
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
@@ -215,51 +215,89 @@ impl BundleService {
             Ok(rd) => rd,
             Err(_) => return Ok(BundleReason::WriteFailed.reply()),
         };
+        let mut existing_names = HashSet::new();
         for entry in existing.flatten() {
             let name = entry.file_name().to_string_lossy().into_owned();
             if !EMPTY_DIR_IGNORE.contains(&name.as_str()) {
                 return Ok(BundleReason::NonEmptyDir.reply());
             }
+            existing_names.insert(name);
         }
 
         let canonical_target = fs::canonicalize(&target_dir).unwrap_or_else(|_| target_dir.clone());
-        let mut created_files: Vec<std::path::PathBuf> = Vec::new();
-        for (rel_path, content) in &unpacked.files {
-            let dest = canonical_target.join(rel_path);
-            if !dest.starts_with(&canonical_target) {
-                for f in &created_files {
-                    let _ = fs::remove_file(f);
-                }
-                return Ok(BundleReason::PathTraversal.reply());
-            }
-            if let Some(parent) = dest.parent()
-                && fs::create_dir_all(parent).is_err()
-            {
-                for f in &created_files {
-                    let _ = fs::remove_file(f);
-                }
-                return Ok(BundleReason::WriteFailed.reply());
-            }
-            if fs::write(&dest, content).is_err() {
-                for f in &created_files {
-                    let _ = fs::remove_file(f);
-                }
-                return Ok(BundleReason::WriteFailed.reply());
-            }
-            created_files.push(dest);
+        // Keep the OS metadata that the folder already has.
+        let new_files: Vec<_> = unpacked
+            .files
+            .iter()
+            .filter(|(path, _)| !existing_names.contains(path))
+            .collect();
+        if let Err(reason) = write_new_files(&canonical_target, &new_files) {
+            return Ok(reason.reply());
         }
 
         self.sandbox.remember_approved_root(&target_dir);
         let mut res = json!({
             "ok": true,
             "rootPath": target_dir.to_string_lossy(),
-            "fileCount": unpacked.files.len(),
+            "fileCount": new_files.len(),
         });
         if let Some(entry) = unpacked.entry_file {
             res["entryFile"] = Value::String(entry);
         }
         Ok(res)
     }
+}
+
+enum Created {
+    File(PathBuf),
+    Folder(PathBuf),
+}
+
+/// Writes files that must all be new. The volume decides which names are the
+/// same: APFS merges `straße.txt` with `strasse.txt`, and case-insensitive ones
+/// merge `LICENSE` with `license`. On any failure it removes what it created,
+/// and only that.
+fn write_new_files(root: &Path, files: &[&(String, Vec<u8>)]) -> Result<(), BundleReason> {
+    let mut created = Vec::new();
+    let result = files
+        .iter()
+        .try_for_each(|(path, content)| write_new_file(root, path, content, &mut created));
+    if result.is_err() {
+        for item in created.iter().rev() {
+            let _ = match item {
+                Created::File(path) => fs::remove_file(path),
+                Created::Folder(path) => fs::remove_dir(path),
+            };
+        }
+    }
+    result
+}
+
+fn write_new_file(
+    root: &Path,
+    path: &str,
+    content: &[u8],
+    created: &mut Vec<Created>,
+) -> Result<(), BundleReason> {
+    let dest = root.join(path);
+    if !dest.starts_with(root) {
+        return Err(BundleReason::PathTraversal);
+    }
+    let mut folder = root.to_path_buf();
+    if let Some((parents, _)) = path.rsplit_once('/') {
+        for segment in parents.split('/') {
+            folder.push(segment);
+            match fs::create_dir(&folder) {
+                Ok(()) => created.push(Created::Folder(folder.clone())),
+                Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
+                Err(_) => return Err(BundleReason::WriteFailed),
+            }
+        }
+    }
+    let mut file = fs::File::create_new(&dest).map_err(|_| BundleReason::WriteFailed)?;
+    created.push(Created::File(dest));
+    file.write_all(content)
+        .map_err(|_| BundleReason::WriteFailed)
 }
 
 fn should_hide(name: &str) -> bool {
@@ -384,11 +422,25 @@ const UTF8_NAME_FLAG: u16 = 0x0800;
 const DATA_DESCRIPTOR_FLAG: u8 = 0x08;
 const LOCAL_HEADER_SIGNATURE: &[u8] = b"PK\x03\x04";
 
+/// The stored offset is exact unless something was prepended to the archive.
+/// Trying it first matters: `Detect` assumes that nothing lies between the
+/// directory and its end record, where some tools write a ZIP64 record.
+fn open_archive(zip_bytes: &[u8]) -> Option<ZipArchive<Cursor<&[u8]>>> {
+    [ArchiveOffset::Known(0), ArchiveOffset::Detect]
+        .into_iter()
+        .find_map(|archive_offset| {
+            ZipArchive::with_config(Config { archive_offset }, Cursor::new(zip_bytes)).ok()
+        })
+}
+
 /// A folder may be listed more than once, but the crate keeps one entry per
 /// name and then reports the others as hidden. Returns a copy without the
 /// repeats; files are left for the crate to refuse.
 fn without_repeated_folders(zip_bytes: &[u8], archive_offset: u64) -> Option<Vec<u8>> {
-    let mut iterable = ZipIterable::try_new(Cursor::new(zip_bytes), Config::default()).ok()?;
+    let config = Config {
+        archive_offset: ArchiveOffset::Known(archive_offset),
+    };
+    let mut iterable = ZipIterable::try_new(Cursor::new(zip_bytes), config).ok()?;
     let mut bytes = zip_bytes.to_vec();
     let mut seen_folders = HashSet::<Box<[u8]>>::new();
     let mut central_start = None;
@@ -474,7 +526,10 @@ fn with_consistent_headers(
             .get_mut(10..14)?
             .copy_from_slice(&time);
     }
-    let mut aligned = ZipArchive::new(Cursor::new(bytes)).ok()?;
+    let config = Config {
+        archive_offset: ArchiveOffset::Known(archive.offset()),
+    };
+    let mut aligned = ZipArchive::with_config(config, Cursor::new(bytes)).ok()?;
     aligned.validate_header_consistency().ok()?;
     if has_local_header_outside_entries(&mut aligned, zip_bytes)? {
         return None;
@@ -509,32 +564,43 @@ fn has_local_header_outside_entries(
     Some(false)
 }
 
-/// Collision keys of the archive's files and folders; folders end in `/`.
+/// The archive's files and folders; folders end in `/`.
 #[derive(Default)]
-struct SeenPaths(BTreeSet<String>);
+struct SeenPaths {
+    paths: BTreeSet<String>,
+    file_keys: HashSet<String>,
+}
 
 impl SeenPaths {
-    fn key(path: &str) -> String {
+    fn normalized(path: &str) -> String {
         ComposingNormalizerBorrowed::new_nfc()
             .normalize(path)
-            .to_lowercase()
+            .into_owned()
     }
 
-    /// False when the archive already has a file with this name.
+    /// False when the archive already has a file with this name. Case is
+    /// ignored because case-insensitive volumes merge both.
     fn insert_file(&mut self, path: &str) -> bool {
-        self.0.insert(Self::key(path))
+        let path = Self::normalized(path);
+        let is_new = self.file_keys.insert(path.to_lowercase());
+        self.paths.insert(path);
+        is_new
     }
 
     fn insert_folder(&mut self, path: &str) {
-        self.0.insert(Self::key(path) + "/");
+        self.paths.insert(Self::normalized(path) + "/");
     }
 
+    /// `LICENSE` with `license/index.ts` is a valid project on a case-sensitive
+    /// volume, so case counts here; on others the write fails.
+    ///
     /// Compares neighbors instead of storing parents, whose total size is
     /// quadratic in the length of a deep path.
     fn has_file_used_as_folder(&self) -> bool {
-        self.0.iter().filter(|key| !key.ends_with('/')).any(|file| {
+        let mut files = self.paths.iter().filter(|path| !path.ends_with('/'));
+        files.any(|file| {
             let folder = format!("{file}/");
-            self.0
+            self.paths
                 .range::<str, _>((Included(folder.as_str()), Unbounded))
                 .next()
                 .is_some_and(|next| next.starts_with(&folder))
@@ -551,8 +617,7 @@ fn unpack_zip_bundle(
     zip_bytes: &[u8],
     windows_target: bool,
 ) -> Result<UnpackedBundle, BundleReason> {
-    let archive =
-        ZipArchive::new(Cursor::new(zip_bytes)).map_err(|_| BundleReason::MalformedZip)?;
+    let archive = open_archive(zip_bytes).ok_or(BundleReason::MalformedZip)?;
     if archive.len() > MAX_ARCHIVE_ENTRIES {
         return Err(BundleReason::TooManyFiles);
     }
@@ -560,8 +625,7 @@ fn unpack_zip_bundle(
     let (archive, zip_bytes) = if archive.has_duplicate_names() {
         deduplicated = without_repeated_folders(zip_bytes, archive.offset())
             .ok_or(BundleReason::MalformedZip)?;
-        let archive = ZipArchive::new(Cursor::new(&deduplicated[..]))
-            .map_err(|_| BundleReason::MalformedZip)?;
+        let archive = open_archive(&deduplicated).ok_or(BundleReason::MalformedZip)?;
         (archive, &deduplicated[..])
     } else {
         (archive, zip_bytes)
@@ -807,7 +871,7 @@ fn decode_base64(input: &str) -> Option<Vec<u8>> {
 mod tests {
     use super::*;
     use std::env;
-    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::UNIX_EPOCH;
 
     use crate::fs_ops::base64_encode;
@@ -1317,7 +1381,8 @@ mod tests {
         for (names, reason) in [
             (&["src/", "src/", "a.txt", "a.txt"][..], "malformed-zip"),
             (&["src", "src/a.txt"], "malformed-zip"),
-            (&["src/a.txt", "src-b.txt", "SRC"], "malformed-zip"),
+            (&["src/a.txt", "src-b.txt", "src"], "malformed-zip"),
+            (&["\u{e9}/a.txt", "e\u{301}"], "malformed-zip"),
             (&["src", "src/"], "malformed-zip"),
             (&["\u{e9}.txt", "e\u{301}.txt"], "malformed-zip"),
             (&["\u{c9}.txt", "e\u{301}.txt"], "malformed-zip"),
@@ -1333,6 +1398,85 @@ mod tests {
         assert_eq!(unpacked_names(&raw_zip_of(&siblings)), siblings);
     }
 
+    /// Imports into a new folder that already has a `.DS_Store`, and returns
+    /// the reply and everything the folder holds afterwards.
+    fn import_next_to_metadata(names: &[&str]) -> (Value, Vec<String>) {
+        fn list(folder: &Path, prefix: &str, found: &mut Vec<String>) {
+            for entry in fs::read_dir(folder).expect("folder").flatten() {
+                let name = format!("{prefix}{}", entry.file_name().to_string_lossy());
+                if entry.path().is_dir() {
+                    list(&entry.path(), &format!("{name}/"), found);
+                }
+                found.push(name);
+            }
+        }
+
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let base = env::temp_dir().join(format!(
+            "lingua-bundle-new-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        let target = base.join("target");
+        fs::create_dir_all(&target).expect("target");
+        fs::write(target.join(".DS_Store"), "mine").expect("metadata");
+        let dialogs = Arc::new(StubDialogs {
+            save_to: None,
+            pick_dir: Some(target.clone()),
+        });
+        let service = BundleService::new(Arc::new(FsSandbox::new(&base.join("data"))), dialogs);
+        let bytes = json!({ "__linguaBytes": base64_encode(&raw_zip_of(names)) });
+        let reply = service
+            .handle_invoke("fs:importBundle", &[bytes])
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            fs::read_to_string(target.join(".DS_Store")).expect("metadata"),
+            "mine"
+        );
+        let mut found = Vec::new();
+        list(&target, "", &mut found);
+        found.sort();
+        let _ = fs::remove_dir_all(&base);
+        (reply, found)
+    }
+
+    #[test]
+    fn a_failed_import_removes_only_what_it_created() {
+        let too_long = "x".repeat(300);
+        let (reply, found) = import_next_to_metadata(&["src/lib/a.txt", "b.txt", &too_long]);
+        assert_eq!(reply["reason"], "write-failed");
+        assert_eq!(found, [".DS_Store"]);
+    }
+
+    #[test]
+    fn keeps_the_metadata_files_that_the_folder_already_has() {
+        let (reply, found) = import_next_to_metadata(&[".DS_Store", "a.txt"]);
+        assert_eq!(reply["ok"], true);
+        assert_eq!(reply["fileCount"], 1);
+        assert_eq!(found, [".DS_Store", "a.txt"]);
+    }
+
+    /// Which names are the same depends on the volume, so both results are
+    /// valid; losing one of the files is not.
+    #[test]
+    fn never_replaces_a_file_with_another_from_the_same_bundle() {
+        for names in [
+            &["stra\u{df}e.txt", "strasse.txt"][..],
+            &["\u{fb01}le.txt", "file.txt"],
+            &["LICENSE", "license/index.ts"],
+            &["license/index.ts", "LICENSE"],
+        ] {
+            let (reply, found) = import_next_to_metadata(names);
+            if reply["ok"] == true {
+                assert!(names.iter().all(|name| found.iter().any(|f| f == name)));
+            } else {
+                assert_eq!(reply["reason"], "write-failed", "{names:?}");
+                assert_eq!(found, [".DS_Store"], "{names:?}");
+            }
+        }
+    }
+
     #[test]
     fn deep_paths_store_only_their_own_length() {
         let deep = "a/".repeat(32_000) + "b.txt";
@@ -1340,7 +1484,7 @@ mod tests {
         assert!(seen.insert_file(&deep));
         seen.insert_folder("c");
         assert_eq!(
-            seen.0.iter().map(String::len).sum::<usize>(),
+            seen.paths.iter().map(String::len).sum::<usize>(),
             deep.len() + "c/".len()
         );
         assert!(!seen.has_file_used_as_folder());

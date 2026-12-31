@@ -577,26 +577,43 @@ cannot bypass the 16 MiB per-file or 200 MiB aggregate ceilings. Main repeats
 the same validation before writing regular files into a user-chosen empty
 directory.
 
+The volume decides which names are the same: APFS merges `straße.txt` with
+`strasse.txt`, and case-insensitive volumes merge `LICENSE` with
+`license/index.ts`, which is a valid project elsewhere. Electron and the Rust
+shell therefore create every file exclusively. A collision or any other error
+fails the import as `write-failed` and removes the files and folders that this
+import created. OS metadata that the folder already had, such as `.DS_Store`,
+is kept, and the bundle's copy of it is not written.
+
 The central directory decides which entries exist and where their data starts
 and ends, in the preview and the Electron import (`src/shared/zipDirectory.ts`)
 and in the Rust desktop shell (`rust/desktop/src/bundle_ops.rs`). All of them
 refuse the whole archive as `malformed-zip` when a local header disagrees with
 it on a name, method, size or checksum, when it does not list a local header,
-when a file name repeats or is also a folder, when entries overlap, when the
-content does not match its declared size or checksum, and when a name flagged as
-UTF-8 is not. A signature inside an entry's content means nothing, so a zip
-within a bundle is one file. A name without the UTF-8 flag is read as UTF-8 when
-it is valid, and as CP437 otherwise. The archives in
-`tests/fixtures/project-bundle/archives` fix the result for both readers.
+when a file name repeats or is also a folder with the same case, when entries
+overlap, when the content does not match its declared size or checksum, and when
+a name flagged as UTF-8 is not. A signature inside an entry's content means
+nothing, so a zip within a bundle is one file. A name without the UTF-8 flag is
+read as UTF-8 when it is valid, and as CP437 otherwise. Its Unicode Path field
+replaces it only when both can name the same file: same folders and extension,
+and letters lost only to the charset or to a DOS short name (`LONGFI~1.TXT`).
+The archives in `tests/fixtures/project-bundle/archives` fix the result for both
+readers.
 
 Traversal, absolute paths, drive prefixes such as `a:b.txt`, `\`, NUL and
 repository metadata are refused on every platform, because a bundle travels
 between them. The Rust shell also refuses reserved device names, trailing dots
 or spaces and the characters Windows forbids when the import runs on Windows;
-Electron checks only `:` there. Three differences remain: Rust refuses the whole
-archive for an unsafe or oversized entry that Electron skips and lists in the
-preview, it also treats `.hg` and `.svn` as repository metadata, and it refuses
-empty path segments and malformed timestamp fields that Electron ignores.
+Electron checks only `:` there. These differences remain:
+
+- Rust refuses the whole archive for an unsafe or oversized entry that Electron
+  skips and lists in the preview.
+- Rust also treats `.hg` and `.svn` as repository metadata, and refuses empty
+  path segments and malformed timestamp fields that Electron ignores.
+- Rust finds the directory of an archive with a prefix even when its recorded
+  size is wrong.
+- Rust refuses a Unicode Path field when the CP437 name has an accent after its
+  last dot (`12. Café`); Electron accepts it.
 
 #### Playground URL imports
 

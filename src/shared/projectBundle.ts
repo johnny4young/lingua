@@ -24,14 +24,15 @@
  *     headers before inflating an entry, then feeds compressed input in
  *     bounded chunks and counts the ACTUAL inflated bytes. A header that
  *     lies about `originalSize` therefore stops during inflation instead of
- *     allocating the entire archive first. Pack uses the same caps so Lingua
- *     never exports a bundle its importer would reject.
+ *     allocating the entire archive first. Pack uses the same caps, but it
+ *     keeps names that differ only in case, such as `README.md` with
+ *     `readme.md`, and the import refuses those.
  *
  * Binary-safe: entries are carried as `Uint8Array`, so images / fixtures
  * round-trip byte-for-byte when the caller chooses to include them.
  */
 
-import { Inflate, strToU8, zipSync } from 'fflate';
+import { Inflate, Zip, ZipDeflate, strToU8, zipSync } from 'fflate';
 import {
   ProjectBundleExportError,
   projectBundleExportLimit,
@@ -150,13 +151,20 @@ export interface BundlePathOptions {
 /** Git metadata has filesystem aliases on case-insensitive NTFS/HFS volumes. */
 function containsRepositoryMetadata(rawPath: string): boolean {
   return rawPath.split(/[\\/]/u).some(segment => {
-    const name = segment
+    const bare = segment
       .replace(/[\u200c-\u200f\u202a-\u202e\u206a-\u206f\ufeff]/gu, '')
       .split(':')[0]!
-      .replace(/[ .]+$/u, '')
       .toLowerCase();
+    const name = withoutTrailingDotsAndSpaces(bare);
     return name === '.git' || /^git~[0-9]+$/u.test(name);
   });
+}
+
+/** A `$` regex would retry at every space of a long run, in quadratic time. */
+function withoutTrailingDotsAndSpaces(name: string): string {
+  let end = name.length;
+  while (end > 0 && (name[end - 1] === ' ' || name[end - 1] === '.')) end -= 1;
+  return name.slice(0, end);
 }
 
 /**
@@ -211,7 +219,8 @@ export function packBundle(
   opts: BundleCapOverrides = {}
 ): Uint8Array {
   const caps = resolveBundleCaps(opts);
-  const zipInput: Record<string, Uint8Array> = {};
+  // Without a prototype, a file named `__proto__` is an ordinary key.
+  const zipInput = Object.create(null) as Record<string, Uint8Array>;
   let fileCount = 0;
   let totalBytes = 0;
   for (const file of files) {
@@ -260,7 +269,9 @@ export function packBundle(
     );
   }
   zipInput[PROJECT_BUNDLE_MANIFEST_NAME] = manifestBytes;
-  const zipBytes = zipSync(zipInput, { level: 6 });
+  const zipBytes = Object.hasOwn(zipInput, '__proto__')
+    ? zipEntryByEntry(zipInput)
+    : zipSync(zipInput, { level: 6 });
   if (zipBytes.byteLength > caps.maxBundleBytes) {
     throw new ProjectBundleExportError(
       'too-large',
@@ -268,6 +279,28 @@ export function packBundle(
     );
   }
   return zipBytes;
+}
+
+/**
+ * `zipSync` copies its input to a plain object, which loses `__proto__`. This
+ * is not the default because it writes each size after the content, and older
+ * importers misread a zip stored inside such an archive.
+ */
+function zipEntryByEntry(files: Record<string, Uint8Array>): Uint8Array {
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  const zip = new Zip((error, chunk) => {
+    if (error) throw error;
+    chunks.push(chunk);
+    size += chunk.byteLength;
+  });
+  for (const [path, bytes] of Object.entries(files)) {
+    const entry = new ZipDeflate(path, { level: 6 });
+    zip.add(entry);
+    entry.push(bytes, true);
+  }
+  zip.end();
+  return concatByteChunks(chunks, size);
 }
 
 /**
@@ -300,7 +333,8 @@ export function unpackBundle(
   const rejects: BundleEntryReject[] = [];
   const accepted: { entry: ZipEntry; path: string }[] = [];
   const fileKeys = new Set<string>();
-  const folderKeys = new Set<string>();
+  const filePaths = new Set<string>();
+  const folderPaths = new Set<string>();
   let declaredBytes = 0;
   let archiveFileCount = 0;
   for (const entry of entries) {
@@ -310,7 +344,7 @@ export function unpackBundle(
     }
     const safe = validateBundleEntryPath(entry.name, opts);
     if (entry.name.endsWith('/')) {
-      if (safe !== null) folderKeys.add(collisionKey(safe));
+      if (safe !== null) folderPaths.add(comparablePath(safe));
       continue;
     }
     if (entry.name !== PROJECT_BUNDLE_MANIFEST_NAME) {
@@ -323,9 +357,12 @@ export function unpackBundle(
       rejects.push({ path: entry.name, reason: 'path-traversal' });
       continue;
     }
-    const key = collisionKey(safe);
+    // Case-insensitive volumes merge `README.md` and `readme.md`.
+    const path = comparablePath(safe);
+    const key = path.toLowerCase();
     if (fileKeys.has(key)) return { ok: false, reason: 'malformed-zip' };
     fileKeys.add(key);
+    filePaths.add(path);
     if (entry.originalSize > caps.maxEntryBytes) {
       rejects.push({ path: safe, reason: 'entry-too-large' });
       continue;
@@ -336,7 +373,7 @@ export function unpackBundle(
     }
     accepted.push({ entry, path: safe });
   }
-  if (hasFileUsedAsFolder(fileKeys, folderKeys)) {
+  if (hasFileUsedAsFolder(filePaths, folderPaths)) {
     return { ok: false, reason: 'malformed-zip' };
   }
 
@@ -361,23 +398,32 @@ export function unpackBundle(
   return { ok: true, manifest, files, rejects, totalBytes };
 }
 
+/** More marks in a row than any volume accepts in a name. */
+const UNWRITABLE_MARKS = /\p{M}{256}/u;
+
 /**
- * Case-insensitive volumes merge `README.md` and `readme.md`. No path contains
- * NUL, and as the separator it sorts a folder right before its contents.
+ * Normalizing sorts each run of marks in quadratic time, so a name that no
+ * volume can hold stays as it is. No path contains NUL, and as the separator it
+ * sorts a folder right before its contents.
  */
-function collisionKey(path: string): string {
-  return path.normalize('NFC').toLowerCase().replaceAll('/', '\0');
+function comparablePath(path: string): string {
+  const normalized = UNWRITABLE_MARKS.test(path) ? path : path.normalize('NFC');
+  return normalized.replaceAll('/', '\0');
 }
 
+/**
+ * `LICENSE` with `license/index.ts` is a valid project on a case-sensitive
+ * volume. On others the write fails, since it never replaces what exists.
+ */
 function hasFileUsedAsFolder(
-  fileKeys: ReadonlySet<string>,
-  folderKeys: ReadonlySet<string>
+  files: ReadonlySet<string>,
+  folders: ReadonlySet<string>
 ): boolean {
-  const sorted = [...new Set([...fileKeys, ...folderKeys])].sort();
+  const sorted = [...new Set([...files, ...folders])].sort();
   return sorted.some(
-    (key, index) =>
-      fileKeys.has(key) &&
-      (folderKeys.has(key) || sorted[index + 1]?.startsWith(`${key}\0`))
+    (path, index) =>
+      files.has(path) &&
+      (folders.has(path) || sorted[index + 1]?.startsWith(`${path}\0`))
   );
 }
 

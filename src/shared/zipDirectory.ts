@@ -153,9 +153,10 @@ function readEndRecord(view: DataView, at: number): DirectoryLocation | null {
     view.getUint32(at + 4, true) !== 0 || view.getUint16(at + 8, true) !== count;
   if (spansDisks) return null;
   if (count === 0) return offset > at ? null : { start: at, count, prefix: 0 };
-  // The directory normally ends here, which reveals any prefix before the
-  // archive; otherwise a record lies between them and the offset is exact.
-  for (const start of [at - size, offset]) {
+  // The stored offset is exact unless something was prepended to the archive.
+  // Trying it first matters: a ZIP64 record between the directory and this one
+  // makes `at - size` point past the first header.
+  for (const start of [offset, at - size]) {
     if (start < offset || start + CENTRAL_HEADER_BYTES > at) continue;
     if (view.getUint32(start, true) !== CENTRAL_HEADER) continue;
     return { start, count, prefix: start - offset };
@@ -332,21 +333,57 @@ function decodeName({ name: raw, flags, unicodePath }: HeaderFields): string | n
   return agrees ? spelled : null;
 }
 
-/** Whether both can name the same file, given that one charset lost letters. */
+/**
+ * Whether the Unicode path can be the full spelling of `name`, which lost
+ * letters to an old charset or is a DOS short name.
+ */
 function isSpellingOf(unicode: string, name: string): boolean {
-  if (unicode.split('/').length !== name.split('/').length) return false;
-  const left = unicode.toLowerCase();
-  const right = name.toLowerCase();
+  const spelled = unicode.toLowerCase().split('/');
+  const stored = name.toLowerCase().split('/');
+  return (
+    spelled.length === stored.length &&
+    spelled.every((segment, index) => isSegmentSpellingOf(segment, stored[index]!))
+  );
+}
+
+function isSegmentSpellingOf(spelled: string, stored: string): boolean {
+  if (spelled === stored) return true;
+  // The empty segment after a final `/` is what makes an entry a folder.
+  if (spelled === '' || stored === '') return false;
+  const [spelledStem, spelledExtension] = splitExtension(spelled);
+  const [storedStem, storedExtension] = splitExtension(stored);
+  if (spelledExtension !== storedExtension) {
+    // No charset loses an ASCII letter, or the extension as a whole.
+    if (isAscii(spelledExtension) || storedExtension === '') return false;
+    if (!agreesInAscii(spelledExtension, storedExtension)) return false;
+  }
+  // `LONGFI~1.TXT` keeps, in order, some letters of the long name.
+  const shortName = storedStem.length <= 8 && /^(.+)~[0-9]+$/u.exec(storedStem);
+  if (shortName && isSubsequence(asciiOnly(shortName[1]!), spelledStem)) return true;
+  return (
+    !(isAscii(spelled) && isAscii(stored)) && agreesInAscii(spelledStem, storedStem)
+  );
+}
+
+/** The extension keeps its dot. A name that only starts with one has none. */
+function splitExtension(segment: string): [stem: string, extension: string] {
+  const dot = segment.lastIndexOf('.');
+  return dot <= 0 ? [segment, ''] : [segment.slice(0, dot), segment.slice(dot)];
+}
+
+/** Whether both can be the same text, if a charset lost the other letters. */
+function agreesInAscii(left: string, right: string): boolean {
   const leftAscii = asciiOnly(left);
   const rightAscii = asciiOnly(right);
-  if (left === leftAscii && right === rightAscii) return left === right;
   return isSubsequence(leftAscii, rightAscii) || isSubsequence(rightAscii, leftAscii);
 }
 
+function isAscii(text: string): boolean {
+  return asciiOnly(text) === text;
+}
+
 function asciiOnly(text: string): string {
-  return Array.from(text)
-    .filter(character => character < '\u0080')
-    .join('');
+  return text.replace(/[^\0-\x7f]/gu, '');
 }
 
 function isSubsequence(part: string, whole: string): boolean {
