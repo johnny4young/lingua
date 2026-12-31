@@ -92,6 +92,7 @@ migration.
 - Socket database engines — PostgreSQL (`postgres`), MySQL / MariaDB
   (`mysql`), and SQL Server (`sqlserver`) — execute natively over DNS-pinned
   wire-protocol clients (`sql_postgres.rs`, `sql_mysql.rs`, `sql_mssql.rs`)
+  over one shared socket, session and stop layer (`sql_socket.rs`)
   sharing `PinnedTls` (`rustls`) across all five SSL modes (`disable`, `prefer`
   with plain fallback when the server declines encryption, `require`,
   `verify-ca`, `verify-full`, plus custom CA and mTLS client PEMs, including IP
@@ -102,20 +103,30 @@ migration.
   introspection (`sql-db:introspect`), and transactional row edits
   (`sql-db:apply-edits`) with lock/statement timeouts and optimistic conflict
   detection; idle pooled sockets are probed before reuse and reconnected when
-  closed by the server:
+  closed by the server. Stop and the timeout reach a statement from its first
+  byte to its last row and keep the session, with its transaction and temporary
+  tables; the socket closes only when the server does not take the cancel or
+  does not obey it within five seconds. The run then reports the statement's own
+  outcome, or says that it is unknown. A write that returns rows is read to its
+  end before its first page is shown, up to 64 MiB of rows. A session lost inside
+  a transaction fails the next statement once instead of running it on a new
+  session:
   - PostgreSQL v3.0: Cleartext/MD5/SCRAM-SHA-256 auth, server-side portal
     streaming, out-of-band `CancelRequest`, `EXPLAIN (FORMAT JSON)`, and shared
     `pg_catalog` introspection.
   - MySQL / MariaDB Protocol 10: `mysql_native_password`,
-    `caching_sha2_password`, and `mysql_clear_password` auth, streaming text
-    rows (`KILL QUERY` and drain on early close to keep the session alive),
+    `caching_sha2_password`, `sha256_password` (TLS only), and
+    `mysql_clear_password` auth, streaming text rows (`KILL QUERY`, sent to the
+    address of the session, and a drain on early close), `CALL` with its first
+    result set,
     `EXPLAIN` estimates, `information_schema` introspection, and server-side
     prepared statements in `STRICT_ALL_TABLES` mode for row edits.
   - SQL Server TDS 7.4: TDS-wrapped `PRELOGIN` TLS handshake, `LOGIN7` auth
     (including `ENVCHANGE` `ROUTING_CHANGE` redirects under `allowPrivateHost`
     policy), transaction descriptor tracking, incremental packet/row streaming
-    for `SQL_BATCH`, parameterized `sp_executesql` RPCs, `ATTENTION` cancel on
-    plain connections (closing the socket on TLS connections),
+    for `SQL_BATCH`, parameterized `sp_executesql` RPCs, `ATTENTION` cancel,
+    `varchar` text in the code page of its collation (an unknown one is an
+    error), `sql_variant` and CLR columns (as base64),
     `SET SHOWPLAN_ALL` (`EXPLAIN` and write estimates), `sys`/`INFORMATION_SCHEMA`
     introspection, and `@@ROWCOUNT` transactional row edits.
 
@@ -131,6 +142,22 @@ Known gaps against the Electron app:
   persistence; neither SSH tunnels nor file DuckDB query/introspection/row-edit
   engines are wired yet. Cross-source `remote(...)` staging
   (`sql-db:stage-remote`) is not yet wired for any connection.
+
+- MySQL `caching_sha2_password` needs TLS for the first sign-in of an account,
+  because the RSA password exchange is not implemented. Once the server has
+  cached the account, a plain connection works too.
+- PostgreSQL arrays, `point` and `circle` show the text that the server sends;
+  the Electron app parses them.
+
+Deliberate differences from the Electron app in PostgreSQL, MySQL, and SQL
+Server connections:
+
+- SQL Server columns keep their exact type name, and decimals their exact
+  digits; the Electron app shows both as a float. A `datetimeoffset` keeps its
+  offset instead of being converted to UTC.
+- `CALL` shows the first result set only; the Electron app mixes all of them.
+- `COPY` from or to the client ends with an answer; the Electron app waits for
+  one that never comes.
 
 Deliberate differences from the Electron app in SQLite connections:
 
