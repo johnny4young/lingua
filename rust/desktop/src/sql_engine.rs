@@ -3404,6 +3404,21 @@ mod tests {
         let wait_after = |sql: &str| {
             let out = mgr.run_now("r", "c1", path.clone(), sql.into(), access, 30_000);
             assert!(out.get("errorMessage").is_none(), "{sql}: {out}");
+            let state = mgr.state.lock().unwrap();
+            let session = Arc::clone(&state.sessions["c1"]);
+            let paged = state.open_runs.contains_key("r");
+            drop(state);
+            if !paged {
+                // The worker answers before it hands the handle back.
+                let slot = session.slot.lock().unwrap();
+                let (_slot, waited) = session
+                    .freed
+                    .wait_timeout_while(slot, Duration::from_secs(30), |slot| {
+                        !slot.queue.is_empty() || slot.idle.is_none()
+                    })
+                    .unwrap();
+                assert!(!waited.timed_out(), "{sql}");
+            }
             mgr.edit_lock_wait("c1")
         };
         assert_eq!(mgr.edit_lock_wait("c1"), EDIT_LOCK_WAIT);
