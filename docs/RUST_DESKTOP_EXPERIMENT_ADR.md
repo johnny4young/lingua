@@ -86,7 +86,17 @@ migration.
   `sql-db:fetch`/`sql-db:cancel`, `sql-db:introspect`, Neon/ClickHouse
   `sql-db:estimate`, and libSQL/Neon transactional `sql-db:apply-edits`), with
   Keychain/session credential lookup, `password-needed` recovery on auth
-  failure, and plain-HTTP libSQL restricted to private/local hosts. Stop and
+  failure, and plain-HTTP libSQL restricted to private/local hosts.
+- PostgreSQL socket connections (`postgres`) execute natively over a DNS-pinned
+  PostgreSQL v3.0 wire-protocol client (`sql_postgres.rs`) sharing `PinnedTls`
+  (`rustls`) across all five SSL modes (`disable`, `prefer` with `SSLRequest`
+  `'N'` fallback, `require`, `verify-ca`, `verify-full`, plus custom CA and
+  mTLS client PEMs), Cleartext/MD5/SCRAM-SHA-256 auth, persistent sessions per
+  connection, server-side portal streaming (`sql-db:execute`/`sql-db:fetch`),
+  out-of-band `CancelRequest` (`sql-db:cancel`), `EXPLAIN (FORMAT JSON)` write
+  estimates (`sql-db:estimate`), `pg_catalog` introspection (`sql-db:introspect`),
+  and transactional row edits (`sql-db:apply-edits`) with `lock_timeout`/
+  `statement_timeout` and conflict detection. Stop and
   the timeout close the request's connection. ClickHouse rows are paged as they
   arrive; the other three send an answer whole, up to 64 MiB.
 
@@ -97,7 +107,7 @@ Known gaps against the Electron app:
 - Local SQL has no native DuckDB engine. `sql-local:status` reports it as
   unavailable, so the renderer uses DuckDB-WASM, and folder mounts are metadata
   only.
-- Socket database engines (PostgreSQL, MySQL, SQL Server), SSH tunnels, and
+- Remaining socket database engines (MySQL, SQL Server), SSH tunnels, and
   file DuckDB connections can be saved, imported, exported, and tested via
   DNS/TCP or file-existence checks only (not SSH), with OS Keychain credential
   persistence; none of them have native query, introspection, write-estimate,

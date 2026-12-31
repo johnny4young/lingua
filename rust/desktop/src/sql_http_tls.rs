@@ -43,6 +43,47 @@ impl PinnedTls {
         let config = Arc::new(client_config(ssl)?);
         Ok(Self { config, name })
     }
+
+    /// Completes a TLS handshake over an already-connected socket.
+    pub fn wrap_stream<S: io::Read + io::Write>(
+        &self,
+        mut sock: S,
+    ) -> Result<StreamOwned<ClientConnection, S>, SqlDriverError> {
+        let mut conn = ClientConnection::new(Arc::clone(&self.config), self.name.clone())
+            .map_err(|err| classify_rustls_error(&err))?;
+        conn.complete_io(&mut sock).map_err(classify_tls_io_error)?;
+        Ok(StreamOwned::new(conn, sock))
+    }
+}
+
+pub(crate) fn classify_rustls_error(tls: &rustls::Error) -> SqlDriverError {
+    let fix = match tls {
+        rustls::Error::InvalidCertificate(
+            CertificateError::NotValidForName | CertificateError::NotValidForNameContext { .. },
+        ) => "tls-hostname",
+        rustls::Error::InvalidCertificate(_) => "tls-untrusted",
+        rustls::Error::InvalidMessage(rustls::InvalidMessage::InvalidContentType) => {
+            "tls-unsupported"
+        }
+        _ => "unknown",
+    };
+    tls_error(fix, tls.to_string())
+}
+
+fn classify_tls_io_error(err: io::Error) -> SqlDriverError {
+    if let Some(tls) = err
+        .get_ref()
+        .and_then(|inner| inner.downcast_ref::<rustls::Error>())
+    {
+        return classify_rustls_error(tls);
+    }
+    if matches!(
+        err.kind(),
+        io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock
+    ) {
+        return SqlDriverError::connect("tls", "unreachable", "TLS handshake timed out.");
+    }
+    tls_error("unknown", err.to_string())
 }
 
 fn tls_error(fix: &'static str, message: impl Into<String>) -> SqlDriverError {

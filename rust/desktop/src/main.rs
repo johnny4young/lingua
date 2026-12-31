@@ -21,6 +21,7 @@ mod sql_http;
 mod sql_http_tls;
 mod sql_import;
 mod sql_ops;
+mod sql_postgres;
 mod terminal_ops;
 mod utf8_stream;
 mod utility_popout;

@@ -1976,7 +1976,7 @@ pub struct RunControl {
 }
 
 impl RunControl {
-    fn new(session_id: &str) -> Self {
+    pub(crate) fn new(session_id: &str) -> Self {
         Self {
             session_id: session_id.to_string(),
             interrupt: Mutex::new(None),
@@ -1988,7 +1988,7 @@ impl RunControl {
         }
     }
 
-    fn cancel(&self) {
+    pub(crate) fn cancel(&self) {
         self.stop(&self.cancelled);
         self.settle();
     }

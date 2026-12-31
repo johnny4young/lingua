@@ -359,7 +359,7 @@ fn percent_encode_component(raw: &str) -> String {
     out
 }
 
-fn row_object(names: &[String], values: Vec<Value>) -> Value {
+pub(crate) fn row_object(names: &[String], values: Vec<Value>) -> Value {
     let mut map = Map::with_capacity(names.len());
     for (idx, name) in names.iter().enumerate() {
         map.insert(
@@ -1439,8 +1439,8 @@ pub fn explain_row_estimate(plan: Option<&Value>) -> Option<u64> {
         .and_then(|v| v.as_u64().or_else(|| v.as_f64().map(|f| f.max(0.0) as u64)))
 }
 
-fn neon_cell(val: Option<&Value>, oid: u32) -> Value {
-    let Some(s) = val.and_then(Value::as_str) else {
+pub(crate) fn postgres_text_cell(val: Option<&str>, oid: u32) -> Value {
+    let Some(s) = val else {
         return Value::Null;
     };
     if oid == 16 {
@@ -1465,6 +1465,10 @@ fn neon_cell(val: Option<&Value>, oid: u32) -> Value {
         return Value::String(base64_encode(&bytes));
     }
     Value::String(s.to_string())
+}
+
+fn neon_cell(val: Option<&Value>, oid: u32) -> Value {
+    postgres_text_cell(val.and_then(Value::as_str), oid)
 }
 
 fn decode_hex(hex: &str) -> Option<Vec<u8>> {
