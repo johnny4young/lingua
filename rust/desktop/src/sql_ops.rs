@@ -1238,6 +1238,7 @@ impl SqlService {
             }
             let real_path = fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
             let mut driver = SqliteDriver::new(real_path, false);
+            driver.lock_wait = self.runs.edit_lock_wait(conn_id);
             let detail_req = SqlIntrospectRequest::Detail {
                 schema: schema.to_string(),
                 name: table_name.to_string(),
@@ -1268,8 +1269,7 @@ impl SqlService {
                 return json!({ "ok": false, "reason": "invalid" });
             }
             let stmts = build_row_edit_statements(&table, &changes);
-            let turn = self.runs.begin_edit(conn_id);
-            driver.lock_wait = turn.lock_wait;
+            let _turn = self.runs.begin_edit(conn_id);
             let deadline = Instant::now() + Duration::from_millis(ROW_EDIT_BUDGET_MS);
             return match driver.apply_edits(&stmts, deadline) {
                 Ok(applied) => json!({ "ok": true, "applied": applied }),

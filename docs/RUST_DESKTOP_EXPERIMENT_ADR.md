@@ -101,9 +101,11 @@ Deliberate differences from the Electron app in SQLite connections:
 - A row edit first closes the connection's own open read result, because its
   read lock can make the edit fail with `database is locked`. Paging that result
   afterwards reports it as closed, also for a copy to a local table that was
-  reading it. Rows returned by a write and forced read-only reads stay open.
-  Inside a transaction the user opened, nothing is closed and the edit fails at
-  once if that transaction holds a lock.
+  reading it. Rows returned by a write stay open. So do forced read-only reads,
+  such as `remote(...)` staging, and the edit still fails if one holds its lock
+  for longer than the 10 s an edit waits. Inside a transaction the user opened,
+  nothing is closed, and the edit gives up within a few seconds when that
+  transaction holds a lock.
 - `affectedRows` is 0 for anything but `INSERT`, `UPDATE`, `DELETE` and
   `REPLACE`. Electron passes on the count SQLite kept from the previous
   statement.

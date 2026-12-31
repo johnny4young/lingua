@@ -12,7 +12,9 @@ use rusqlite::config::DbConfig;
 use rusqlite::fallible_iterator::FallibleIterator;
 use rusqlite::hooks::{AuthAction, Authorization};
 use rusqlite::types::ValueRef;
-use rusqlite::{Batch, Connection, InterruptHandle, OpenFlags, Statement, params_from_iter};
+use rusqlite::{
+    Batch, Connection, InterruptHandle, OpenFlags, Statement, TransactionState, params_from_iter,
+};
 use serde_json::{Map, Number, Value, json};
 
 use crate::fs_ops::base64_encode;
@@ -31,6 +33,8 @@ pub const MAX_EDIT_VALUE_LENGTH: usize = 1024 * 1024;
 pub const MAX_CHANGE_SET_LENGTH: usize = 16 * 1024 * 1024;
 pub const ROW_EDIT_BUDGET_MS: u64 = 60_000;
 const EDIT_LOCK_WAIT: Duration = Duration::from_secs(10);
+const HELD_LOCK_WAIT: Duration = Duration::from_secs(1);
+const CATALOG_LOCK_WAIT: Duration = Duration::from_secs(5);
 const SESSION_WAIT_POLL: Duration = Duration::from_millis(20);
 const MAX_NAME_LEN: usize = 256;
 const MAX_SIGNATURE_LEN: usize = 2_048;
@@ -1553,6 +1557,7 @@ impl SqliteDriver {
     fn open_until(&self, read_only: bool, deadline: Instant) -> Result<Connection, SqlDriverError> {
         let mut conn = open_sqlite_connection(&self.path, read_only)?;
         conn.progress_handler(1000, Some(move || Instant::now() >= deadline))?;
+        conn.busy_timeout(self.lock_wait.min(CATALOG_LOCK_WAIT))?;
         Ok(conn)
     }
 }
@@ -2034,22 +2039,6 @@ struct SessionSlot {
     idle: Option<FileHandle>,
     /// The handle's last statement left a transaction open.
     in_transaction: bool,
-    /// Row edits being applied on another handle.
-    edits: usize,
-}
-
-/// Makes way for row edits until it is dropped.
-pub struct EditTurn {
-    session: Option<Arc<SqliteSession>>,
-    pub lock_wait: Duration,
-}
-
-impl Drop for EditTurn {
-    fn drop(&mut self) {
-        if let Some(session) = &self.session {
-            session.slot.lock().expect("sqlite session slot").edits -= 1;
-        }
-    }
 }
 
 struct SessionLease {
@@ -2191,6 +2180,8 @@ struct SqlRunRegistry {
     sessions: HashMap<String, Arc<SqliteSession>>,
     inflight: HashMap<String, Arc<RunControl>>,
     open_runs: HashMap<String, OpenStreamRun>,
+    /// Row edits being applied, by connection.
+    edits: HashMap<String, usize>,
 }
 
 #[derive(Default)]
@@ -2244,6 +2235,24 @@ impl Drop for RegisteredRun<'_> {
     fn drop(&mut self) {
         let mut state = self.manager.state.lock().expect("sql run state mutex");
         state.take_inflight(&self.id, &self.control);
+    }
+}
+
+/// Keeps results that would lock out a row edit from opening until it is dropped.
+pub struct EditTurn<'a> {
+    manager: &'a SqlRunManager,
+    connection_id: String,
+}
+
+impl Drop for EditTurn<'_> {
+    fn drop(&mut self) {
+        let mut state = self.manager.state.lock().expect("sql run state mutex");
+        if let Some(edits) = state.edits.get_mut(&self.connection_id) {
+            *edits -= 1;
+            if *edits == 0 {
+                state.edits.remove(&self.connection_id);
+            }
+        }
     }
 }
 
@@ -2429,7 +2438,8 @@ impl SqlRunManager {
         }
         // A newer run waits for this session: it closes this result, as in Electron.
         // So does a row edit that this result would lock out.
-        if slot.queue.len() > 1 || (slot.edits > 0 && stream.frees_a_lock()) {
+        let edited = state.edits.contains_key(&run.control.session_id);
+        if slot.queue.len() > 1 || (edited && stream.frees_a_lock()) {
             return (Ok(result), Some(stream));
         }
         state.open_runs.insert(run.id.clone(), stream);
@@ -2483,42 +2493,53 @@ impl SqlRunManager {
 
     /// Closes the connection's open result when its read lock would fail a row edit. A page
     /// being read is delivered first, if it takes no longer than the edit waits for a lock.
-    pub fn begin_edit(&self, connection_id: &str) -> EditTurn {
+    pub fn begin_edit(&self, connection_id: &str) -> EditTurn<'_> {
         let mut state = self.state.lock().expect("sql run state mutex");
-        let Some(session) = state.sessions.get(connection_id).map(Arc::clone) else {
-            return EditTurn {
-                session: None,
-                lock_wait: EDIT_LOCK_WAIT,
-            };
-        };
-        let open = state
+        *state.edits.entry(connection_id.to_string()).or_default() += 1;
+        // It stays among the open runs until it ends, so a cancel or a new run still reaches it.
+        let closing = state
             .open_runs
-            .extract_if(|_, run| run.control.session_id == connection_id && run.frees_a_lock())
-            .map(|(_, run)| run)
-            .next();
-        let mut slot = session.slot.lock().expect("sqlite session slot");
-        slot.edits += 1;
-        // Only the user can end the connection's own transaction, so waiting for it is useless.
-        let blocked = slot.in_transaction;
-        drop(slot);
+            .iter()
+            .find(|(_, run)| run.control.session_id == connection_id && run.frees_a_lock())
+            .map(|(id, run)| {
+                if run.cmd_tx.try_send(StreamCommand::Close).is_err() {
+                    run.control.cancel();
+                }
+                (id.clone(), Arc::clone(&run.control))
+            });
+        let session = state.sessions.get(connection_id).map(Arc::clone);
         drop(state);
-        if let Some(run) = open {
-            let control = Arc::clone(&run.control);
-            // Without its sender the worker ends after the pages already asked for.
-            drop(run);
+        if let (Some((id, control)), Some(session)) = (closing, session) {
             if !session.wait_until_left(&control) {
                 control.cancel();
                 session.wait_until_left(&control);
             }
+            self.remove_open_run_if_same(&id, &control);
         }
         EditTurn {
-            session: Some(session),
-            lock_wait: if blocked {
-                Duration::ZERO
-            } else {
-                EDIT_LOCK_WAIT
-            },
+            manager: self,
+            connection_id: connection_id.to_string(),
         }
+    }
+
+    /// How long a row edit waits for a lock: briefly when the connection's own
+    /// transaction holds one, because only the user can end that.
+    pub fn edit_lock_wait(&self, connection_id: &str) -> Duration {
+        let state = self.state.lock().expect("sql run state mutex");
+        let paged_in_transaction = state
+            .open_runs
+            .values()
+            .any(|run| run.control.session_id == connection_id && run.in_transaction);
+        // A handle in use is running something that can still end the transaction.
+        let held = paged_in_transaction
+            || state.sessions.get(connection_id).is_some_and(|session| {
+                let slot = session.slot.lock().expect("sqlite session slot");
+                slot.idle.as_ref().is_some_and(|(conn, _)| {
+                    conn.transaction_state(Some("main"))
+                        .is_ok_and(|state| state != TransactionState::None)
+                })
+            });
+        if held { HELD_LOCK_WAIT } else { EDIT_LOCK_WAIT }
     }
 
     /// Ends every run and keeps the sessions.
@@ -3362,32 +3383,75 @@ mod tests {
         }
         let executing = mgr.register("executing", "read");
 
-        assert_eq!(mgr.begin_edit("read").lock_wait, EDIT_LOCK_WAIT);
+        drop(mgr.begin_edit("read"));
         assert_eq!(mgr.fetch("read", 1, MAX_PAGE_BYTES), closed_sql_result());
         assert!(is_open("read#xro") && is_open("other"));
         assert!(!executing.control.is_stopped());
 
         // A write has no lock left, and a transaction keeps its own.
-        assert_eq!(mgr.begin_edit("write").lock_wait, EDIT_LOCK_WAIT);
+        drop(mgr.begin_edit("write"));
         assert!(is_open("write"));
-        assert_eq!(mgr.begin_edit("transaction").lock_wait, Duration::ZERO);
+        drop(mgr.begin_edit("transaction"));
         assert!(is_open("transaction"));
-        assert_eq!(run("transaction", "SELECT 1")["status"], "success");
-        assert_eq!(mgr.begin_edit("transaction").lock_wait, Duration::ZERO);
-        assert_eq!(run("transaction", "COMMIT")["status"], "success");
-        assert_eq!(mgr.begin_edit("transaction").lock_wait, EDIT_LOCK_WAIT);
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn a_row_edit_waits_briefly_only_for_a_lock_of_its_own_transaction() {
+        let path = temp_sqlite("lock-wait", "CREATE TABLE t (id INTEGER PRIMARY KEY);");
+        let mgr = SqlRunManager::default();
+        let access = SqliteAccess::ReadWrite;
+        let wait_after = |sql: &str| {
+            let out = mgr.run_now("r", "c1", path.clone(), sql.into(), access, 30_000);
+            assert!(out.get("errorMessage").is_none(), "{sql}: {out}");
+            mgr.edit_lock_wait("c1")
+        };
+        assert_eq!(mgr.edit_lock_wait("c1"), EDIT_LOCK_WAIT);
+        for (sql, wait) in [
+            (PAGED_WRITE, EDIT_LOCK_WAIT),
+            ("SELECT * FROM t", EDIT_LOCK_WAIT),
+            ("BEGIN", EDIT_LOCK_WAIT),
+            ("SELECT * FROM t", HELD_LOCK_WAIT),
+            ("SELECT 1", HELD_LOCK_WAIT),
+            ("COMMIT", EDIT_LOCK_WAIT),
+            ("BEGIN EXCLUSIVE", HELD_LOCK_WAIT),
+        ] {
+            assert_eq!(wait_after(sql), wait, "{sql}");
+        }
+
+        // The run holding the handle may be the COMMIT.
+        let run = mgr.register("commit", "c1");
+        let session = mgr.begin_run(&run, path.clone(), access);
+        let lease = session.lease(&run.control, access).unwrap();
+        assert_eq!(mgr.edit_lock_wait("c1"), EDIT_LOCK_WAIT);
+        drop(lease);
+
+        // The catalog read that comes before the edit waits no longer than the edit.
+        let mut driver = SqliteDriver::new(path.clone(), false);
+        for (lock_wait, ms) in [(HELD_LOCK_WAIT, 1_000), (EDIT_LOCK_WAIT, 5_000)] {
+            driver.lock_wait = lock_wait;
+            let conn = driver
+                .open_until(true, Instant::now() + EDIT_LOCK_WAIT)
+                .unwrap();
+            let waits: i64 = conn
+                .query_row("PRAGMA busy_timeout", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(waits, ms);
+        }
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 
     #[test]
     fn a_result_that_opens_during_a_row_edit_gives_up_its_lock() {
         let path = temp_sqlite("opening", "CREATE TABLE t (id INTEGER PRIMARY KEY);");
+        let fill = Connection::open(&path).unwrap();
+        fill.execute_batch(PAGED_WRITE).unwrap();
         let mgr = SqlRunManager::default();
         let run = |sql: &str| {
             let access = SqliteAccess::ReadWrite;
             mgr.run_now("r", "c1", path.clone(), sql.into(), access, 30_000)
         };
-        run(PAGED_WRITE);
+        // The connection has no session yet when the edit starts.
         let is_open = || mgr.state.lock().unwrap().open_runs.contains_key("r");
         let turn = mgr.begin_edit("c1");
         assert_eq!(run("SELECT * FROM t")["hasMore"], true);
@@ -3432,6 +3496,45 @@ mod tests {
         let page = ask(&format!("{numbers} WHERE x <= 10001"), 5);
         assert!(mgr.cancel("r"));
         assert_eq!(page.recv().unwrap(), closed_sql_result());
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn a_page_a_row_edit_waits_for_can_still_be_stopped() {
+        let path = temp_sqlite("waiting", "CREATE TABLE t (id INTEGER PRIMARY KEY);");
+        let mgr = SqlRunManager::default();
+        let run = |id: &str, sql: &str| {
+            let access = SqliteAccess::ReadOnly;
+            mgr.run_now(id, "c1", path.clone(), sql.into(), access, 5_000)
+        };
+        // The second page never ends.
+        let endless = "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n)
+                       SELECT x FROM n WHERE x <= 10001";
+        let cancel = || assert!(mgr.cancel("r"));
+        let run_again = || assert_eq!(run("next", "SELECT 1")["status"], "success");
+        for stop in [&cancel as &dyn Fn(), &run_again] {
+            assert_eq!(run("r", endless)["hasMore"], true);
+            let cmd_tx = mgr.state.lock().unwrap().open_runs["r"].cmd_tx.clone();
+            let (reply, page) = mpsc::sync_channel(1);
+            let (limit, max_bytes) = (MAX_PAGE_ROWS, MAX_PAGE_BYTES);
+            cmd_tx
+                .send(StreamCommand::Fetch {
+                    limit,
+                    max_bytes,
+                    reply,
+                })
+                .unwrap();
+            thread::scope(|scope| {
+                let edit = scope.spawn(|| drop(mgr.begin_edit("c1")));
+                while mgr.state.lock().unwrap().edits.is_empty() {
+                    thread::yield_now();
+                }
+                stop();
+                edit.join().unwrap();
+            });
+            assert_eq!(page.recv().unwrap(), closed_sql_result());
+            assert!(mgr.state.lock().unwrap().open_runs.is_empty());
+        }
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 
