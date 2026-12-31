@@ -2594,11 +2594,16 @@ mod tests {
                 let Ok(mut stream) = stream_res else { break };
                 let mut peek = [0u8; 1];
                 if stream.peek(&mut peek).unwrap_or(0) == 1 && peek[0] == 0x16 {
-                    // Simulate a real plain-HTTP server replying 400 to a TLS ClientHello.
+                    // Drain the ClientHello before replying so Windows Winsock sends FIN
+                    // instead of RST (os error 10054) when the socket closes.
+                    let mut drain = [0u8; 4096];
+                    let _ = stream.read(&mut drain);
                     let _ = stream.write_all(
                         b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
                     );
                     let _ = stream.flush();
+                    let _ = stream.shutdown(std::net::Shutdown::Write);
+                    let _ = stream.read(&mut drain);
                     continue;
                 }
                 let mut reader = BufReader::new(stream.try_clone().unwrap());
@@ -2655,6 +2660,7 @@ mod tests {
                 let _ = stream.write_all(raw.as_bytes());
                 let _ = stream.write_all(resp_body.as_bytes());
                 let _ = stream.flush();
+                let _ = stream.shutdown(std::net::Shutdown::Write);
             }
         });
         (addr, handle)
