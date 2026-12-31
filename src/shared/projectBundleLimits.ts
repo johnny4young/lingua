@@ -12,6 +12,10 @@ const MAX_UNCOMPRESSED_BYTES = 200 * 1024 * 1024; // 200 MiB
 /** Max uncompressed size for a single archive entry. */
 export const MAX_BUNDLE_ENTRY_BYTES = 16 * 1024 * 1024; // 16 MiB
 
+// Folders above a file, which writing checks one by one for each file. Real
+// projects stay below 20, dependencies included. The Rust shell has the same value.
+export const MAX_BUNDLE_FOLDER_DEPTH = 32;
+
 export const BUNDLE_EXPORT_REJECT_REASONS = [
   'entry-too-large',
   'too-large',

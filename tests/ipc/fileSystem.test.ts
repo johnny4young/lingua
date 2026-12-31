@@ -29,6 +29,7 @@ import {
   packBundle,
   unpackBundle,
 } from '../../src/shared/projectBundle';
+import { MAX_BUNDLE_FOLDER_DEPTH } from '../../src/shared/projectBundleLimits';
 
 const {
   handlers,
@@ -1506,6 +1507,16 @@ describe('fs:exportBundle', () => {
       ok: false,
       reason: 'entry-too-large',
     });
+    expect(showSaveDialog).not.toHaveBeenCalled();
+  });
+
+  it('refuses to export a project with folders that are too deep to import', async () => {
+    const folder = path.join(tmpRoot, ...Array(MAX_BUNDLE_FOLDER_DEPTH + 1).fill('a'));
+    await mkdir(folder, { recursive: true });
+    await writeFile(path.join(folder, 'f.txt'), 'x');
+    const { rootId } = mintFor(tmpRoot);
+
+    expect(await invoke('fs:exportBundle', rootId)).toEqual({ ok: false, reason: 'too-large' });
     expect(showSaveDialog).not.toHaveBeenCalled();
   });
 

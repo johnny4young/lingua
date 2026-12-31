@@ -22,6 +22,8 @@ const MAX_BUNDLE_FILES: usize = 5_000;
 const MAX_BUNDLE_BYTES: usize = 50 * 1024 * 1024;
 const MAX_UNCOMPRESSED_BYTES: usize = 200 * 1024 * 1024;
 const MAX_BUNDLE_ENTRY_BYTES: usize = 16 * 1024 * 1024;
+/// Max folders above a file, as in `src/shared/projectBundleLimits.ts`.
+const MAX_BUNDLE_FOLDER_DEPTH: usize = 32;
 const MANIFEST_ENTRY_NAME: &str = "lingua-bundle.json";
 
 const EMPTY_DIR_IGNORE: &[&str] = &[
@@ -352,6 +354,9 @@ fn pack_zip_bundle(
             if !is_valid_bundle_entry_path(rel_path, false) {
                 return Err(BundleReason::WriteFailed);
             }
+            if is_too_deep(rel_path, false) {
+                return Err(BundleReason::TooLarge);
+            }
             writer
                 .start_file(rel_path, opts)
                 .map_err(|_| BundleReason::WriteFailed)?;
@@ -459,6 +464,9 @@ fn unpack_zip_bundle(
         }
         if !is_valid_bundle_entry_path(&name, windows_target) {
             return Err(BundleReason::PathTraversal);
+        }
+        if is_too_deep(&name, is_folder) {
+            return Err(BundleReason::TooLarge);
         }
         if is_folder {
             seen_paths.insert_folder(&name);
@@ -576,6 +584,11 @@ fn is_valid_bundle_entry_path(raw: &str, windows_target: bool) -> bool {
     raw.split('/').all(|segment| {
         !matches!(segment, "" | "." | "..") && !(windows_target && is_windows_only_unsafe(segment))
     })
+}
+
+/// `path` is a validated one. A folder entry counts itself.
+fn is_too_deep(path: &str, is_folder: bool) -> bool {
+    path.split('/').count() - usize::from(!is_folder) > MAX_BUNDLE_FOLDER_DEPTH
 }
 
 fn decode_wire_bytes(val: Option<&Value>) -> Result<Vec<u8>, BundleReason> {
@@ -1438,6 +1451,20 @@ mod tests {
                 "{name}"
             );
         }
+    }
+
+    #[test]
+    fn exports_only_folders_shallow_enough_to_import() {
+        let pack = |folders: usize| {
+            let name = format!("{}f.txt", "a/".repeat(folders));
+            pack_zip_bundle(&[(name, b"x".to_vec())], None, None)
+        };
+        let zip = pack(MAX_BUNDLE_FOLDER_DEPTH).expect("at the limit");
+        assert_eq!(reject_reason(&zip), None);
+        assert_eq!(
+            pack(MAX_BUNDLE_FOLDER_DEPTH + 1).err(),
+            Some(BundleReason::TooLarge)
+        );
     }
 
     #[test]

@@ -564,18 +564,19 @@ session-only. The complete threat model and promotion rules live in
 Project bundle export is binary-safe on both filesystem backends. Desktop reads
 raw bytes through main; web reads `File.arrayBuffer()` through the FSA adapter.
 Both collectors use the shared archive budget and fail the whole export when a
-file is unreadable, a file or project is oversized, or the file-count cap is
-crossed. Silent omission is not allowed because it would turn a successful
-backup-looking artifact into data loss.
+file is unreadable, a file or project is oversized, or the file-count cap or the
+limit of 32 nested folders is crossed. Silent omission is not allowed because it
+would turn a successful backup-looking artifact into data loss.
 
 Import validates the compressed-byte cap before decoding, rejects unsafe or
 duplicate paths (compared case-insensitively, because macOS and Windows volumes
 would merge them), and feeds each entry to `fflate` in bounded chunks. Honest
 ZIP headers are rejected before their entry is inflated; actual inflated bytes
 are also counted per entry and across the archive so a forged `originalSize`
-cannot bypass the 16 MiB per-file or 200 MiB aggregate ceilings. Main repeats
-the same validation before writing regular files into a user-chosen empty
-directory.
+cannot bypass the 16 MiB per-file or 200 MiB aggregate ceilings. An entry below
+more than 32 folders refuses the archive as `too-large`, because writing checks
+every folder above each file. Main repeats the same validation before writing
+regular files into a user-chosen empty directory.
 
 The volume decides which names are the same: APFS merges `straße.txt` with
 `strasse.txt`, and case-insensitive volumes merge `LICENSE` with
@@ -583,11 +584,13 @@ The volume decides which names are the same: APFS merges `straße.txt` with
 shell therefore create every file exclusively. A collision or any other error
 fails the import as `write-failed` and removes what this import created. Another
 program can change the folder meanwhile, so each write and each removal first
-checks that every folder up to the root is still the same one (device and
-inode, or file index on Windows), without following links, and that a file to
-remove is the one that was created. When in doubt it stays. OS metadata that the
-folder already had, such as `.DS_Store`, is kept, and the bundle's copy of it is
-not written.
+checks that every folder up to the root is still the same one (device and inode,
+or file index on Windows), without following links, and that a file to remove is
+the one that was created. When in doubt it stays. A process that keeps swapping
+folders can still win between a check and the next call, which both take a path:
+a failed import can then delete files elsewhere that have the same names. OS
+metadata that the folder already had, such as `.DS_Store`, is kept, and the
+bundle's copy of it is not written.
 
 The central directory decides which entries exist and where their data starts
 and ends, in the preview and the Electron import (`src/shared/zipDirectory.ts`)

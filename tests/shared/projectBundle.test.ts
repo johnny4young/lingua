@@ -14,6 +14,7 @@ import {
   validateBundleEntryPath,
   type ProjectBundleFile,
 } from '../../src/shared/projectBundle';
+import { MAX_BUNDLE_FOLDER_DEPTH } from '../../src/shared/projectBundleLimits';
 
 const CREATED_AT = '2026-05-30T00:00:00.000Z';
 
@@ -407,6 +408,22 @@ describe('colon paths', () => {
   it('still rejects drive-letter paths on every platform', () => {
     expect(validateBundleEntryPath('C:/Windows/evil.txt')).toBeNull();
     expect(validateBundleEntryPath('c:relative.txt')).toBeNull();
+  });
+});
+
+describe('folder depth', () => {
+  const nested = (folders: number) => file(`${'a/'.repeat(folders)}f.txt`);
+
+  it('exports a file at the limit that it can import', () => {
+    const deepest = nested(MAX_BUNDLE_FOLDER_DEPTH);
+    const result = unpackBundle(packBundle([deepest], { createdAt: CREATED_AT }));
+    expect(result.ok && result.files.map(entry => entry.path)).toEqual([deepest.path]);
+  });
+
+  it('refuses to export one folder deeper', () => {
+    expect(() =>
+      packBundle([nested(MAX_BUNDLE_FOLDER_DEPTH + 1)], { createdAt: CREATED_AT })
+    ).toThrow(expect.objectContaining({ reason: 'too-large' }));
   });
 });
 

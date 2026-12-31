@@ -70,9 +70,11 @@ impl Identity {
 ///
 /// Another program can change `root` meanwhile. Nothing is written or removed
 /// unless its folders are the ones this call saw, and only what this call created
-/// is removed. A swap in the instant between a check and the next call, which both
-/// take a path, can still leave an empty file or folder elsewhere, or remove the
-/// file or empty folder just put there.
+/// is removed.
+///
+/// A process that keeps swapping folders can still win between a check and the
+/// next call, which both take a path: a failed import can then delete files
+/// elsewhere that have the same names.
 pub fn write_new_files<P, C>(root: &Path, files: impl IntoIterator<Item = (P, C)>) -> io::Result<()>
 where
     P: AsRef<str>,

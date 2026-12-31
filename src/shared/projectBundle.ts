@@ -34,6 +34,7 @@
 
 import { Inflate, Zip, ZipDeflate, strToU8, zipSync } from 'fflate';
 import {
+  MAX_BUNDLE_FOLDER_DEPTH,
   ProjectBundleExportError,
   projectBundleExportLimit,
   resolveBundleCaps,
@@ -160,6 +161,12 @@ function containsRepositoryMetadata(rawPath: string): boolean {
   });
 }
 
+/** `path` is a validated one. A folder entry counts itself. */
+function isTooDeep(path: string, isFolder = false): boolean {
+  const depth = path.split('/').length - (isFolder ? 0 : 1);
+  return depth > MAX_BUNDLE_FOLDER_DEPTH;
+}
+
 /** A `$` regex would retry at every space of a long run, in quadratic time. */
 function withoutTrailingDotsAndSpaces(name: string): string {
   let end = name.length;
@@ -236,12 +243,9 @@ export function packBundle(
     if (Object.hasOwn(zipInput, safe)) {
       throw new RangeError(`Duplicate bundle entry path: ${safe}`);
     }
-    const reason = projectBundleExportLimit(
-      fileCount,
-      totalBytes,
-      file.bytes.byteLength,
-      caps
-    );
+    const reason = isTooDeep(safe)
+      ? 'too-large'
+      : projectBundleExportLimit(fileCount, totalBytes, file.bytes.byteLength, caps);
     if (reason) {
       throw new ProjectBundleExportError(
         reason,
@@ -343,7 +347,11 @@ export function unpackBundle(
       return { ok: false, reason: 'path-traversal' };
     }
     const safe = validateBundleEntryPath(entry.name, opts);
-    if (entry.name.endsWith('/')) {
+    const isFolder = entry.name.endsWith('/');
+    if (safe !== null && isTooDeep(safe, isFolder)) {
+      return { ok: false, reason: 'too-large' };
+    }
+    if (isFolder) {
       if (safe !== null) folderPaths.add(comparablePath(safe));
       continue;
     }

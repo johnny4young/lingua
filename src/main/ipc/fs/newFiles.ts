@@ -1,6 +1,7 @@
 import { lstatSync, rmdirSync, unlinkSync, type BigIntStats } from 'node:fs';
 import { mkdir, open, type FileHandle } from 'node:fs/promises';
 import path from 'node:path';
+import { setImmediate as nextTurn } from 'node:timers/promises';
 
 interface NewFile {
   readonly path: string;
@@ -29,9 +30,11 @@ function isStillThere(entry: string, before: BigIntStats | undefined): boolean {
  *
  * Another program can change `root` meanwhile. Nothing is written or removed
  * unless its folders are the ones this call saw, and only what this call created
- * is removed. A swap in the instant between a check and the next call, which both
- * take a path, can still leave an empty file or folder elsewhere, or remove the
- * file or empty folder just put there.
+ * is removed.
+ *
+ * A process that keeps swapping folders can still win between a check and the
+ * next call, which both take a path: a failed import can then delete files
+ * elsewhere that have the same names.
  */
 export async function writeNewFiles(root: string, files: Iterable<NewFile>): Promise<void> {
   const folders = new Map([[root, lstatSync(root, { bigint: true })]]);
@@ -88,6 +91,8 @@ export async function writeNewFiles(root: string, files: Iterable<NewFile>): Pro
     }
   } catch (error) {
     for (const { entry, stats } of created.reverse()) {
+      // Other work runs between entries, never between a check and its removal.
+      await nextTurn();
       if (!hasSameFolders(entry) || !isStillThere(entry, stats)) continue;
       try {
         if (stats.isDirectory()) rmdirSync(entry);

@@ -7,7 +7,14 @@ import {
   rm,
   writeFile,
 } from 'node:fs/promises';
-import { mkdirSync, renameSync, symlinkSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  renameSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -49,6 +56,47 @@ describe('writeNewFiles', () => {
   it('removes everything it created when a file cannot be written', async () => {
     await expect(write(['src/lib/a.txt', 'b.txt', UNWRITABLE], () => {})).rejects.toThrow();
     expect(await readdir(root)).toEqual([]);
+  });
+
+  describe('while it removes many files', () => {
+    const names = Array.from({ length: 200 }, (_, index) => `src/${index}.txt`);
+
+    /** Calls `onTurn` with the files left, on every turn of the event loop. */
+    async function failWatching(onTurn: (left: number) => void): Promise<void> {
+      let turn: NodeJS.Immediate | undefined;
+      const watch = () => {
+        const src = path.join(root, 'src');
+        onTurn(existsSync(src) ? readdirSync(src).length : 0);
+        turn = setImmediate(watch);
+      };
+      await expect(
+        write([...names, UNWRITABLE], () => {
+          turn = setImmediate(watch);
+        })
+      ).rejects.toThrow();
+      clearImmediate(turn);
+    }
+
+    it('lets other work run, and answers only at the end', async () => {
+      const seen = new Set<number>();
+      await failWatching(left => seen.add(left));
+      expect(await readdir(root)).toEqual([]);
+      expect(seen.size).toBeGreaterThan(names.length / 2);
+    });
+
+    it('stops at a folder that is swapped halfway', async () => {
+      for (const name of names) await writeFile(path.join(theirs, path.basename(name)), 'theirs');
+      let swapped = false;
+      await failWatching(left => {
+        if (swapped || left > names.length / 2) return;
+        swapped = true;
+        renameSync(path.join(root, 'src'), path.join(base, 'moved'));
+        linkFolder(theirs, path.join(root, 'src'));
+      });
+      expect(swapped).toBe(true);
+      expect(await readdir(theirs)).toHaveLength(names.length);
+      expect((await readdir(path.join(base, 'moved'))).length).toBeGreaterThan(0);
+    });
   });
 
   it('deletes nothing through a created folder that became a link', async () => {
