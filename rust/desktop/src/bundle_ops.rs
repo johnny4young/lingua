@@ -327,12 +327,45 @@ struct UnpackedBundle {
 }
 
 const MAX_ARCHIVE_ENTRIES: usize = MAX_BUNDLE_FILES * 2 + 128;
+/// General purpose bit 11: the entry name is UTF-8.
+const UTF8_NAME_FLAG: u16 = 0x0800;
+/// General purpose bit 3: sizes and checksum follow the content.
+const DATA_DESCRIPTOR_FLAG: u8 = 0x08;
+
+/// Electron reads local headers and this crate the central directory, so an
+/// archive where they disagree, repeat a name or overlap is refused. `fflate`
+/// can write a different time and data-descriptor bit in each header; neither
+/// changes what is extracted, so both are aligned before the check.
+fn with_consistent_headers(
+    archive: &ZipArchive<Cursor<&[u8]>>,
+    zip_bytes: &[u8],
+) -> Option<ZipArchive<Cursor<Vec<u8>>>> {
+    let mut bytes = zip_bytes.to_vec();
+    for i in 0..archive.len() {
+        let entry = archive.by_index_data(i).ok()?;
+        let local = usize::try_from(entry.header_start()).ok()?;
+        let central = usize::try_from(entry.central_header_start()).ok()?;
+        let descriptor_bit = zip_bytes.get(local..)?.get(6)? & DATA_DESCRIPTOR_FLAG;
+        let central_header = bytes.get_mut(central..)?;
+        let flags = central_header.get_mut(8)?;
+        *flags = (*flags & !DATA_DESCRIPTOR_FLAG) | descriptor_bit;
+        let time: [u8; 4] = central_header.get(12..16)?.try_into().ok()?;
+        bytes
+            .get_mut(local..)?
+            .get_mut(10..14)?
+            .copy_from_slice(&time);
+    }
+    let mut aligned = ZipArchive::new(Cursor::new(bytes)).ok()?;
+    aligned.validate_header_consistency().ok()?;
+    Some(aligned)
+}
 
 fn unpack_zip_bundle(zip_bytes: &[u8]) -> Result<UnpackedBundle, &'static str> {
-    let mut archive = ZipArchive::new(Cursor::new(zip_bytes)).map_err(|_| "malformed-zip")?;
+    let archive = ZipArchive::new(Cursor::new(zip_bytes)).map_err(|_| "malformed-zip")?;
     if archive.len() > MAX_ARCHIVE_ENTRIES {
         return Err("too-many-files");
     }
+    let mut archive = with_consistent_headers(&archive, zip_bytes).ok_or("malformed-zip")?;
     let mut files = Vec::new();
     let mut seen_paths = std::collections::HashSet::<String>::new();
     let mut seen_dirs = std::collections::HashSet::<String>::new();
@@ -341,7 +374,13 @@ fn unpack_zip_bundle(zip_bytes: &[u8]) -> Result<UnpackedBundle, &'static str> {
 
     for i in 0..archive.len() {
         let mut entry = archive.by_index(i).map_err(|_| "malformed-zip")?;
-        let name = entry.name().to_string();
+        // `name()` falls back to CP437, which would garble a broken UTF-8 name.
+        if entry.flags().as_u16() & UTF8_NAME_FLAG != 0
+            && std::str::from_utf8(entry.name_raw()).is_err()
+        {
+            return Err("malformed-zip");
+        }
+        let name = entry.name().map_err(|_| "malformed-zip")?.into_owned();
         let trimmed = name.trim_end_matches('/');
         if entry.is_dir() || name.ends_with('/') {
             if !trimmed.is_empty() {
@@ -714,5 +753,229 @@ mod tests {
         let _ = fs::remove_dir_all(&user_data);
         let _ = fs::remove_dir_all(&src_proj);
         let _ = fs::remove_dir_all(&dst_proj);
+    }
+
+    /// Exported by `packBundle` and by `pack_zip_bundle`; both hold `SHARED_FILES`.
+    const ELECTRON_EXPORT: &[u8] =
+        include_bytes!("../../../tests/fixtures/project-bundle/electron-export.zip");
+    const RUST_EXPORT: &[u8] =
+        include_bytes!("../../../tests/fixtures/project-bundle/rust-export.zip");
+    const SHARED_FILES: &[(&str, &[u8])] = &[
+        ("assets/blob.bin", &[0, 255, 80, 75, 3, 4, 10, 13]),
+        ("src/índice.ts", b"export const x = 7;\n"),
+        ("vacío.txt", b""),
+    ];
+    const LOCAL_HEADER: &[u8] = b"PK\x03\x04";
+    const CENTRAL_HEADER: &[u8] = b"PK\x01\x02";
+
+    fn zip_of(entries: &[(&str, &[u8])]) -> Vec<u8> {
+        let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+        let mut writer = ZipWriter::new(Cursor::new(Vec::new()));
+        for (name, content) in entries {
+            writer.start_file(*name, opts).expect("start file");
+            writer.write_all(content).expect("write file");
+        }
+        writer.finish().expect("finish zip").into_inner()
+    }
+
+    /// Overwrites `bytes` at `offset` from every header with this signature.
+    fn patch_headers(zip: &mut [u8], signature: &[u8], offset: usize, bytes: &[u8]) {
+        let starts: Vec<usize> = zip
+            .windows(signature.len())
+            .enumerate()
+            .filter_map(|(at, window)| (window == signature).then_some(at))
+            .collect();
+        assert!(!starts.is_empty(), "no header to patch");
+        for start in starts {
+            zip[start + offset..start + offset + bytes.len()].copy_from_slice(bytes);
+        }
+    }
+
+    fn replace_all(zip: &mut [u8], from: &[u8], to: &[u8]) {
+        assert_eq!(from.len(), to.len());
+        patch_headers(zip, from, 0, to);
+    }
+
+    fn reject_reason(zip: &[u8]) -> Option<&'static str> {
+        unpack_zip_bundle(zip).err()
+    }
+
+    fn unpacked_names(zip: &[u8]) -> Vec<String> {
+        let unpacked = unpack_zip_bundle(zip).unwrap_or_else(|reason| panic!("{reason}"));
+        unpacked.files.into_iter().map(|(name, _)| name).collect()
+    }
+
+    #[test]
+    fn refuses_a_name_that_is_not_the_utf8_it_claims_to_be() {
+        let mut zip = zip_of(&[("caé.txt", b"x"), ("ok.txt", b"y")]);
+        replace_all(&mut zip, "é".as_bytes(), b"\xff\xfe");
+        assert_eq!(reject_reason(&zip), Some("malformed-zip"));
+    }
+
+    #[test]
+    fn decodes_names_without_the_utf8_flag() {
+        let mut utf8 = zip_of(&[("caé.txt", b"x")]);
+        patch_headers(&mut utf8, LOCAL_HEADER, 6, &[0, 0]);
+        patch_headers(&mut utf8, CENTRAL_HEADER, 8, &[0, 0]);
+        assert_eq!(unpacked_names(&utf8), ["caé.txt"]);
+
+        let mut cp437 = utf8;
+        replace_all(&mut cp437, "é".as_bytes(), b"\x82\xa4");
+        assert_eq!(unpacked_names(&cp437), ["caéñ.txt"]);
+    }
+
+    #[test]
+    fn refuses_names_that_leave_the_target_folder() {
+        for name in [
+            "../escape.txt",
+            "src/../../escape.txt",
+            "..",
+            "../",
+            "/etc/escape.txt",
+            "//server/share.txt",
+            "C:/escape.txt",
+            "..\\escape.txt",
+            "src\\",
+            "src/./a.txt",
+            "a\0.txt",
+        ] {
+            // Same-length placeholder, so the writer cannot normalize the name.
+            let placeholder = "p".repeat(name.len());
+            let mut zip = zip_of(&[("ok.txt", b"y"), (&placeholder, b"x")]);
+            replace_all(&mut zip, placeholder.as_bytes(), name.as_bytes());
+            assert_eq!(
+                reject_reason(&zip),
+                Some("path-traversal"),
+                "failed for {name:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn refuses_archives_whose_local_and_central_headers_disagree() {
+        let valid = zip_of(&[("safe.txt", b"content"), ("other.txt", b"y")]);
+        assert_eq!(reject_reason(&valid), None);
+        // Offsets of the field in the local header: name, method, sizes.
+        for (label, offset, bytes) in [
+            ("name", 30, b"evil".as_slice()),
+            ("method", 8, &[0, 0]),
+            ("compressed size", 18, &[1, 0, 0, 0]),
+            ("uncompressed size", 22, &[1, 0, 0, 0]),
+        ] {
+            let mut zip = valid.clone();
+            patch_headers(&mut zip, LOCAL_HEADER, offset, bytes);
+            assert_eq!(
+                reject_reason(&zip),
+                Some("malformed-zip"),
+                "failed for {label}"
+            );
+        }
+    }
+
+    #[test]
+    fn accepts_the_header_differences_fflate_writes() {
+        // Its two headers can fall on both sides of a clock tick, and its
+        // streaming writer sets the data-descriptor bit only in the local one.
+        let mut zip = zip_of(&[("a.txt", b"content")]);
+        patch_headers(&mut zip, LOCAL_HEADER, 10, &[1, 0, 0x21, 0x5d]);
+        assert_eq!(unpacked_names(&zip), ["a.txt"]);
+        patch_headers(&mut zip, LOCAL_HEADER, 6, &[DATA_DESCRIPTOR_FLAG]);
+        assert_eq!(unpacked_names(&zip), ["a.txt"]);
+    }
+
+    #[test]
+    fn refuses_two_entries_with_the_same_name() {
+        let mut zip = zip_of(&[("a.txt", b"first"), ("b.txt", b"second")]);
+        replace_all(&mut zip, b"b.txt", b"a.txt");
+        assert_eq!(reject_reason(&zip), Some("malformed-zip"));
+    }
+
+    #[test]
+    fn refuses_more_content_than_the_headers_declare() {
+        let mut zip = zip_of(&[("a.txt", &[b'x'; 4096])]);
+        let declared = 16u32.to_le_bytes();
+        patch_headers(&mut zip, LOCAL_HEADER, 22, &declared);
+        patch_headers(&mut zip, CENTRAL_HEADER, 24, &declared);
+        assert_eq!(reject_reason(&zip), Some("malformed-zip"));
+    }
+
+    #[test]
+    fn enforces_the_entry_count_and_size_limits() {
+        let names: Vec<String> = (0..=MAX_BUNDLE_FILES).map(|i| format!("{i}.txt")).collect();
+        let mut entries: Vec<(&str, &[u8])> =
+            names.iter().map(|n| (n.as_str(), &b""[..])).collect();
+        assert_eq!(reject_reason(&zip_of(&entries)), Some("too-many-files"));
+        entries.pop();
+        assert_eq!(reject_reason(&zip_of(&entries)), None);
+
+        let big = zip_of(&[("big.bin", &vec![0u8; MAX_BUNDLE_ENTRY_BYTES + 1])]);
+        assert_eq!(reject_reason(&big), Some("entry-too-large"));
+
+        let full = zip_of(&[("full.bin", &vec![0u8; MAX_BUNDLE_ENTRY_BYTES])]);
+        let mut source = ZipArchive::new(Cursor::new(full)).expect("open zip");
+        let mut writer = ZipWriter::new(Cursor::new(Vec::new()));
+        for name in &names[..=MAX_UNCOMPRESSED_BYTES / MAX_BUNDLE_ENTRY_BYTES] {
+            let entry = source.by_index_raw(0).expect("raw entry");
+            writer
+                .raw_copy_file_rename(entry, name.as_str())
+                .expect("copy entry");
+        }
+        let bomb = writer.finish().expect("finish zip").into_inner();
+        assert_eq!(reject_reason(&bomb), Some("zip-bomb"));
+    }
+
+    #[test]
+    fn imports_a_symlink_entry_as_a_regular_file() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let base = env::temp_dir().join(format!("lingua-bundle-link-{nanos}"));
+        let target = base.join("target");
+        fs::create_dir_all(&target).expect("target");
+        let mut writer = ZipWriter::new(Cursor::new(Vec::new()));
+        writer
+            .add_symlink("link", "../outside", SimpleFileOptions::default())
+            .expect("symlink");
+        let zip = writer.finish().expect("finish zip").into_inner();
+
+        let dialogs: Arc<dyn DialogBackend> = Arc::new(StubDialogs {
+            save_to: None,
+            pick_dir: Some(target.clone()),
+        });
+        let svc = BundleService::new(Arc::new(FsSandbox::new(&base.join("data"))), dialogs);
+        let imported = svc
+            .handle_invoke(
+                "fs:importBundle",
+                &[json!({ "__linguaBytes": base64_encode(&zip) })],
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(imported["ok"], true);
+        let link = target.join("link");
+        assert!(fs::symlink_metadata(&link).expect("link").is_file());
+        assert_eq!(fs::read_to_string(&link).expect("read link"), "../outside");
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn reads_bundles_exported_by_electron_and_by_rust() {
+        let files: Vec<(String, Vec<u8>)> = SHARED_FILES
+            .iter()
+            .map(|(name, content)| (name.to_string(), content.to_vec()))
+            .collect();
+        let fresh = pack_zip_bundle(&files, Some("src/índice.ts"), Some("typescript"))
+            .unwrap_or_else(|reason| panic!("{reason}"));
+        for (label, zip) in [
+            ("electron", ELECTRON_EXPORT),
+            ("rust", RUST_EXPORT),
+            ("fresh", &fresh),
+        ] {
+            let mut unpacked =
+                unpack_zip_bundle(zip).unwrap_or_else(|reason| panic!("{label}: {reason}"));
+            unpacked.files.sort();
+            assert_eq!(unpacked.files, files, "failed for {label}");
+            assert_eq!(unpacked.entry_file.as_deref(), Some("src/índice.ts"));
+        }
     }
 }

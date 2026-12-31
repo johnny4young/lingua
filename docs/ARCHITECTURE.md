@@ -576,6 +576,11 @@ also counted per entry and across the archive so a forged `originalSize` cannot
 bypass the 16 MiB per-file or 200 MiB aggregate ceilings. Main repeats the same
 validation before writing regular files into a user-chosen empty directory.
 
+The Rust desktop shell reads the central directory instead of the local headers
+that `fflate` streams, so it refuses the whole archive when the two disagree on
+a name, method, size or checksum, when a name repeats or entries overlap, and
+when a name flagged as UTF-8 is not.
+
 #### Playground URL imports
 
 Playground links use a renderer-owned allowlist rather than the desktop HTTP
