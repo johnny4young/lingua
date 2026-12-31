@@ -1521,13 +1521,15 @@ describe('fs:exportBundle', () => {
   });
 
   it('fails closed instead of omitting a project file at the reserved path', async () => {
-    await writeFile(path.join(tmpRoot, 'lingua-bundle.json'), '{"project":true}');
     const { rootId } = mintFor(tmpRoot);
-
-    expect(await invoke('fs:exportBundle', rootId)).toEqual({
-      ok: false,
-      reason: 'write-failed',
-    });
+    for (const name of ['lingua-bundle.json', 'Lingua-Bundle.json']) {
+      await writeFile(path.join(tmpRoot, name), '{"project":true}');
+      expect(await invoke('fs:exportBundle', rootId)).toEqual({
+        ok: false,
+        reason: 'reserved-name',
+      });
+      await rm(path.join(tmpRoot, name));
+    }
     expect(showSaveDialog).not.toHaveBeenCalled();
   });
 });
@@ -1597,6 +1599,25 @@ describe('fs:importBundle', () => {
     await expect(
       readFile(path.join(tmpRoot, 'escape.js'), 'utf-8')
     ).rejects.toThrow();
+  });
+
+  it('skips the names that Windows refuses only when it runs there', async () => {
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+    const { result, found } = await importNextToMetadata(['aux.ts', 'ok.js']);
+    // The real Windows run gives the result that the other platforms simulate.
+    const expected = platform.value === 'win32' ? ['.DS_Store', 'ok.js'] : ['.DS_Store', 'aux.ts', 'ok.js'];
+    expect(result).toMatchObject({ ok: true });
+    expect(found).toEqual(expected);
+
+    Object.defineProperty(process, 'platform', { ...platform, value: 'win32' });
+    try {
+      const names = ['aux.ts', 'sub/nul.txt', 'COM\u00b9', 'notes.', 'ok.js'];
+      const onWindows = await importNextToMetadata(names);
+      expect(onWindows.result).toMatchObject({ ok: true, fileCount: 1 });
+      expect(onWindows.found).toEqual(['.DS_Store', 'ok.js']);
+    } finally {
+      Object.defineProperty(process, 'platform', platform);
+    }
   });
 
   /** Imports into a new folder that already has a `.DS_Store`. */

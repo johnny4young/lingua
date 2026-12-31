@@ -21,6 +21,7 @@ import {
   unpackBundle,
   type UnpackBundleResult,
 } from '../../../shared/projectBundle';
+import type { WryWindowLike } from '../../../shared/wryDesktopTransport';
 import { useProjectBundle } from '../../hooks/useProjectBundle';
 import { cn } from '../../utils/cn';
 import { ModalShell } from '../ui/ModalShell';
@@ -28,6 +29,14 @@ import { EmptyState } from '../ui/EmptyState';
 
 export interface ProjectBundleImportOverlayProps {
   onClose: () => void;
+}
+
+/** Only the Rust shell defines its bootstrap; both apps share the bridge. */
+function importRules() {
+  return {
+    windowsTarget: window.lingua?.platform === 'win32',
+    refuseUnsafePaths: (window as WryWindowLike).__linguaDesktopBootstrap !== undefined,
+  };
 }
 
 export function ProjectBundleImportOverlay({
@@ -57,7 +66,7 @@ export function ProjectBundleImportOverlay({
       setBytes(next);
       // Preview failures stay local so users can correct the file before
       // the authoritative main-process import prompts for a destination.
-      setPreview(unpackBundle(next, { windowsTarget: window.lingua?.platform === 'win32' }));
+      setPreview(unpackBundle(next, importRules()));
     } catch {
       setBytes(null);
       setPreview({ ok: false, reason: 'malformed-zip' });

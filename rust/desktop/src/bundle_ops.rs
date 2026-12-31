@@ -87,6 +87,7 @@ bundle_reasons! {
     NonEmptyDir => "non-empty-dir",
     PathTraversal => "path-traversal",
     ReadFailed => "read-failed",
+    ReservedName => "reserved-name",
     TooLarge => "too-large",
     TooManyFiles => "too-many-files",
     WriteFailed => "write-failed",
@@ -289,9 +290,6 @@ fn collect_export_files(
         if ft.is_dir() {
             collect_export_files(&entry.path(), &next_rel, files, total_bytes)?;
         } else if ft.is_file() {
-            if next_rel == MANIFEST_ENTRY_NAME {
-                continue;
-            }
             if files.len() >= MAX_BUNDLE_FILES {
                 return Err(BundleReason::TooManyFiles);
             }
@@ -353,6 +351,10 @@ fn pack_zip_bundle(
             // Electron also fails the export: skipping the file would lose it.
             if !is_valid_bundle_entry_path(rel_path, false) {
                 return Err(BundleReason::WriteFailed);
+            }
+            // The import compares names without case, so a variant would clash too.
+            if rel_path.to_lowercase() == MANIFEST_ENTRY_NAME {
+                return Err(BundleReason::ReservedName);
             }
             if is_too_deep(rel_path, false) {
                 return Err(BundleReason::TooLarge);
@@ -564,7 +566,7 @@ fn is_windows_reserved_device_name(segment: &str) -> bool {
 }
 
 /// Names that a Windows volume refuses, renames, or sends to a device or an
-/// alternate data stream.
+/// alternate data stream. `isWindowsOnlyUnsafe` is the same rule in TypeScript.
 fn is_windows_only_unsafe(segment: &str) -> bool {
     segment.ends_with(['.', ' '])
         || segment
@@ -1430,6 +1432,10 @@ mod tests {
                         .map(|bundle| bundle.files.into_iter().map(|(name, _)| name).collect())
                         .map_err(BundleReason::as_str);
                     assert_eq!(names, expected, "{name:?} on Windows: {windows_target}");
+
+                    let zip = raw_zip_of(&["safe.js", &format!("{name}/")]);
+                    let folder = unpack_zip_bundle(&zip, windows_target);
+                    assert_eq!(folder.is_ok(), accepted, "folder {name:?}");
                 }
             }
         }
@@ -1451,6 +1457,42 @@ mod tests {
                 "{name}"
             );
         }
+    }
+
+    #[test]
+    fn fails_the_export_of_a_file_with_the_manifest_name() {
+        let base = env::temp_dir().join(format!("lingua-bundle-reserved-{}", std::process::id()));
+        let project = base.join("project");
+        fs::create_dir_all(project.join("sub")).expect("project");
+        fs::write(project.join("sub").join(MANIFEST_ENTRY_NAME), "{}").expect("nested");
+        let saved = base.join("project.zip");
+        let sandbox = Arc::new(FsSandbox::new(&base.join("data")));
+        let (root_id, _) = sandbox.mint_root(&project);
+        let dialogs = Arc::new(StubDialogs {
+            save_to: Some(saved.clone()),
+            pick_dir: None,
+        });
+        let service = BundleService::new(sandbox, dialogs);
+        let export = || {
+            service
+                .handle_invoke("fs:exportBundle", &[json!(root_id)])
+                .unwrap()
+                .unwrap()
+        };
+
+        assert_eq!(export()["fileCount"], 1);
+        fs::remove_file(&saved).expect("saved zip");
+        for name in shared_names("reservedOnExport") {
+            fs::write(project.join(&name), "{}").expect("reserved");
+            assert_eq!(
+                export(),
+                json!({ "ok": false, "reason": "reserved-name" }),
+                "{name}"
+            );
+            fs::remove_file(project.join(&name)).expect("reserved");
+        }
+        assert!(!saved.exists());
+        let _ = fs::remove_dir_all(&base);
     }
 
     #[test]

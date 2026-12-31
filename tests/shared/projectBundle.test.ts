@@ -179,14 +179,6 @@ describe('packBundle', () => {
     ).toBe('too-many-files');
   });
 
-  it('fails instead of silently omitting a project file at the reserved path', () => {
-    expect(() =>
-      packBundle(
-        [file(PROJECT_BUNDLE_MANIFEST_NAME, '{"project":true}'), file('ok.js')],
-        { createdAt: CREATED_AT }
-      )
-    ).toThrow(/Reserved bundle entry path/u);
-  });
 });
 
 describe('unpackBundle guards', () => {
@@ -337,7 +329,7 @@ describe('BUNDLE_REJECT_REASONS', () => {
     expect(new Set(arr).size).toBe(arr.length);
   });
 
-  it('contains every export limit reason', () => {
+  it('contains every export reason', () => {
     expect(
       BUNDLE_EXPORT_REJECT_REASONS.every((reason) =>
         BUNDLE_REJECT_REASONS.includes(reason)
@@ -427,6 +419,23 @@ describe('folder depth', () => {
   });
 });
 
+describe('bundle messages', () => {
+  it.each(['en', 'es'])('names the folder limit and the reserved file in %s', locale => {
+    const copy = JSON.parse(
+      readFileSync(
+        new URL(`../../src/renderer/i18n/locales/${locale}/common.json`, import.meta.url),
+        'utf8'
+      )
+    ) as Record<string, string>;
+    for (const action of ['export', 'reject']) {
+      expect(copy[`projectBundle.${action}.too-large`]).toMatch(
+        new RegExp(`\\b${MAX_BUNDLE_FOLDER_DEPTH}\\b`, 'u')
+      );
+    }
+    expect(copy['projectBundle.export.reserved-name']).toContain(PROJECT_BUNDLE_MANIFEST_NAME);
+  });
+});
+
 describe('archives shared with the Rust desktop shell', () => {
   const folder = new URL('../fixtures/project-bundle/archives/', import.meta.url);
   const expected = JSON.parse(
@@ -455,7 +464,10 @@ describe('entry names shared with the Rust desktop shell', () => {
       new URL('../fixtures/project-bundle/entry-names.json', import.meta.url),
       'utf8'
     )
-  ) as Record<'refused' | 'refusedOnWindows' | 'accepted', string[]>;
+  ) as Record<
+    'refused' | 'refusedOnWindows' | 'reservedOnExport' | 'accepted',
+    string[]
+  >;
 
   it.each(names.refused)('refuses %j on every platform', name => {
     expect(validateBundleEntryPath(name)).toBeNull();
@@ -469,6 +481,59 @@ describe('entry names shared with the Rust desktop shell', () => {
       expect(result.ok && result.files.map(entry => entry.path)).toEqual([name]);
     }
   );
+
+  it.each(names.reservedOnExport)('refuses to export %j in the root', name => {
+    expect(() => packBundle([file('ok.js'), file(name)], { createdAt: CREATED_AT })).toThrow(
+      expect.objectContaining({ reason: 'reserved-name' })
+    );
+  });
+
+  /** What each app does with an unsafe `name` that comes with a safe file. */
+  function importBoth(name: string, windowsTarget: boolean) {
+    const zip = zipSync({ 'safe.js': strToU8('42'), [name]: strToU8('x') });
+    const outcome = (refuseUnsafePaths: boolean) => {
+      const result = unpackBundle(zip, { windowsTarget, refuseUnsafePaths });
+      return result.ok
+        ? {
+            files: result.files.map(entry => entry.path),
+            skipped: result.rejects.map(entry => entry.path),
+          }
+        : result.reason;
+    };
+    return { electron: outcome(false), rust: outcome(true) };
+  }
+
+  it.each(names.refusedOnWindows)('refuses %j only on Windows', name => {
+    expect(importBoth(name, true)).toEqual({
+      electron: { files: ['safe.js'], skipped: [name] },
+      rust: 'path-traversal',
+    });
+    const kept = { files: ['safe.js', name], skipped: [] };
+    expect(importBoth(name, false)).toEqual({ electron: kept, rust: kept });
+  });
+
+  it.each(names.refusedOnWindows)('refuses a folder entry %j/ only on Windows', name => {
+    const files = { files: ['safe.js'], skipped: [] };
+    expect(importBoth(`${name}/`, true)).toEqual({ electron: files, rust: 'path-traversal' });
+    expect(importBoth(`${name}/`, false)).toEqual({ electron: files, rust: files });
+  });
+
+  it.each(names.accepted)('imports %j on Windows', name => {
+    const kept = { files: ['safe.js', name], skipped: [] };
+    // `zipSync` loses `__proto__`, so the path check covers that name.
+    if (name !== '__proto__') {
+      expect(importBoth(name, true)).toEqual({ electron: kept, rust: kept });
+    }
+    expect(validateBundleEntryPath(name, { windowsTarget: true })).toBe(name);
+  });
+
+  it.each(['./', './src/', '/', './/', '/./'])('has nothing to refuse in %j', name => {
+    expect(importBoth(name, true).rust).toEqual({ files: ['safe.js'], skipped: [] });
+  });
+
+  it.each(['../', './../', '/etc/'])('refuses the folder entry %j', name => {
+    expect(importBoth(name, false).rust).toBe('path-traversal');
+  });
 });
 
 describe('crafted archives', () => {

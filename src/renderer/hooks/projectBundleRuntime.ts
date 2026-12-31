@@ -47,6 +47,7 @@ function surfaceBundleExportFailure(reason: BundleExportFailureReason): void {
   trackBundleExported('failed', 0);
   if (
     reason === 'entry-too-large' ||
+    reason === 'reserved-name' ||
     reason === 'too-large' ||
     reason === 'too-many-files'
   ) {

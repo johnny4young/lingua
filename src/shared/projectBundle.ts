@@ -75,12 +75,17 @@ export const BUNDLE_REJECT_REASONS = [
   'malformed-zip',
   'no-files',
   'path-traversal',
+  'reserved-name',
   'too-large',
   'too-many-files',
   'zip-bomb',
 ] as const;
 
-export type BundleRejectReason = (typeof BUNDLE_REJECT_REASONS)[number];
+/** Only an export fails for a reserved name. */
+export type BundleRejectReason = Exclude<
+  (typeof BUNDLE_REJECT_REASONS)[number],
+  'reserved-name'
+>;
 
 /**
  * The `lingua-bundle.json` manifest. `createdAt` is supplied by
@@ -149,6 +154,14 @@ export interface BundlePathOptions {
   windowsTarget?: boolean;
 }
 
+interface UnpackPathOptions extends BundlePathOptions {
+  /**
+   * The Rust shell refuses an archive with an unsafe path; Electron skips the
+   * entry. The preview shows what the app that imports will do.
+   */
+  refuseUnsafePaths?: boolean;
+}
+
 /** Git metadata has filesystem aliases on case-insensitive NTFS/HFS volumes. */
 function containsRepositoryMetadata(rawPath: string): boolean {
   return rawPath.split(/[\\/]/u).some(segment => {
@@ -174,6 +187,24 @@ function withoutTrailingDotsAndSpaces(name: string): string {
   return name.slice(0, end);
 }
 
+/** Windows also reads the superscript digits as port numbers. */
+const WINDOWS_DEVICE_NAME =
+  /^(?:con|prn|aux|nul|conin\$|conout\$|(?:com|lpt)[1-9\u00b9\u00b2\u00b3]) *(?:\.|$)/i;
+
+/**
+ * Names that a Windows volume refuses, renames, or sends to a device or an
+ * alternate data stream. `is_windows_only_unsafe` is the same rule in Rust.
+ */
+function isWindowsOnlyUnsafe(segment: string): boolean {
+  return (
+    segment.endsWith('.') ||
+    segment.endsWith(' ') ||
+    // eslint-disable-next-line no-control-regex
+    /[\u0000-\u001f<>:"|?*]/.test(segment) ||
+    WINDOWS_DEVICE_NAME.test(segment)
+  );
+}
+
 /**
  * Validate + normalize a single archive entry path. Returns the cleaned
  * POSIX relative path, or `null` when the path is unsafe. This is the
@@ -181,7 +212,7 @@ function withoutTrailingDotsAndSpaces(name: string): string {
  *
  * Rejects: empty, absolute (`/foo`, `C:\foo`, `\\unc`), any `..`
  * segment, backslashes, repository metadata aliases, paths without a file
- * component and, for a Windows destination, alternate data streams.
+ * component and, for a Windows destination, names that Windows does not allow.
  */
 export function validateBundleEntryPath(
   rawPath: string,
@@ -196,9 +227,6 @@ export function validateBundleEntryPath(
   if (containsRepositoryMetadata(rawPath)) return null;
   // Drive-letter absolute forms.
   if (/^[a-zA-Z]:/.test(rawPath)) return null;
-  // NTFS writes `name:stream` into an alternate data stream of `name`; the
-  // colon is an ordinary filename character on POSIX volumes.
-  if (windowsTarget && rawPath.includes(':')) return null;
   // Leading slash = absolute POSIX.
   if (rawPath.startsWith('/')) return null;
 
@@ -208,6 +236,7 @@ export function validateBundleEntryPath(
     if (segment.length === 0) continue; // collapse `//` and trailing `/`
     if (segment === '.') continue;
     if (segment === '..') return null; // traversal — hard reject
+    if (windowsTarget && isWindowsOnlyUnsafe(segment)) return null;
     clean.push(segment);
   }
   if (clean.length === 0) return null; // pure directory / `.` entry
@@ -217,8 +246,8 @@ export function validateBundleEntryPath(
 /**
  * Pack a set of files into a `.zip` byte array with a
  * `lingua-bundle.json` manifest at the root. Unsafe paths throw a plain
- * `RangeError`; size/count failures throw `ProjectBundleExportError` with
- * a stable reason. Export is all-or-nothing — no silent file omission.
+ * `RangeError`; limits and the reserved manifest name throw
+ * `ProjectBundleExportError` with a stable reason. Export is all-or-nothing — no silent file omission.
  */
 export function packBundle(
   files: ProjectBundleFile[],
@@ -235,8 +264,10 @@ export function packBundle(
     if (safe === null) {
       throw new RangeError(`Unsafe bundle entry path: ${file.path}`);
     }
-    if (safe === PROJECT_BUNDLE_MANIFEST_NAME) {
-      throw new RangeError(
+    // The import compares names without case, so a variant would clash too.
+    if (safe.toLowerCase() === PROJECT_BUNDLE_MANIFEST_NAME) {
+      throw new ProjectBundleExportError(
+        'reserved-name',
         `Reserved bundle entry path cannot be exported: ${safe}`
       );
     }
@@ -316,7 +347,7 @@ function zipEntryByEntry(files: Record<string, Uint8Array>): Uint8Array {
  */
 export function unpackBundle(
   zipBytes: Uint8Array,
-  opts: BundleCapOverrides & BundlePathOptions = {}
+  opts: BundleCapOverrides & UnpackPathOptions = {}
 ): UnpackBundleResult {
   const caps = resolveBundleCaps(opts);
 
@@ -348,6 +379,10 @@ export function unpackBundle(
     }
     const safe = validateBundleEntryPath(entry.name, opts);
     const isFolder = entry.name.endsWith('/');
+    // `./` names no path, so there is nothing to refuse.
+    if (safe === null && opts.refuseUnsafePaths && !/^(?:\.?\/)+$/.test(entry.name)) {
+      return { ok: false, reason: 'path-traversal' };
+    }
     if (safe !== null && isTooDeep(safe, isFolder)) {
       return { ok: false, reason: 'too-large' };
     }

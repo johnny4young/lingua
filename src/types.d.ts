@@ -853,6 +853,7 @@ interface LinguaAPI {
             | 'empty'
             | 'entry-too-large'
             | 'read-failed'
+            | 'reserved-name'
             | 'too-large'
             | 'too-many-files'
             | 'write-failed';
@@ -864,7 +865,7 @@ interface LinguaAPI {
      * zip-slip / zip-bomb / cap re-validation in main. Returns the new
      * root path so the renderer adopts it via `openProject(rootPath)`.
      * The reject `reason` is a closed enum mirroring
-     * `BUNDLE_REJECT_REASONS` plus the two write-time outcomes.
+     * `BundleRejectReason` plus the two write-time outcomes.
      */
     importBundle: (
       zipBytes: Uint8Array
