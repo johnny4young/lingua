@@ -1,0 +1,3495 @@
+//! Shared desktop SQL execution runtime, write guards, row-edit builder,
+//! streaming run registry, and native SQLite driver (`rusqlite`).
+
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex, mpsc};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use rusqlite::config::DbConfig;
+use rusqlite::fallible_iterator::FallibleIterator;
+use rusqlite::hooks::{AuthAction, Authorization};
+use rusqlite::types::ValueRef;
+use rusqlite::{Batch, Connection, InterruptHandle, OpenFlags, Statement, params_from_iter};
+use serde_json::{Map, Number, Value, json};
+
+use crate::fs_ops::base64_encode;
+use crate::sql_ops::utf16_len;
+
+pub const MAX_QUERY_BYTES: usize = 256 * 1024;
+pub const MAX_QUERY_TIMEOUT_MS: u64 = 5 * 60 * 1000;
+pub const MAX_RESULT_ROWS: usize = 10_000;
+pub const MAX_RESULT_PREVIEW_BYTES: usize = 256 * 1024;
+pub const MAX_PAGE_ROWS: usize = 10_000;
+pub const MAX_PAGE_BYTES: usize = 64 * 1024 * 1024;
+pub const MAX_INTROSPECT_OBJECTS: usize = 5_000;
+pub const MAX_INTROSPECT_COLUMNS: usize = 20_000;
+pub const MAX_ROW_EDITS: usize = 1_000;
+pub const MAX_EDIT_VALUE_LENGTH: usize = 1024 * 1024;
+pub const MAX_CHANGE_SET_LENGTH: usize = 16 * 1024 * 1024;
+pub const ROW_EDIT_BUDGET_MS: u64 = 60_000;
+const EDIT_LOCK_WAIT_MS: u64 = 10_000;
+const SESSION_WAIT_POLL: Duration = Duration::from_millis(20);
+const MAX_NAME_LEN: usize = 256;
+const MAX_SIGNATURE_LEN: usize = 2_048;
+/// Memory for the rows a write returned, which wait for the renderer to page them.
+const MAX_WRITTEN_BYTES: usize = 64 * 1024 * 1024;
+/// What a row's map holds per cell besides its text.
+const CELL_OVERHEAD_BYTES: usize = 128;
+
+const ROW_EDIT_ENGINES: &[&str] = &[
+    "duckdb",
+    "postgres",
+    "mysql",
+    "sqlite",
+    "sqlserver",
+    "libsql",
+    "neon",
+];
+
+// ------------------------------------------------------------------ Errors
+
+#[derive(Debug, Clone)]
+pub struct SqlDriverError {
+    pub message: String,
+    pub step: Option<&'static str>,
+    pub fix: Option<&'static str>,
+    pub cancelled: bool,
+    pub timed_out: bool,
+}
+
+impl SqlDriverError {
+    pub fn sql(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            step: None,
+            fix: None,
+            cancelled: false,
+            timed_out: false,
+        }
+    }
+
+    pub fn file(message: impl Into<String>, fix: &'static str) -> Self {
+        Self {
+            message: message.into(),
+            step: Some("file"),
+            fix: Some(fix),
+            cancelled: false,
+            timed_out: false,
+        }
+    }
+
+    pub fn cancelled(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            step: None,
+            fix: None,
+            cancelled: true,
+            timed_out: false,
+        }
+    }
+
+    pub fn timed_out() -> Self {
+        Self {
+            message: "Query exceeded timeout".to_string(),
+            step: None,
+            fix: None,
+            cancelled: false,
+            timed_out: true,
+        }
+    }
+}
+
+impl From<rusqlite::Error> for SqlDriverError {
+    fn from(err: rusqlite::Error) -> Self {
+        if is_interrupted(&err) {
+            Self::timed_out()
+        } else {
+            Self::sql(err.to_string())
+        }
+    }
+}
+
+fn is_interrupted(err: &rusqlite::Error) -> bool {
+    err.sqlite_error_code() == Some(rusqlite::ErrorCode::OperationInterrupted)
+}
+
+#[derive(Debug, Clone)]
+pub enum RowEditFailure {
+    Conflict { change: usize, touched: u64 },
+    TooSlow,
+}
+
+impl RowEditFailure {
+    pub fn to_json(&self) -> Value {
+        match self {
+            Self::Conflict { change, touched } => json!({
+                "kind": "conflict",
+                "change": change,
+                "touched": touched,
+            }),
+            Self::TooSlow => json!({ "kind": "too-slow" }),
+        }
+    }
+
+    pub fn message(&self) -> String {
+        match self {
+            Self::Conflict { change, touched } => format!(
+                "Change {change} would touch {touched} rows instead of one: the table changed since it was read, so nothing was saved."
+            ),
+            Self::TooSlow => {
+                "Applying the changes took too long, so nothing was saved.".to_string()
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct SqlEditError {
+    pub message: String,
+    pub fix: Option<&'static str>,
+    pub edit: Option<RowEditFailure>,
+}
+
+impl From<RowEditFailure> for SqlEditError {
+    fn from(failure: RowEditFailure) -> Self {
+        Self {
+            message: failure.message(),
+            fix: None,
+            edit: Some(failure),
+        }
+    }
+}
+
+impl From<rusqlite::Error> for SqlEditError {
+    fn from(err: rusqlite::Error) -> Self {
+        if is_interrupted(&err) {
+            return RowEditFailure::TooSlow.into();
+        }
+        Self {
+            message: err.to_string(),
+            fix: None,
+            edit: None,
+        }
+    }
+}
+
+// ------------------------------------------------------------- SqlDriver
+
+/// Abstraction implemented by each database engine (SQLite here; remote
+/// drivers in follow-up slices plug directly into this contract).
+pub trait SqlDriver: Send + Sync {
+    fn version(&self) -> Result<String, SqlDriverError>;
+    fn introspect(
+        &self,
+        request: &SqlIntrospectRequest,
+        deadline: Instant,
+    ) -> Result<Value, SqlDriverError>;
+    fn apply_edits(
+        &self,
+        statements: &[RowEditStatement],
+        deadline: Instant,
+    ) -> Result<usize, SqlEditError>;
+}
+
+// --------------------------------------------------------------- Guarding
+
+#[derive(Debug, Clone)]
+pub struct GuardedConnection {
+    pub engine: String,
+    pub name: String,
+    pub read_only: bool,
+    pub env: Option<String>,
+    pub confirm_writes: bool,
+}
+
+impl GuardedConnection {
+    pub fn from_record(conn: &Value) -> Self {
+        Self {
+            engine: conn["engine"].as_str().unwrap_or("postgres").to_string(),
+            name: conn["name"].as_str().unwrap_or("").to_string(),
+            read_only: conn["readOnly"].as_bool().unwrap_or(true),
+            env: conn["env"].as_str().map(str::to_string),
+            confirm_writes: conn["confirmWrites"].as_bool().unwrap_or(false),
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct SqlRunOptions {
+    pub timeout_ms: u64,
+    pub read_write_confirm: Option<String>,
+    pub force_read_only: bool,
+}
+
+pub fn parse_run_options(val: Option<&Value>) -> Result<SqlRunOptions, &'static str> {
+    let Some(obj) = val.and_then(Value::as_object) else {
+        return Err("Invalid sql-db:execute options.");
+    };
+    let Some(timeout_ms) = obj
+        .get("timeoutMs")
+        .and_then(Value::as_u64)
+        .filter(|&ms| ms > 0 && ms <= MAX_QUERY_TIMEOUT_MS)
+    else {
+        return Err("Invalid timeoutMs.");
+    };
+    let force_read_only = match obj.get("forceReadOnly") {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(b)) => *b,
+        _ => return Err("Invalid forceReadOnly."),
+    };
+    let read_write_confirm = match obj.get("readWrite") {
+        None | Some(Value::Null) => None,
+        Some(Value::Object(rw)) => {
+            let Some(name) = rw
+                .get("confirmName")
+                .and_then(Value::as_str)
+                .filter(|s| utf16_len(s) <= 200)
+            else {
+                return Err("Invalid readWrite.confirmName.");
+            };
+            Some(name.to_string())
+        }
+        _ => return Err("Invalid readWrite option."),
+    };
+    Ok(SqlRunOptions {
+        timeout_ms,
+        read_write_confirm,
+        force_read_only,
+    })
+}
+
+pub fn is_valid_run_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 100
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
+pub fn proves_reads_only(engine: &str) -> bool {
+    matches!(engine, "sqlserver" | "d1")
+}
+
+/// Evaluates write guards before a query reaches a driver, matching `src/shared/sqlRunGuard.ts`.
+pub fn run_guard(
+    conn: &GuardedConnection,
+    sql: &str,
+    read_write_confirm: Option<&str>,
+) -> (bool, Option<&'static str>) {
+    let writes = is_write_sql_statement_on(&conn.engine, sql);
+    let confirmed = read_write_confirm.is_some_and(|c| c == conn.name);
+    if writes
+        && conn.read_only
+        && proves_reads_only(&conn.engine)
+        && !(read_write_confirm.is_some() && confirmed)
+    {
+        let msg = if conn.engine == "sqlserver" {
+            "This connection is read-only, and on SQL Server it runs one SELECT or WITH query at a time; anything else needs the typed connection name."
+        } else {
+            "This connection is read-only, and on D1 it runs one SELECT, WITH or VALUES statement at a time; anything else needs the typed connection name."
+        };
+        return (writes, Some(msg));
+    }
+    if writes && conn.env.as_deref() == Some("prod") && !confirmed {
+        return (
+            writes,
+            Some("Writes to production need the typed connection name."),
+        );
+    }
+    if writes && conn.confirm_writes && !confirmed {
+        return (
+            writes,
+            Some("Writes on this connection need the typed connection name."),
+        );
+    }
+    if read_write_confirm.is_some() && !confirmed {
+        return (
+            writes,
+            Some("Type the connection name to run it read-write."),
+        );
+    }
+    (writes, None)
+}
+
+pub fn edit_guard(conn: &GuardedConnection, confirm_name: Option<&str>) -> Option<Value> {
+    if conn.read_only {
+        return Some(json!({ "ok": false, "reason": "read-only" }));
+    }
+    if conn.env.as_deref() == Some("prod") {
+        return Some(json!({ "ok": false, "reason": "production" }));
+    }
+    if conn.confirm_writes && confirm_name != Some(conn.name.as_str()) {
+        return Some(json!({ "ok": false, "reason": "confirm-needed" }));
+    }
+    if !ROW_EDIT_ENGINES.contains(&conn.engine.as_str()) {
+        return Some(json!({ "ok": false, "reason": "not-editable" }));
+    }
+    None
+}
+
+// -------------------------------------------------- Write statement lexer
+
+const WRITE_KEYWORDS: &[&str] = &[
+    "insert",
+    "update",
+    "delete",
+    "merge",
+    "create",
+    "drop",
+    "alter",
+    "attach",
+    "detach",
+    "copy",
+    "truncate",
+    "rename",
+    "install",
+    "load",
+    "checkpoint",
+    "vacuum",
+    "set",
+    "reset",
+    "call",
+    "export",
+    "import",
+    "use",
+    "exec",
+    "into",
+    "execute",
+];
+
+const REMOTE_READ_LEADS: &[&str] = &[
+    "select", "with", "values", "table", "show", "describe", "desc", "explain",
+];
+
+const TSQL_STATEMENT_KEYWORDS: &[&str] = &[
+    "insert",
+    "update",
+    "delete",
+    "merge",
+    "exec",
+    "execute",
+    "create",
+    "drop",
+    "alter",
+    "truncate",
+    "grant",
+    "revoke",
+    "deny",
+    "kill",
+    "shutdown",
+    "backup",
+    "restore",
+    "dbcc",
+    "commit",
+    "rollback",
+    "save",
+    "begin",
+    "declare",
+    "set",
+    "use",
+    "waitfor",
+    "reconfigure",
+    "checkpoint",
+    "bulk",
+    "into",
+    "receive",
+    "send",
+    "openquery",
+    "openrowset",
+    "opendatasource",
+    "openxml",
+    "writetext",
+    "updatetext",
+];
+
+/// Conservative per-engine statement classifier mirroring `src/shared/sqlStatements.ts`.
+pub fn is_write_sql_statement_on(engine: &str, sql: &str) -> bool {
+    let read = as_server_reads(sql, engine);
+    writes_as_read(engine, sql) || (read != sql && writes_as_read(engine, &read))
+}
+
+fn as_server_reads(sql: &str, engine: &str) -> String {
+    let lf_only = matches!(engine, "mysql" | "clickhouse" | "sqlite" | "libsql" | "d1");
+    let replacement = if lf_only { ' ' } else { '\n' };
+    let bytes = sql.as_bytes();
+    let mut out = String::with_capacity(sql.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'\r' && bytes.get(i + 1) != Some(&b'\n') {
+            out.push(replacement);
+            i += 1;
+        } else {
+            let ch = sql[i..].chars().next().unwrap();
+            out.push(ch);
+            i += ch.len_utf8();
+        }
+    }
+    out
+}
+
+fn has_explain_analyze(words: &[String]) -> bool {
+    words.first().map(String::as_str) == Some("explain")
+        && words
+            .iter()
+            .any(|w| matches!(w.as_str(), "analyze" | "analyse"))
+}
+
+fn starts_with_explain(sql: &str) -> bool {
+    let trimmed = sql.trim_start();
+    trimmed.len() >= 8
+        && trimmed.as_bytes()[..7].eq_ignore_ascii_case(b"explain")
+        && trimmed.as_bytes()[7].is_ascii_whitespace()
+}
+
+fn writes_as_read(engine: &str, sql: &str) -> bool {
+    match engine {
+        "sqlserver" => !(starts_with_explain(sql) || is_sqlserver_read_batch(sql)),
+        "sqlite" | "libsql" | "d1" => {
+            if sql.contains("/*!") || sql.contains("/*M!") {
+                return true;
+            }
+            let (code, statements) = strip_sqlite_code(sql);
+            if statements != 1 {
+                return true;
+            }
+            let words = ascii_words(&code);
+            let Some(first) = words.first() else {
+                return true;
+            };
+            if engine == "d1" && !matches!(first.as_str(), "select" | "with" | "values") {
+                return true;
+            }
+            if !REMOTE_READ_LEADS.contains(&first.as_str()) {
+                return true;
+            }
+            if has_explain_analyze(&words) {
+                return true;
+            }
+            words.iter().any(|w| WRITE_KEYWORDS.contains(&w.as_str()))
+        }
+        "mysql" => {
+            if sql.contains("/*!") || sql.contains("/*M!") {
+                return true;
+            }
+            const MYSQL_DIALECTS: [Dialect; 3] = [
+                Dialect {
+                    escapes: "'\"",
+                    dash_needs_space: true,
+                    clickhouse: false,
+                },
+                Dialect {
+                    escapes: "'",
+                    dash_needs_space: true,
+                    clickhouse: false,
+                },
+                Dialect {
+                    escapes: "",
+                    dash_needs_space: true,
+                    clickhouse: false,
+                },
+            ];
+            MYSQL_DIALECTS.iter().any(|dialect| {
+                let (code, statements, unclosed) = dialect_scan(sql, dialect);
+                if unclosed || statements != 1 {
+                    return true;
+                }
+                let words = ascii_words(&code);
+                let Some(first) = words.first() else {
+                    return true;
+                };
+                if !REMOTE_READ_LEADS.contains(&first.as_str())
+                    || has_explain_analyze(&words)
+                    || words.iter().any(|w| WRITE_KEYWORDS.contains(&w.as_str()))
+                {
+                    return true;
+                }
+                is_mysql_session_write(&code, &words)
+            })
+        }
+        "clickhouse" => {
+            if sql.contains("/*!") || sql.contains("/*M!") {
+                return true;
+            }
+            let dialect = Dialect {
+                escapes: "'\"`",
+                dash_needs_space: false,
+                clickhouse: true,
+            };
+            let (code, statements, unclosed) = dialect_scan(sql, &dialect);
+            if unclosed || statements != 1 {
+                return true;
+            }
+            let words = ascii_words(&code);
+            let Some(first) = words.first() else {
+                return true;
+            };
+            !REMOTE_READ_LEADS.contains(&first.as_str())
+                || has_explain_analyze(&words)
+                || words.iter().any(|w| WRITE_KEYWORDS.contains(&w.as_str()))
+        }
+        _ => {
+            if sql.contains("/*!") || sql.contains("/*M!") {
+                return true;
+            }
+            let (code, statements, unclosed) = strip_generic_sql_code(sql);
+            if unclosed || statements != 1 {
+                return true;
+            }
+            let words = ascii_words(&code);
+            let Some(first) = words.first() else {
+                return true;
+            };
+            !REMOTE_READ_LEADS.contains(&first.as_str())
+                || has_explain_analyze(&words)
+                || words.iter().any(|w| WRITE_KEYWORDS.contains(&w.as_str()))
+        }
+    }
+}
+
+struct Dialect {
+    escapes: &'static str,
+    dash_needs_space: bool,
+    clickhouse: bool,
+}
+
+fn is_mysql_session_write(code: &str, words: &[String]) -> bool {
+    if code.contains(":=") {
+        return true;
+    }
+    if words.iter().any(|w| {
+        matches!(
+            w.as_str(),
+            "get_lock" | "release_lock" | "release_all_locks"
+        )
+    }) {
+        return true;
+    }
+    for pair in words.windows(2) {
+        if pair[0] == "for" && pair[1] == "share" {
+            return true;
+        }
+    }
+    for quad in words.windows(4) {
+        if quad[0] == "lock" && quad[1] == "in" && quad[2] == "share" && quad[3] == "mode" {
+            return true;
+        }
+    }
+    false
+}
+
+fn is_ident_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_' || b == b'$' || b >= 0x80
+}
+
+fn scan_dollar_tag(bytes: &[u8], start: usize, clickhouse_only: bool) -> Option<usize> {
+    if bytes.get(start) != Some(&b'$') {
+        return None;
+    }
+    let mut i = start + 1;
+    while i < bytes.len() && bytes[i] != b'$' {
+        let b = bytes[i];
+        let ok = if clickhouse_only {
+            b.is_ascii_alphanumeric() || b == b'_'
+        } else {
+            let valid_start = i == start + 1;
+            if valid_start {
+                b.is_ascii_alphabetic() || b == b'_' || b >= 0x80
+            } else {
+                b.is_ascii_alphanumeric() || b == b'_' || b >= 0x80
+            }
+        };
+        if !ok {
+            return None;
+        }
+        i += 1;
+    }
+    if bytes.get(i) != Some(&b'$') {
+        return None;
+    }
+    Some(i + 1)
+}
+
+fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    haystack.windows(needle.len()).position(|w| w == needle)
+}
+
+fn dialect_scan(sql: &str, dialect: &Dialect) -> (String, usize, bool) {
+    let bytes = sql.as_bytes();
+    let len = bytes.len();
+    let mut code = String::with_capacity(len);
+    let mut statements = 0usize;
+    let mut piece_has_code = false;
+    let mut unclosed = false;
+    let mut i = 0usize;
+    while i < len {
+        let ch = bytes[i];
+        let next = bytes.get(i + 1).copied();
+        let after = bytes.get(i + 2).copied();
+        let dash_comment = ch == b'-'
+            && next == Some(b'-')
+            && (!dialect.dash_needs_space || after.is_none_or(|b| b <= b' ' || b == 0x7f));
+        if ch == b'#' || dash_comment {
+            i += 1;
+            while i < len && bytes[i] != b'\n' && bytes[i] != b'\r' {
+                i += 1;
+            }
+            code.push(' ');
+        } else if ch == b'/' && next == Some(b'*') {
+            let mut depth = 1usize;
+            i += 2;
+            while i < len && depth > 0 {
+                if dialect.clickhouse && bytes[i] == b'/' && bytes.get(i + 1) == Some(&b'*') {
+                    depth += 1;
+                    i += 2;
+                } else if bytes[i] == b'*' && bytes.get(i + 1) == Some(&b'/') {
+                    depth -= 1;
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+            }
+            if depth > 0 {
+                unclosed = true;
+            }
+            code.push(' ');
+        } else if matches!(ch, b'\'' | b'"' | b'`') {
+            let escapes = dialect.escapes.as_bytes().contains(&ch);
+            let mut j = i + 1;
+            let mut closed = false;
+            while j < len {
+                if escapes && bytes[j] == b'\\' {
+                    j = (j + 2).min(len);
+                } else if bytes[j] == ch && bytes.get(j + 1) == Some(&ch) {
+                    j += 2;
+                } else if bytes[j] == ch {
+                    j += 1;
+                    closed = true;
+                    break;
+                } else {
+                    j += 1;
+                }
+            }
+            if !closed {
+                unclosed = true;
+            }
+            piece_has_code = true;
+            code.push(' ');
+            i = j;
+        } else if dialect.clickhouse
+            && ch == b'$'
+            && (i == 0 || !is_ident_byte(bytes[i - 1]))
+            && let Some(tag_end) = scan_dollar_tag(bytes, i, true)
+        {
+            let tag = &bytes[i..tag_end];
+            if let Some(rel_close) = find_subslice(&bytes[tag_end..], tag) {
+                i = tag_end + rel_close + tag.len();
+            } else {
+                unclosed = true;
+                i = len;
+            }
+            piece_has_code = true;
+            code.push(' ');
+        } else if ch == b';' {
+            if piece_has_code {
+                statements += 1;
+            }
+            piece_has_code = false;
+            code.push(';');
+            i += 1;
+        } else {
+            let c = sql[i..].chars().next().unwrap();
+            if !c.is_whitespace() {
+                piece_has_code = true;
+            }
+            code.push(c);
+            i += c.len_utf8();
+        }
+    }
+    if piece_has_code {
+        statements += 1;
+    }
+    let trimmed = code.trim().trim_end_matches(';').trim().to_string();
+    (trimmed, statements, unclosed)
+}
+
+fn is_sqlserver_read_batch(sql: &str) -> bool {
+    let Some(code) = tsql_code(sql) else {
+        return false;
+    };
+    let body = code.trim().trim_end_matches(';').trim();
+    if body.contains(';') {
+        return false;
+    }
+    let words = ascii_words(body);
+    let Some(first) = words.first() else {
+        return false;
+    };
+    matches!(first.as_str(), "select" | "with")
+        && !words
+            .iter()
+            .any(|w| TSQL_STATEMENT_KEYWORDS.contains(&w.as_str()))
+}
+
+fn tsql_code(sql: &str) -> Option<String> {
+    let bytes = sql.as_bytes();
+    let len = bytes.len();
+    let mut out = String::with_capacity(len);
+    let mut i = 0usize;
+    while i < len {
+        let ch = bytes[i];
+        let next = bytes.get(i + 1).copied();
+        if ch == b'-' && next == Some(b'-') {
+            while i < len && bytes[i] != b'\n' {
+                i += 1;
+            }
+            out.push(' ');
+        } else if ch == b'/' && next == Some(b'*') {
+            let mut depth = 1usize;
+            i += 2;
+            while i < len && depth > 0 {
+                if bytes[i] == b'/' && bytes.get(i + 1) == Some(&b'*') {
+                    depth += 1;
+                    i += 2;
+                } else if bytes[i] == b'*' && bytes.get(i + 1) == Some(&b'/') {
+                    depth -= 1;
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+            }
+            if depth > 0 {
+                return None;
+            }
+            out.push(' ');
+        } else if matches!(ch, b'\'' | b'[' | b'"') {
+            let close = if ch == b'[' { b']' } else { ch };
+            i += 1;
+            let mut closed = false;
+            while i < len {
+                if bytes[i] == close {
+                    i += 1;
+                    if bytes.get(i) == Some(&close) {
+                        i += 1;
+                    } else {
+                        closed = true;
+                        break;
+                    }
+                } else {
+                    i += 1;
+                }
+            }
+            if !closed {
+                return None;
+            }
+            out.push_str(if ch == b'\'' { " '' " } else { " x " });
+        } else {
+            let c = sql[i..].chars().next().unwrap();
+            out.push(c);
+            i += c.len_utf8();
+        }
+    }
+    Some(out)
+}
+
+fn strip_generic_sql_code(sql: &str) -> (String, usize, bool) {
+    let bytes = sql.as_bytes();
+    let len = bytes.len();
+    let mut code = String::with_capacity(len);
+    let mut statements = 0usize;
+    let mut piece_has_code = false;
+    let mut unclosed = false;
+    let mut i = 0usize;
+    while i < len {
+        let ch = bytes[i];
+        let next = bytes.get(i + 1).copied();
+        if ch == b'-' && next == Some(b'-') {
+            i += 2;
+            while i < len && bytes[i] != b'\n' && bytes[i] != b'\r' {
+                i += 1;
+            }
+            code.push(' ');
+        } else if ch == b'/' && next == Some(b'*') {
+            let mut depth = 1usize;
+            i += 2;
+            while i < len && depth > 0 {
+                if bytes[i] == b'/' && bytes.get(i + 1) == Some(&b'*') {
+                    depth += 1;
+                    i += 2;
+                } else if bytes[i] == b'*' && bytes.get(i + 1) == Some(&b'/') {
+                    depth -= 1;
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+            }
+            if depth > 0 {
+                unclosed = true;
+            }
+            code.push(' ');
+        } else if ch == b'\''
+            || (matches!(ch, b'E' | b'e')
+                && next == Some(b'\'')
+                && (i == 0 || !is_ident_byte(bytes[i - 1])))
+        {
+            let backslash = ch != b'\'';
+            let mut j = i + if backslash { 2 } else { 1 };
+            let mut closed = false;
+            while j < len {
+                if backslash && bytes[j] == b'\\' {
+                    j = (j + 2).min(len);
+                } else if bytes[j] == b'\'' {
+                    if bytes.get(j + 1) == Some(&b'\'') {
+                        j += 2;
+                    } else {
+                        j += 1;
+                        closed = true;
+                        break;
+                    }
+                } else {
+                    j += 1;
+                }
+            }
+            if !closed {
+                unclosed = true;
+            }
+            piece_has_code = true;
+            code.push(' ');
+            i = j;
+        } else if ch == b'"' {
+            let mut j = i + 1;
+            let mut closed = false;
+            while j < len {
+                if bytes[j] == b'"' {
+                    if bytes.get(j + 1) == Some(&b'"') {
+                        j += 2;
+                    } else {
+                        j += 1;
+                        closed = true;
+                        break;
+                    }
+                } else {
+                    j += 1;
+                }
+            }
+            if !closed {
+                unclosed = true;
+            }
+            piece_has_code = true;
+            code.push(' ');
+            i = j;
+        } else if ch == b'$'
+            && (i == 0 || !is_ident_byte(bytes[i - 1]))
+            && let Some(tag_end) = scan_dollar_tag(bytes, i, false)
+        {
+            let tag = &bytes[i..tag_end];
+            if let Some(rel_close) = find_subslice(&bytes[tag_end..], tag) {
+                i = tag_end + rel_close + tag.len();
+            } else {
+                unclosed = true;
+                i = len;
+            }
+            piece_has_code = true;
+            code.push(' ');
+        } else if ch == b';' {
+            if piece_has_code {
+                statements += 1;
+            }
+            piece_has_code = false;
+            code.push(';');
+            i += 1;
+        } else {
+            let c = sql[i..].chars().next().unwrap();
+            if !c.is_whitespace() {
+                piece_has_code = true;
+            }
+            code.push(c);
+            i += c.len_utf8();
+        }
+    }
+    if piece_has_code {
+        statements += 1;
+    }
+    let trimmed = code.trim().trim_end_matches(';').trim().to_string();
+    (trimmed, statements, unclosed)
+}
+
+/// Blanks strings, quoted identifiers, and comments under SQLite lexical rules.
+fn strip_sqlite_code(sql: &str) -> (String, usize) {
+    let bytes = sql.as_bytes();
+    let len = bytes.len();
+    let mut code = String::with_capacity(len);
+    let mut statements = 0usize;
+    let mut piece_has_code = false;
+    let mut i = 0usize;
+    while i < len {
+        let ch = bytes[i];
+        let next = bytes.get(i + 1).copied();
+        if ch == b'-' && next == Some(b'-') {
+            i += 2;
+            while i < len && bytes[i] != b'\n' {
+                i += 1;
+            }
+            code.push(' ');
+        } else if ch == b'/' && next == Some(b'*') {
+            i += 2;
+            while i + 1 < len && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                i += 1;
+            }
+            i = if i + 1 < len { i + 2 } else { len };
+            code.push(' ');
+        } else if matches!(ch, b'\'' | b'"' | b'`' | b'[') {
+            let close = if ch == b'[' { b']' } else { ch };
+            i += 1;
+            while i < len {
+                if bytes[i] == close {
+                    if close != b']' && bytes.get(i + 1) == Some(&close) {
+                        i += 2;
+                        continue;
+                    }
+                    i += 1;
+                    break;
+                }
+                i += 1;
+            }
+            piece_has_code = true;
+            code.push(' ');
+        } else if ch == b';' {
+            if piece_has_code {
+                statements += 1;
+            }
+            piece_has_code = false;
+            code.push(';');
+            i += 1;
+        } else {
+            let s = &sql[i..];
+            let c = s.chars().next().unwrap();
+            if !c.is_whitespace() {
+                piece_has_code = true;
+            }
+            code.push(c);
+            i += c.len_utf8();
+        }
+    }
+    if piece_has_code {
+        statements += 1;
+    }
+    let trimmed = code.trim().trim_end_matches(';').trim().to_string();
+    (trimmed, statements)
+}
+
+fn ascii_words(code: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    for ch in code.chars() {
+        if ch.is_ascii_alphanumeric() || ch == '_' {
+            cur.push(ch.to_ascii_lowercase());
+        } else if !cur.is_empty() {
+            out.push(std::mem::take(&mut cur));
+        }
+    }
+    if !cur.is_empty() {
+        out.push(cur);
+    }
+    out
+}
+
+// ----------------------------------------------------------- Introspection
+
+#[derive(Debug, Clone)]
+pub enum SqlIntrospectRequest {
+    Schemas,
+    Objects {
+        schema: String,
+    },
+    Columns {
+        schema: String,
+    },
+    Detail {
+        #[allow(dead_code)]
+        schema: String,
+        name: String,
+        kind: String,
+        #[allow(dead_code)]
+        signature: Option<String>,
+    },
+}
+
+const SQL_OBJECT_KINDS: &[&str] = &[
+    "table",
+    "view",
+    "matview",
+    "function",
+    "procedure",
+    "sequence",
+    "extension",
+];
+
+pub fn parse_introspect_request(val: Option<&Value>) -> Result<SqlIntrospectRequest, &'static str> {
+    let Some(obj) = val.and_then(Value::as_object) else {
+        return Err("Invalid sql-db:introspect request.");
+    };
+    let level = obj.get("level").and_then(Value::as_str).unwrap_or("");
+    let bounded = |field: &str, max: usize| -> Result<String, &'static str> {
+        obj.get(field)
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty() && utf16_len(s) <= max)
+            .map(str::to_string)
+            .ok_or("Invalid introspect field.")
+    };
+    match level {
+        "schemas" => Ok(SqlIntrospectRequest::Schemas),
+        "objects" => Ok(SqlIntrospectRequest::Objects {
+            schema: bounded("schema", MAX_NAME_LEN)?,
+        }),
+        "columns" => Ok(SqlIntrospectRequest::Columns {
+            schema: bounded("schema", MAX_NAME_LEN)?,
+        }),
+        "detail" => {
+            let kind = obj
+                .get("kind")
+                .and_then(Value::as_str)
+                .filter(|k| SQL_OBJECT_KINDS.contains(k))
+                .ok_or("Invalid introspect object kind.")?
+                .to_string();
+            let signature = match obj.get("signature") {
+                None | Some(Value::Null) => None,
+                Some(Value::String(s)) if utf16_len(s) <= MAX_SIGNATURE_LEN => Some(s.clone()),
+                _ => return Err("Invalid introspect signature."),
+            };
+            Ok(SqlIntrospectRequest::Detail {
+                schema: bounded("schema", MAX_NAME_LEN)?,
+                name: bounded("name", MAX_NAME_LEN)?,
+                kind,
+                signature,
+            })
+        }
+        _ => Err("Invalid introspect level."),
+    }
+}
+
+// -------------------------------------------------------------- Row edits
+
+#[derive(Debug, Clone)]
+pub struct RowEditStatement {
+    pub sql: String,
+    pub params: Vec<Option<String>>,
+}
+
+#[derive(Debug, Clone)]
+pub struct RowEditUpdate {
+    pub key: BTreeMap<String, Option<String>>,
+    pub values: BTreeMap<String, Option<String>>,
+    pub original: BTreeMap<String, Option<String>>,
+}
+
+#[derive(Debug, Clone)]
+pub struct RowEditDelete {
+    pub key: BTreeMap<String, Option<String>>,
+    pub original: BTreeMap<String, Option<String>>,
+}
+
+#[derive(Debug, Clone)]
+pub struct RowEditInsert {
+    pub values: BTreeMap<String, Option<String>>,
+}
+
+#[derive(Debug, Clone)]
+pub struct RowEditChanges {
+    pub updates: Vec<RowEditUpdate>,
+    pub deletes: Vec<RowEditDelete>,
+    pub inserts: Vec<RowEditInsert>,
+}
+
+#[derive(Debug, Clone)]
+pub struct RowEditTable {
+    pub engine: String,
+    pub schema: String,
+    pub name: String,
+    pub columns: Vec<String>,
+    pub types: HashMap<String, String>,
+    pub primary_key: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ColumnKind {
+    Text,
+    Integer,
+    Decimal,
+    Boolean,
+    Float,
+    Temporal,
+    Binary,
+    Other,
+}
+
+fn column_kind(engine: &str, declared: Option<&str>) -> ColumnKind {
+    let raw = declared.unwrap_or("").trim().to_ascii_lowercase();
+    let head = raw
+        .split(|c: char| c.is_whitespace() || c == '(')
+        .next()
+        .unwrap_or("");
+    // int4, float8, datetime2: one digit may follow the name.
+    let head = ["int", "float", "datetime"]
+        .into_iter()
+        .find(|name| {
+            head.strip_prefix(name)
+                .is_some_and(|rest| rest.len() == 1 && rest.as_bytes()[0].is_ascii_digit())
+        })
+        .unwrap_or(head);
+    if head == "bit" && engine == "mysql" {
+        return ColumnKind::Binary;
+    }
+    match head {
+        "varchar" | "nvarchar" | "char" | "nchar" | "character" | "bpchar" | "text" | "ntext"
+        | "tinytext" | "mediumtext" | "longtext" | "citext" | "string" | "clob" | "uuid"
+        | "uniqueidentifier" | "enum" | "set" => ColumnKind::Text,
+        "tinyint" | "smallint" | "mediumint" | "int" | "integer" | "bigint" | "hugeint"
+        | "uhugeint" | "utinyint" | "usmallint" | "uinteger" | "ubigint" | "serial"
+        | "smallserial" | "bigserial" => ColumnKind::Integer,
+        "numeric" | "decimal" | "dec" => ColumnKind::Decimal,
+        "bool" | "boolean" => ColumnKind::Boolean,
+        "float" | "double" | "real" | "money" | "smallmoney" => ColumnKind::Float,
+        "date" | "time" | "timetz" | "datetime" | "datetimeoffset" | "smalldatetime"
+        | "interval" | "year" => ColumnKind::Temporal,
+        "bytea" | "blob" | "tinyblob" | "mediumblob" | "longblob" | "binary" | "varbinary"
+        | "image" => ColumnKind::Binary,
+        _ if head.starts_with("timestamp") => ColumnKind::Temporal,
+        _ => ColumnKind::Other,
+    }
+}
+
+fn cell_text_is_exact(engine: &str, declared: Option<&str>) -> bool {
+    match column_kind(engine, declared) {
+        ColumnKind::Binary | ColumnKind::Float => false,
+        ColumnKind::Decimal => engine != "sqlserver",
+        ColumnKind::Temporal => matches!(engine, "mysql" | "sqlite" | "libsql"),
+        _ => true,
+    }
+}
+
+fn is_binary_column(engine: &str, declared: Option<&str>) -> bool {
+    column_kind(engine, declared) == ColumnKind::Binary
+}
+
+fn takes_empty_text(engine: &str, declared: Option<&str>) -> bool {
+    matches!(
+        column_kind(engine, declared),
+        ColumnKind::Text | ColumnKind::Other
+    )
+}
+
+fn compares_exactly(engine: &str, declared: Option<&str>) -> bool {
+    let kind = column_kind(engine, declared);
+    if !matches!(
+        kind,
+        ColumnKind::Text | ColumnKind::Integer | ColumnKind::Decimal | ColumnKind::Boolean
+    ) {
+        return false;
+    }
+    if engine == "sqlserver" {
+        let lower = declared.unwrap_or("").trim().to_ascii_lowercase();
+        if lower.starts_with("text") || lower.starts_with("ntext") {
+            return false;
+        }
+    }
+    cell_text_is_exact(engine, declared)
+}
+
+pub fn row_edit_table_from_detail(
+    engine: &str,
+    schema: &str,
+    name: &str,
+    detail: &Value,
+) -> Option<RowEditTable> {
+    if detail.get("transactional").and_then(Value::as_bool) == Some(false) {
+        return None;
+    }
+    let cols = detail.get("columns").and_then(Value::as_array)?;
+    let mut columns = Vec::with_capacity(cols.len());
+    let mut types = HashMap::new();
+    let mut primary_key = Vec::new();
+    for col in cols {
+        let col_name = col.get("name").and_then(Value::as_str)?.to_string();
+        let col_type = col
+            .get("type")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        if col.get("primaryKey").and_then(Value::as_bool) == Some(true) {
+            primary_key.push(col_name.clone());
+        }
+        if !col_type.is_empty() {
+            types.insert(col_name.clone(), col_type);
+        }
+        columns.push(col_name);
+    }
+    if primary_key.is_empty() {
+        return None;
+    }
+    if !primary_key
+        .iter()
+        .all(|pk| cell_text_is_exact(engine, types.get(pk).map(String::as_str)))
+    {
+        return None;
+    }
+    Some(RowEditTable {
+        engine: engine.to_string(),
+        schema: schema.to_string(),
+        name: name.to_string(),
+        columns,
+        types,
+        primary_key,
+    })
+}
+
+fn parse_values_map(val: &Value, budget: &mut isize) -> Option<BTreeMap<String, Option<String>>> {
+    let obj = val.as_object()?;
+    if obj.len() > 512 {
+        return None;
+    }
+    let mut out = BTreeMap::new();
+    for (k, v) in obj {
+        if k.is_empty() || utf16_len(k) > MAX_NAME_LEN || k == "__proto__" {
+            return None;
+        }
+        let parsed = match v {
+            Value::Null => None,
+            Value::String(s) if utf16_len(s) <= MAX_EDIT_VALUE_LENGTH => Some(s.clone()),
+            _ => return None,
+        };
+        *budget -= (utf16_len(k) + parsed.as_deref().map_or(0, utf16_len)) as isize;
+        if *budget < 0 {
+            return None;
+        }
+        out.insert(k.clone(), parsed);
+    }
+    Some(out)
+}
+
+pub fn parse_row_edit_changes(val: Option<&Value>) -> Option<RowEditChanges> {
+    let obj = val?.as_object()?;
+    let updates_raw = obj.get("updates")?.as_array()?;
+    let deletes_raw = obj.get("deletes")?.as_array()?;
+    let inserts_raw = obj.get("inserts")?.as_array()?;
+    if updates_raw.len() > MAX_ROW_EDITS
+        || deletes_raw.len() > MAX_ROW_EDITS
+        || inserts_raw.len() > MAX_ROW_EDITS
+    {
+        return None;
+    }
+    if updates_raw.len() + deletes_raw.len() + inserts_raw.len() > MAX_ROW_EDITS {
+        return None;
+    }
+    let mut budget = MAX_CHANGE_SET_LENGTH as isize;
+    let mut updates = Vec::with_capacity(updates_raw.len());
+    for item in updates_raw {
+        let item_obj = item.as_object()?;
+        let key = parse_values_map(item_obj.get("key")?, &mut budget)?;
+        let values = parse_values_map(item_obj.get("values")?, &mut budget)?;
+        let original = match item_obj.get("original") {
+            None | Some(Value::Null) => BTreeMap::new(),
+            Some(v) => parse_values_map(v, &mut budget)?,
+        };
+        updates.push(RowEditUpdate {
+            key,
+            values,
+            original,
+        });
+    }
+    let mut deletes = Vec::with_capacity(deletes_raw.len());
+    for item in deletes_raw {
+        let item_obj = item.as_object()?;
+        let key = parse_values_map(item_obj.get("key")?, &mut budget)?;
+        let original = match item_obj.get("original") {
+            None | Some(Value::Null) => BTreeMap::new(),
+            Some(v) => parse_values_map(v, &mut budget)?,
+        };
+        deletes.push(RowEditDelete { key, original });
+    }
+    let mut inserts = Vec::with_capacity(inserts_raw.len());
+    for item in inserts_raw {
+        let item_obj = item.as_object()?;
+        let values = parse_values_map(item_obj.get("values")?, &mut budget)?;
+        inserts.push(RowEditInsert { values });
+    }
+    Some(RowEditChanges {
+        updates,
+        deletes,
+        inserts,
+    })
+}
+
+pub fn row_edit_problem(table: &RowEditTable, changes: &RowEditChanges) -> Option<&'static str> {
+    let total = changes.updates.len() + changes.deletes.len() + changes.inserts.len();
+    if total == 0 {
+        return Some("empty");
+    }
+    if total > MAX_ROW_EDITS {
+        return Some("too-many");
+    }
+    let col_set: HashSet<&str> = table.columns.iter().map(String::as_str).collect();
+    let key_ok = |key: &BTreeMap<String, Option<String>>| -> bool {
+        key.len() == table.primary_key.len()
+            && table
+                .primary_key
+                .iter()
+                .all(|pk| key.get(pk).is_some_and(Option::is_some))
+    };
+    let writable = |col: &str, val: &Option<String>| -> bool {
+        match val {
+            None => true,
+            Some(s) => {
+                let declared = table.types.get(col).map(String::as_str);
+                !is_binary_column(&table.engine, declared)
+                    && (!s.is_empty() || takes_empty_text(&table.engine, declared))
+            }
+        }
+    };
+    let check_values =
+        |values: &BTreeMap<String, Option<String>>, needs_one: bool| -> Option<&'static str> {
+            if needs_one && values.is_empty() {
+                return Some("invalid-value");
+            }
+            for col in values.keys() {
+                if !col_set.contains(col.as_str()) {
+                    return Some("unknown-column");
+                }
+            }
+            for (col, val) in values {
+                if !writable(col, val) {
+                    return Some("invalid-value");
+                }
+            }
+            None
+        };
+    let check_original = |original: &BTreeMap<String, Option<String>>| -> bool {
+        original.keys().all(|k| col_set.contains(k.as_str()))
+    };
+
+    for u in &changes.updates {
+        if !key_ok(&u.key) {
+            return Some("missing-key");
+        }
+        if let Some(err) = check_values(&u.values, true) {
+            return Some(err);
+        }
+        if !check_original(&u.original) {
+            return Some("unknown-column");
+        }
+    }
+    for d in &changes.deletes {
+        if !key_ok(&d.key) {
+            return Some("missing-key");
+        }
+        if !check_original(&d.original) {
+            return Some("unknown-column");
+        }
+    }
+    for ins in &changes.inserts {
+        if let Some(err) = check_values(&ins.values, false) {
+            return Some(err);
+        }
+    }
+    None
+}
+
+fn quote_ident(engine: &str, name: &str) -> String {
+    match engine {
+        "mysql" => format!("`{}`", name.replace('`', "``")),
+        "sqlserver" => format!("[{}]", name.replace(']', "]]")),
+        _ => format!("\"{}\"", name.replace('"', "\"\"")),
+    }
+}
+
+fn bind_placeholder(engine: &str, idx_1based: usize) -> String {
+    match engine {
+        "postgres" | "neon" => format!("${idx_1based}"),
+        "sqlserver" => format!("@p{idx_1based}"),
+        _ => "?".to_string(),
+    }
+}
+
+pub fn build_row_edit_statements(
+    table: &RowEditTable,
+    changes: &RowEditChanges,
+) -> Vec<RowEditStatement> {
+    let target = if table.schema.is_empty() {
+        quote_ident(&table.engine, &table.name)
+    } else {
+        format!(
+            "{}.{}",
+            quote_ident(&table.engine, &table.schema),
+            quote_ident(&table.engine, &table.name)
+        )
+    };
+    let mut out =
+        Vec::with_capacity(changes.updates.len() + changes.deletes.len() + changes.inserts.len());
+
+    let build_where = |key: &BTreeMap<String, Option<String>>,
+                       original: &BTreeMap<String, Option<String>>,
+                       params: &mut Vec<Option<String>>|
+     -> String {
+        let mut parts = Vec::new();
+        for pk in &table.primary_key {
+            let val = key.get(pk).cloned().unwrap_or(None);
+            params.push(val);
+            let ph = bind_placeholder(&table.engine, params.len());
+            parts.push(format!("{} = {ph}", quote_ident(&table.engine, pk)));
+        }
+        for (col, orig_val) in original {
+            if table.primary_key.iter().any(|pk| pk == col) {
+                continue;
+            }
+            let declared = table.types.get(col).map(String::as_str);
+            if !compares_exactly(&table.engine, declared) {
+                continue;
+            }
+            match orig_val {
+                None => parts.push(format!("{} IS NULL", quote_ident(&table.engine, col))),
+                Some(s) => {
+                    params.push(Some(s.clone()));
+                    let ph = bind_placeholder(&table.engine, params.len());
+                    parts.push(format!("{} = {ph}", quote_ident(&table.engine, col)));
+                }
+            }
+        }
+        parts.join(" AND ")
+    };
+
+    for u in &changes.updates {
+        let mut params = Vec::new();
+        let mut sets = Vec::with_capacity(u.values.len());
+        for (col, val) in &u.values {
+            params.push(val.clone());
+            let ph = bind_placeholder(&table.engine, params.len());
+            sets.push(format!("{} = {ph}", quote_ident(&table.engine, col)));
+        }
+        let where_clause = build_where(&u.key, &u.original, &mut params);
+        out.push(RowEditStatement {
+            sql: format!(
+                "UPDATE {target} SET {} WHERE {where_clause}",
+                sets.join(", ")
+            ),
+            params,
+        });
+    }
+
+    for d in &changes.deletes {
+        let mut params = Vec::new();
+        let where_clause = build_where(&d.key, &d.original, &mut params);
+        out.push(RowEditStatement {
+            sql: format!("DELETE FROM {target} WHERE {where_clause}"),
+            params,
+        });
+    }
+
+    for ins in &changes.inserts {
+        if ins.values.is_empty() {
+            let sql = if table.engine == "mysql" {
+                format!("INSERT INTO {target} () VALUES ()")
+            } else {
+                format!("INSERT INTO {target} DEFAULT VALUES")
+            };
+            out.push(RowEditStatement {
+                sql,
+                params: Vec::new(),
+            });
+        } else {
+            let mut params = Vec::new();
+            let mut cols = Vec::with_capacity(ins.values.len());
+            let mut vals = Vec::with_capacity(ins.values.len());
+            for (col, val) in &ins.values {
+                cols.push(quote_ident(&table.engine, col));
+                params.push(val.clone());
+                vals.push(bind_placeholder(&table.engine, params.len()));
+            }
+            out.push(RowEditStatement {
+                sql: format!(
+                    "INSERT INTO {target} ({}) VALUES ({})",
+                    cols.join(", "),
+                    vals.join(", ")
+                ),
+                params,
+            });
+        }
+    }
+
+    out
+}
+
+// ------------------------------------------------------------- SQLite Driver
+
+pub struct SqliteDriver {
+    path: PathBuf,
+    read_only: bool,
+}
+
+impl SqliteDriver {
+    pub fn new(path: PathBuf, read_only: bool) -> Self {
+        Self { path, read_only }
+    }
+
+    /// Opens the file; statements still running at `deadline` are interrupted.
+    fn open_until(&self, read_only: bool, deadline: Instant) -> Result<Connection, SqlDriverError> {
+        let mut conn = open_sqlite_connection(&self.path, read_only)?;
+        conn.progress_handler(1000, Some(move || Instant::now() >= deadline))?;
+        Ok(conn)
+    }
+}
+
+/// Opens a single SQLite file and denies `ATTACH` (and therefore `VACUUM INTO`)
+/// so a query can never touch files outside the checked path.
+pub fn open_sqlite_connection(path: &Path, read_only: bool) -> Result<Connection, SqlDriverError> {
+    if !path.exists() {
+        return Err(SqlDriverError::file(
+            format!("Database file does not exist: {}", path.display()),
+            "file-missing",
+        ));
+    }
+    if !path.is_file() {
+        return Err(SqlDriverError::file(
+            format!("Database path is not a file: {}", path.display()),
+            "file-unreadable",
+        ));
+    }
+    let flags = if read_only {
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX
+    } else {
+        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX
+    };
+    let mut conn = Connection::open_with_flags(path, flags)
+        .map_err(|e| SqlDriverError::file(e.to_string(), "file-unreadable"))?;
+    // As in node:sqlite, a misspelled quoted name is an error rather than a string.
+    for fallback in [
+        DbConfig::SQLITE_DBCONFIG_DQS_DML,
+        DbConfig::SQLITE_DBCONFIG_DQS_DDL,
+    ] {
+        conn.set_db_config(fallback, false)
+            .map_err(|e| SqlDriverError::file(e.to_string(), "file-unreadable"))?;
+    }
+    conn.authorizer(Some(|ctx: rusqlite::hooks::AuthContext<'_>| {
+        if matches!(ctx.action, AuthAction::Attach { .. }) {
+            Authorization::Deny
+        } else {
+            Authorization::Allow
+        }
+    }))
+    .map_err(|e| SqlDriverError::file(e.to_string(), "file-unreadable"))?;
+    Ok(conn)
+}
+
+/// Prepares the one statement in `sql`. `Connection::prepare` recurses once per
+/// statement, so a long script would overflow the stack.
+fn prepare_one<'c>(conn: &'c Connection, sql: &str) -> rusqlite::Result<Statement<'c>> {
+    let mut batch = Batch::new(conn, sql);
+    let first = batch.next()?.ok_or(rusqlite::Error::Empty)?;
+    match batch.next()? {
+        None => Ok(first),
+        Some(_) => Err(rusqlite::Error::MultipleStatement),
+    }
+}
+
+/// Which file a path names, so a replaced one is noticed. Windows keeps an
+/// open database from being replaced.
+fn file_identity(path: &Path) -> Option<(u64, u64)> {
+    let meta = std::fs::metadata(path).ok()?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        Some((meta.dev(), meta.ino()))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = meta;
+        Some((0, 0))
+    }
+}
+
+pub fn sqlite_column_type(declared: Option<&str>) -> String {
+    let upper = declared.unwrap_or("").trim().to_ascii_uppercase();
+    if upper.is_empty() {
+        return "VALUE".to_string();
+    }
+    if upper.contains("INT") {
+        return if matches!(upper.as_str(), "INTEGER" | "BIGINT" | "SMALLINT") {
+            upper
+        } else {
+            "BIGINT".to_string()
+        };
+    }
+    if upper.contains("REAL") || upper.contains("FLOA") || upper.contains("DOUB") {
+        return "DOUBLE".to_string();
+    }
+    if upper.contains("DECIMAL") || upper.contains("NUMERIC") {
+        return "DECIMAL".to_string();
+    }
+    if upper.contains("BLOB") {
+        return "BLOB".to_string();
+    }
+    upper
+}
+
+fn sqlite_cell_to_json(val: ValueRef<'_>) -> Value {
+    match val {
+        ValueRef::Null => Value::Null,
+        // Match node:sqlite `setReadBigInts(true)` + `toJsonCell(bigint)` so 64-bit
+        // SQLite integers never lose precision in JS numbers.
+        ValueRef::Integer(i) => Value::String(i.to_string()),
+        ValueRef::Real(f) => Number::from_f64(f).map(Value::Number).unwrap_or_else(|| {
+            let s = if f.is_nan() {
+                "NaN"
+            } else if f.is_sign_negative() {
+                "-Infinity"
+            } else {
+                "Infinity"
+            };
+            Value::String(s.to_string())
+        }),
+        ValueRef::Text(bytes) => Value::String(String::from_utf8_lossy(bytes).into_owned()),
+        ValueRef::Blob(bytes) => Value::String(base64_encode(bytes)),
+    }
+}
+
+impl SqlDriver for SqliteDriver {
+    fn version(&self) -> Result<String, SqlDriverError> {
+        let conn = open_sqlite_connection(&self.path, self.read_only)?;
+        let ver: String = conn.query_row("SELECT sqlite_version()", [], |r| r.get(0))?;
+        Ok(format!("SQLite {ver}"))
+    }
+
+    fn introspect(
+        &self,
+        request: &SqlIntrospectRequest,
+        deadline: Instant,
+    ) -> Result<Value, SqlDriverError> {
+        let conn = self.open_until(true, deadline)?;
+        match request {
+            SqlIntrospectRequest::Schemas => {
+                let objects: i64 = conn
+                    .query_row(
+                        "SELECT COUNT(*) FROM sqlite_master WHERE type IN ('table','view') AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\'",
+                        [],
+                        |r| r.get(0),
+                    )?;
+                Ok(json!({
+                    "schemas": [{ "name": "main", "objects": objects.max(0) as u64 }]
+                }))
+            }
+            SqlIntrospectRequest::Objects { schema } => {
+                if schema != "main" {
+                    return Ok(json!({ "objects": [], "truncated": false }));
+                }
+                let mut stmt = conn
+                    .prepare(&format!(
+                        "SELECT type AS kind, name FROM sqlite_master WHERE type IN ('table','view') AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\' ORDER BY type, name LIMIT {}",
+                        MAX_INTROSPECT_OBJECTS + 1
+                    ))?;
+                let rows =
+                    stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+                let mut objects = Vec::new();
+                let mut truncated = false;
+                for item in rows {
+                    let (kind, name) = item?;
+                    if objects.len() >= MAX_INTROSPECT_OBJECTS {
+                        truncated = true;
+                        break;
+                    }
+                    objects.push(json!({ "kind": kind, "name": name }));
+                }
+                Ok(json!({ "objects": objects, "truncated": truncated }))
+            }
+            SqlIntrospectRequest::Columns { schema } => {
+                if schema != "main" {
+                    return Ok(json!({ "columns": [], "truncated": false }));
+                }
+                let mut stmt = conn
+                    .prepare(&format!(
+                        "SELECT m.name AS tbl, p.name AS name, p.type AS type FROM sqlite_master m JOIN pragma_table_info(m.name) p WHERE m.type IN ('table','view') AND m.name NOT LIKE 'sqlite\\_%' ESCAPE '\\' ORDER BY m.name, p.cid LIMIT {}",
+                        MAX_INTROSPECT_COLUMNS + 1
+                    ))?;
+                let rows = stmt.query_map([], |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, Option<String>>(2)?,
+                    ))
+                })?;
+                let mut columns = Vec::new();
+                let mut truncated = false;
+                for item in rows {
+                    let (tbl, name, ty) = item?;
+                    if columns.len() >= MAX_INTROSPECT_COLUMNS {
+                        truncated = true;
+                        break;
+                    }
+                    let ty_str = ty
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or_else(|| "VALUE".into());
+                    columns.push(json!({ "table": tbl, "name": name, "type": ty_str }));
+                }
+                Ok(json!({ "columns": columns, "truncated": truncated }))
+            }
+            SqlIntrospectRequest::Detail { name, kind, .. } => {
+                let ddl_raw: Option<String> = conn
+                    .query_row(
+                        "SELECT sql FROM sqlite_master WHERE name = ?1",
+                        [name.as_str()],
+                        |r| r.get(0),
+                    )
+                    .ok()
+                    .flatten();
+
+                let mut fk_stmt = conn
+                    .prepare(
+                        "SELECT [from] AS col, [table] AS ref_table, [to] AS ref_column FROM pragma_foreign_key_list(?1)",
+                    )?;
+                let mut references: HashMap<String, Value> = HashMap::new();
+                let fk_rows = fk_stmt.query_map([name.as_str()], |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, Option<String>>(2)?,
+                    ))
+                })?;
+                for fk in fk_rows {
+                    let (col, ref_table, ref_col) = fk?;
+                    references.insert(
+                        col,
+                        json!({
+                            "schema": "main",
+                            "table": ref_table,
+                            "column": ref_col.unwrap_or_default(),
+                        }),
+                    );
+                }
+
+                let mut col_stmt = conn
+                    .prepare(
+                        "SELECT name, type, \"notnull\" AS not_null, dflt_value AS dflt, pk FROM pragma_table_info(?1) ORDER BY cid",
+                    )?;
+                let col_rows = col_stmt.query_map([name.as_str()], |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, Option<String>>(1)?,
+                        r.get::<_, i64>(2)?,
+                        r.get::<_, Option<String>>(3)?,
+                        r.get::<_, i64>(4)?,
+                    ))
+                })?;
+                let mut columns = Vec::new();
+                for col in col_rows {
+                    let (col_name, ty, not_null, dflt, pk) = col?;
+                    let mut entry = Map::new();
+                    entry.insert("name".to_string(), Value::String(col_name.clone()));
+                    entry.insert(
+                        "type".to_string(),
+                        Value::String(
+                            ty.filter(|s| !s.is_empty())
+                                .unwrap_or_else(|| "VALUE".to_string()),
+                        ),
+                    );
+                    entry.insert("nullable".to_string(), Value::Bool(not_null == 0));
+                    if let Some(d) = dflt {
+                        entry.insert("default".to_string(), Value::String(d));
+                    }
+                    if pk > 0 {
+                        entry.insert("primaryKey".to_string(), Value::Bool(true));
+                    }
+                    if let Some(r) = references.get(&col_name) {
+                        entry.insert("references".to_string(), r.clone());
+                    }
+                    columns.push(Value::Object(entry));
+                }
+
+                let mut idx_stmt = conn
+                    .prepare(
+                        "SELECT l.name AS name, l.\"unique\" AS uniq, l.origin AS origin, i.name AS col FROM pragma_index_list(?1) l JOIN pragma_index_info(l.name) i ORDER BY l.name, i.seqno",
+                    )?;
+                let idx_rows = idx_stmt.query_map([name.as_str()], |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, i64>(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, Option<String>>(3)?,
+                    ))
+                })?;
+                let mut idx_order: Vec<String> = Vec::new();
+                let mut idx_map: HashMap<String, (Vec<String>, bool, bool)> = HashMap::new();
+                for row in idx_rows {
+                    let (idx_name, uniq, origin, col) = row?;
+                    let entry = idx_map.entry(idx_name.clone()).or_insert_with(|| {
+                        idx_order.push(idx_name);
+                        (Vec::new(), uniq == 1, origin == "pk")
+                    });
+                    if let Some(c) = col {
+                        entry.0.push(c);
+                    }
+                }
+                let indexes: Vec<Value> = idx_order
+                    .into_iter()
+                    .filter_map(|idx_name| {
+                        let (cols, unique, primary) = idx_map.remove(&idx_name)?;
+                        Some(json!({
+                            "name": idx_name,
+                            "columns": cols,
+                            "unique": unique,
+                            "primary": primary,
+                        }))
+                    })
+                    .collect();
+
+                let mut detail = json!({
+                    "kind": kind,
+                    "schema": "main",
+                    "name": name,
+                    "columns": columns,
+                    "indexes": indexes,
+                });
+                if let Some(sql) = ddl_raw {
+                    detail["ddl"] = Value::String(format!("{sql};"));
+                }
+                Ok(json!({ "detail": detail }))
+            }
+        }
+    }
+
+    fn apply_edits(
+        &self,
+        statements: &[RowEditStatement],
+        deadline: Instant,
+    ) -> Result<usize, SqlEditError> {
+        if self.read_only {
+            return Err(SqlEditError {
+                message: "Connection is read-only.".to_string(),
+                fix: None,
+                edit: None,
+            });
+        }
+        let mut conn = self.open_until(false, deadline).map_err(|e| SqlEditError {
+            message: e.message,
+            fix: e.fix,
+            edit: None,
+        })?;
+        let _ = conn.busy_timeout(Duration::from_millis(EDIT_LOCK_WAIT_MS));
+        conn.execute_batch("BEGIN IMMEDIATE")?;
+        let applied = apply_in_transaction(&conn, statements, deadline);
+        // SQLite may already have rolled back, after a full disk for one.
+        if applied.is_err() && !conn.is_autocommit() {
+            let _ = conn.progress_handler(0, None::<fn() -> bool>);
+            let _ = conn.execute_batch("ROLLBACK");
+        }
+        applied
+    }
+}
+
+fn apply_in_transaction(
+    conn: &Connection,
+    statements: &[RowEditStatement],
+    deadline: Instant,
+) -> Result<usize, SqlEditError> {
+    let in_time = || {
+        if Instant::now() < deadline {
+            Ok(())
+        } else {
+            Err(RowEditFailure::TooSlow)
+        }
+    };
+    for (index, stmt) in statements.iter().enumerate() {
+        in_time()?;
+        let touched = conn
+            .prepare(&stmt.sql)?
+            .execute(params_from_iter(stmt.params.iter()))? as u64;
+        if touched != 1 {
+            let change = index + 1;
+            return Err(RowEditFailure::Conflict { change, touched }.into());
+        }
+    }
+    in_time()?;
+    conn.execute_batch("COMMIT")?;
+    Ok(statements.len())
+}
+
+// --------------------------------------------------- Streaming Run Manager
+
+enum StreamCommand {
+    Fetch {
+        limit: usize,
+        max_bytes: usize,
+        reply: mpsc::SyncSender<Value>,
+    },
+    Close,
+}
+
+/// Which handle a run uses, as in Electron's SQLite driver.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SqliteAccess {
+    ReadOnly,
+    ReadWrite,
+    /// A confirmed write on a read-only connection: its own handle, closed with the run.
+    OneWrite,
+}
+
+/// Stops one run: its flags, and the interrupt handle while it holds a connection.
+struct RunControl {
+    session_id: String,
+    interrupt: Mutex<Option<InterruptHandle>>,
+    cancelled: AtomicBool,
+    timed_out: AtomicBool,
+    settled: Mutex<bool>,
+    settled_cv: Condvar,
+}
+
+impl RunControl {
+    fn new(session_id: &str) -> Self {
+        Self {
+            session_id: session_id.to_string(),
+            interrupt: Mutex::new(None),
+            cancelled: AtomicBool::new(false),
+            timed_out: AtomicBool::new(false),
+            settled: Mutex::new(false),
+            settled_cv: Condvar::new(),
+        }
+    }
+
+    fn cancel(&self) {
+        self.stop(&self.cancelled);
+        self.settle();
+    }
+
+    fn stop(&self, flag: &AtomicBool) {
+        flag.store(true, Ordering::SeqCst);
+        if let Some(handle) = self.interrupt.lock().expect("run interrupt").as_ref() {
+            handle.interrupt();
+        }
+    }
+
+    /// Ends the timeout: the run has its first page, or was cancelled.
+    fn settle(&self) {
+        *self.settled.lock().expect("run settled") = true;
+        self.settled_cv.notify_all();
+    }
+
+    fn time_out_after(&self, limit: Duration) {
+        let guard = self.settled.lock().expect("run settled");
+        let (guard, _) = self
+            .settled_cv
+            .wait_timeout_while(guard, limit, |settled| !*settled)
+            .expect("run settled");
+        // Under the lock, so a run that settled can no longer time out.
+        if !*guard {
+            self.stop(&self.timed_out);
+        }
+    }
+
+    fn is_stopped(&self) -> bool {
+        self.cancelled.load(Ordering::SeqCst) || self.timed_out.load(Ordering::SeqCst)
+    }
+
+    fn check(&self) -> Result<(), SqlDriverError> {
+        if self.timed_out.load(Ordering::SeqCst) {
+            Err(SqlDriverError::timed_out())
+        } else if self.cancelled.load(Ordering::SeqCst) {
+            Err(SqlDriverError::cancelled("Query cancelled"))
+        } else {
+            Ok(())
+        }
+    }
+}
+
+type FileHandle = (Connection, Option<(u64, u64)>);
+
+/// One SQLite handle per connection, reused between runs so transactions and
+/// temporary tables last, and lent to one run at a time in the order they came.
+struct SqliteSession {
+    path: PathBuf,
+    read_only: bool,
+    slot: Mutex<SessionSlot>,
+    freed: Condvar,
+}
+
+#[derive(Default)]
+struct SessionSlot {
+    /// The run at the front holds the handle.
+    queue: VecDeque<Arc<RunControl>>,
+    idle: Option<FileHandle>,
+}
+
+struct SessionLease {
+    session: Arc<SqliteSession>,
+    run: Arc<RunControl>,
+    access: SqliteAccess,
+    handle: Option<FileHandle>,
+}
+
+impl SqliteSession {
+    fn new(path: PathBuf, read_only: bool) -> Arc<Self> {
+        Arc::new(Self {
+            path,
+            read_only,
+            slot: Mutex::default(),
+            freed: Condvar::new(),
+        })
+    }
+
+    fn lease(
+        self: &Arc<Self>,
+        run: &Arc<RunControl>,
+        access: SqliteAccess,
+    ) -> Result<SessionLease, SqlDriverError> {
+        let mut lease = SessionLease {
+            session: Arc::clone(self),
+            run: Arc::clone(run),
+            access,
+            handle: None,
+        };
+        let mut slot = self.slot.lock().expect("sqlite session slot");
+        while !slot
+            .queue
+            .front()
+            .is_some_and(|next| Arc::ptr_eq(next, run))
+        {
+            if let Err(stopped) = run.check() {
+                drop(slot);
+                return Err(stopped);
+            }
+            (slot, _) = self
+                .freed
+                .wait_timeout(slot, SESSION_WAIT_POLL)
+                .expect("sqlite session slot");
+        }
+        let file = file_identity(&self.path);
+        if access != SqliteAccess::OneWrite {
+            // A replaced file is opened again, except inside a transaction: its later
+            // writes would then commit on their own.
+            lease.handle = slot
+                .idle
+                .take()
+                .filter(|(conn, opened)| *opened == file || !conn.is_autocommit());
+        }
+        drop(slot);
+        if lease.handle.is_none() {
+            let conn = open_sqlite_connection(&self.path, access == SqliteAccess::ReadOnly)?;
+            lease.handle = Some((conn, file));
+        }
+        let conn = lease.connection();
+        let flags = Arc::clone(run);
+        conn.progress_handler(1000, Some(move || flags.is_stopped()))
+            .map_err(|e| SqlDriverError::file(e.to_string(), "file-unreadable"))?;
+        *run.interrupt.lock().expect("run interrupt") = Some(conn.get_interrupt_handle());
+        run.check()?;
+        Ok(lease)
+    }
+}
+
+impl SessionLease {
+    fn connection(&mut self) -> &mut Connection {
+        &mut self.handle.as_mut().expect("leased sqlite connection").0
+    }
+}
+
+impl Drop for SessionLease {
+    fn drop(&mut self) {
+        // A late cancel of this run must not interrupt the next one on the same handle.
+        *self.run.interrupt.lock().expect("run interrupt") = None;
+        let mut slot = self.session.slot.lock().expect("sqlite session slot");
+        if self.access != SqliteAccess::OneWrite
+            && let Some(handle) = self.handle.take()
+        {
+            slot.idle = Some(handle);
+        }
+        slot.queue.retain(|run| !Arc::ptr_eq(run, &self.run));
+        self.session.freed.notify_all();
+    }
+}
+
+struct OpenStreamRun {
+    control: Arc<RunControl>,
+    /// The statement changed the database before its first page was ready.
+    wrote: bool,
+    cmd_tx: mpsc::SyncSender<StreamCommand>,
+}
+
+impl OpenStreamRun {
+    fn abort(self) {
+        self.control.cancel();
+        let _ = self.cmd_tx.try_send(StreamCommand::Close);
+    }
+}
+
+type WorkerReply = Result<(Value, Option<OpenStreamRun>), SqlDriverError>;
+
+#[derive(Default)]
+struct SqlRunRegistry {
+    sessions: HashMap<String, Arc<SqliteSession>>,
+    inflight: HashMap<String, Arc<RunControl>>,
+    open_runs: HashMap<String, OpenStreamRun>,
+}
+
+#[derive(Default)]
+pub struct SqlRunManager {
+    state: Mutex<SqlRunRegistry>,
+}
+
+pub fn closed_sql_result() -> Value {
+    json!({
+        "rows": [],
+        "done": true,
+        "bytes": 0,
+        "errorMessage": "This result is closed or no longer available.",
+        "closed": true,
+    })
+}
+
+pub fn failed_sql_run(
+    engine: &str,
+    duration_ms: u64,
+    status: &str,
+    message: &str,
+    fix: Option<&str>,
+) -> Value {
+    let mut out = json!({
+        "status": status,
+        "engine": engine,
+        "columns": [],
+        "rows": [],
+        "rowCount": 0,
+        "tooLarge": false,
+        "rowCountIsLowerBound": false,
+        "hasMore": false,
+        "durationMs": duration_ms,
+        "errorMessage": message,
+    });
+    if let Some(f) = fix {
+        out["fix"] = Value::String(f.to_string());
+    }
+    out
+}
+
+/// A run `cancel` can reach, from the moment the request arrives until it is dropped.
+pub struct RegisteredRun<'a> {
+    manager: &'a SqlRunManager,
+    id: String,
+    control: Arc<RunControl>,
+}
+
+impl Drop for RegisteredRun<'_> {
+    fn drop(&mut self) {
+        let mut state = self.manager.state.lock().expect("sql run state mutex");
+        state.take_inflight(&self.id, &self.control);
+    }
+}
+
+impl SqlRunRegistry {
+    /// Removes the run unless a newer one took its id; false when it was already gone.
+    fn take_inflight(&mut self, run_id: &str, control: &Arc<RunControl>) -> bool {
+        let current = self
+            .inflight
+            .get(run_id)
+            .is_some_and(|run| Arc::ptr_eq(run, control));
+        if current {
+            self.inflight.remove(run_id);
+        }
+        current
+    }
+}
+
+impl SqlRunManager {
+    pub fn register(&self, run_id: &str, session_id: &str) -> RegisteredRun<'_> {
+        let control = Arc::new(RunControl::new(session_id));
+        let mut state = self.state.lock().expect("sql run state mutex");
+        let replaced = state
+            .inflight
+            .insert(run_id.to_string(), Arc::clone(&control));
+        drop(state);
+        if let Some(run) = replaced {
+            run.cancel();
+        }
+        RegisteredRun {
+            manager: self,
+            id: run_id.to_string(),
+            control,
+        }
+    }
+
+    pub fn execute_sqlite(
+        &self,
+        run: &RegisteredRun<'_>,
+        path: PathBuf,
+        sql: String,
+        access: SqliteAccess,
+        timeout_ms: u64,
+    ) -> Value {
+        let started = Instant::now();
+        let control = &run.control;
+        let result = control
+            .check()
+            .and_then(|()| self.run_on_session(run, path, sql, access, timeout_ms));
+        let duration_ms = started.elapsed().as_millis() as u64;
+        match result {
+            Ok(mut result) => {
+                result["durationMs"] = json!(duration_ms);
+                result
+            }
+            Err(err) => {
+                let status = if err.timed_out {
+                    "timeout"
+                } else if err.cancelled {
+                    "cancelled"
+                } else if err.step.is_some() {
+                    "connection-failed"
+                } else {
+                    "sql-error"
+                };
+                failed_sql_run("sqlite", duration_ms, status, &err.message, err.fix)
+            }
+        }
+    }
+
+    fn run_on_session(
+        &self,
+        run: &RegisteredRun<'_>,
+        path: PathBuf,
+        sql: String,
+        access: SqliteAccess,
+        timeout_ms: u64,
+    ) -> Result<Value, SqlDriverError> {
+        let session = self.begin_run(run, path, access);
+        let watchdog = Arc::clone(&run.control);
+        thread::spawn(move || watchdog.time_out_after(Duration::from_millis(timeout_ms)));
+
+        let (reply_tx, reply_rx) = mpsc::sync_channel::<WorkerReply>(1);
+        let worker_control = Arc::clone(&run.control);
+        let worker_session = Arc::clone(&session);
+        thread::spawn(move || {
+            run_sqlite_worker(&worker_session, &sql, access, &worker_control, &reply_tx);
+        });
+        let outcome = reply_rx
+            .recv()
+            .unwrap_or_else(|_| Err(SqlDriverError::sql("SQLite worker stopped unexpectedly.")));
+        run.control.settle();
+
+        let (result, unkept) = self.finish_run(run, &session, outcome);
+        if let Some(stream) = unkept {
+            stream.abort();
+        }
+        result
+    }
+
+    /// Queues the run and closes the results it replaces in one step, so the
+    /// run before it on the session either is closed here or sees it waiting.
+    fn begin_run(
+        &self,
+        run: &RegisteredRun<'_>,
+        path: PathBuf,
+        access: SqliteAccess,
+    ) -> Arc<SqliteSession> {
+        let session_id = &run.control.session_id;
+        let read_only = access != SqliteAccess::ReadWrite;
+        let mut state = self.state.lock().expect("sql run state mutex");
+        let closed: Vec<OpenStreamRun> = state
+            .open_runs
+            .extract_if(|id, open| *id == run.id || open.control.session_id == *session_id)
+            .map(|(_, open)| open)
+            .collect();
+        let current = state
+            .sessions
+            .get(session_id)
+            .filter(|s| s.path == path && s.read_only == read_only)
+            .cloned();
+        let session = current.unwrap_or_else(|| {
+            let fresh = SqliteSession::new(path, read_only);
+            state
+                .sessions
+                .insert(session_id.clone(), Arc::clone(&fresh));
+            fresh
+        });
+        let mut slot = session.slot.lock().expect("sqlite session slot");
+        slot.queue.push_back(Arc::clone(&run.control));
+        drop(slot);
+        drop(state);
+        closed.into_iter().for_each(OpenStreamRun::abort);
+        session
+    }
+
+    /// Moves a run with more rows from in flight to open under one lock, so a
+    /// cancel cannot miss it. Returns the stream when nothing will page it.
+    fn finish_run(
+        &self,
+        run: &RegisteredRun<'_>,
+        session: &SqliteSession,
+        outcome: WorkerReply,
+    ) -> (Result<Value, SqlDriverError>, Option<OpenStreamRun>) {
+        let mut state = self.state.lock().expect("sql run state mutex");
+        let current = state.take_inflight(&run.id, &run.control);
+        let (result, stream) = match outcome {
+            Ok(ok) => ok,
+            Err(err) => return (Err(err), None),
+        };
+        let Some(stream) = stream else {
+            return (Ok(result), None);
+        };
+        let stopped = run.control.check().and_then(|()| {
+            current
+                .then_some(())
+                .ok_or_else(|| SqlDriverError::cancelled("Query cancelled"))
+        });
+        if let Err(stopped) = stopped {
+            // Too late to undo a write: report it, and only drop its unread rows.
+            let result = if stream.wrote {
+                Ok(result)
+            } else {
+                Err(stopped)
+            };
+            return (result, Some(stream));
+        }
+        // A newer run waits for this session: it closes this result, as in Electron.
+        if session
+            .slot
+            .lock()
+            .expect("sqlite session slot")
+            .queue
+            .len()
+            > 1
+        {
+            return (Ok(result), Some(stream));
+        }
+        state.open_runs.insert(run.id.clone(), stream);
+        (Ok(result), None)
+    }
+
+    fn remove_open_run_if_same(&self, run_id: &str, control: &Arc<RunControl>) {
+        let mut state = self.state.lock().expect("sql run state mutex");
+        if state
+            .open_runs
+            .get(run_id)
+            .is_some_and(|run| Arc::ptr_eq(&run.control, control))
+        {
+            state.open_runs.remove(run_id);
+        }
+    }
+
+    pub fn fetch(&self, run_id: &str, limit: usize, max_bytes: usize) -> Value {
+        let (control, cmd_tx) = {
+            let state = self.state.lock().expect("sql run state mutex");
+            match state.open_runs.get(run_id) {
+                Some(run) => (Arc::clone(&run.control), run.cmd_tx.clone()),
+                None => return closed_sql_result(),
+            }
+        };
+        let (reply_tx, reply_rx) = mpsc::sync_channel(1);
+        let page = cmd_tx
+            .send(StreamCommand::Fetch {
+                limit,
+                max_bytes,
+                reply: reply_tx,
+            })
+            .ok()
+            .and_then(|()| reply_rx.recv().ok())
+            .unwrap_or_else(closed_sql_result);
+        if page["done"] == true {
+            self.remove_open_run_if_same(run_id, &control);
+        }
+        page
+    }
+
+    pub fn cancel(&self, run_id: &str) -> bool {
+        self.stop(|id, _| id == run_id, |_| false)
+    }
+
+    pub fn close_connection(&self, connection_id: &str) {
+        let forced_read_only = format!("{connection_id}#xro");
+        let owned = |session: &str| session == connection_id || session == forced_read_only;
+        self.stop(|_, run| owned(&run.session_id), owned);
+    }
+
+    /// Ends every run and keeps the sessions.
+    pub fn stop_runs(&self) {
+        self.stop(|_, _| true, |_| false);
+    }
+
+    pub fn stop_all(&self) {
+        self.stop(|_, _| true, |_| true);
+    }
+
+    /// Stops the matching runs and drops the matching sessions; an open transaction rolls back.
+    fn stop(
+        &self,
+        stops: impl Fn(&str, &RunControl) -> bool,
+        drops_session: impl Fn(&str) -> bool,
+    ) -> bool {
+        let mut state = self.state.lock().expect("sql run state mutex");
+        let inflight: Vec<_> = state
+            .inflight
+            .extract_if(|id, run| stops(id, run))
+            .collect();
+        let open: Vec<_> = state
+            .open_runs
+            .extract_if(|id, run| stops(id, &run.control))
+            .collect();
+        let sessions: Vec<_> = state
+            .sessions
+            .extract_if(|id, _| drops_session(id))
+            .collect();
+        drop(state);
+        let hit = !inflight.is_empty() || !open.is_empty();
+        for (_, run) in inflight {
+            run.cancel();
+        }
+        for (_, run) in open {
+            run.abort();
+        }
+        drop(sessions);
+        hit
+    }
+}
+
+fn run_sqlite_worker(
+    session: &Arc<SqliteSession>,
+    sql: &str,
+    access: SqliteAccess,
+    control: &Arc<RunControl>,
+    reply_tx: &mpsc::SyncSender<WorkerReply>,
+) {
+    if let Err(err) = serve_sqlite_run(session, sql, access, control, reply_tx) {
+        let _ = reply_tx.send(Err(err));
+    }
+}
+
+/// Replies with the first page, then serves `sql-db:fetch` pages until the
+/// result is exhausted, closed or cancelled.
+fn serve_sqlite_run(
+    session: &Arc<SqliteSession>,
+    sql: &str,
+    access: SqliteAccess,
+    control: &Arc<RunControl>,
+    reply_tx: &mpsc::SyncSender<WorkerReply>,
+) -> Result<(), SqlDriverError> {
+    let mut lease = session.lease(control, access)?;
+    let conn = lease.connection();
+    let failed = |err: rusqlite::Error| classify_sqlite_error(&err, control);
+
+    let plan_start = Instant::now();
+    let mut stmt = prepare_one(conn, sql).map_err(failed)?;
+    // A stop that lands before the first step would be cleared by sqlite3_step.
+    control.check()?;
+    let plan_ms = plan_start.elapsed().as_secs_f64() * 1000.0;
+    let col_count = stmt.column_count();
+
+    if col_count == 0 {
+        let exec_start = Instant::now();
+        let affected = stmt.execute([]).map_err(failed)?;
+        let exec_ms = exec_start.elapsed().as_secs_f64() * 1000.0;
+        let result = json!({
+            "status": "success",
+            "engine": "sqlite",
+            "columns": [],
+            "rows": [],
+            "rowCount": 0,
+            "tooLarge": false,
+            "rowCountIsLowerBound": false,
+            "hasMore": false,
+            "durationMs": 0,
+            "affectedRows": affected as u64,
+            "phases": build_phases(Some(plan_ms), exec_ms, None),
+        });
+        let _ = reply_tx.send(Ok((result, None)));
+        return Ok(());
+    }
+
+    let col_names: Vec<String> = (0..col_count)
+        .map(|i| stmt.column_name(i).unwrap_or("?").to_string())
+        .collect();
+    let columns_meta: Vec<Value> = stmt
+        .columns()
+        .enumerate()
+        .map(|(i, col)| {
+            json!({
+                "name": col_names[i],
+                "type": sqlite_column_type(col.decl_type()),
+            })
+        })
+        .collect();
+
+    let exec_start = Instant::now();
+    let writes = !stmt.readonly();
+    let mut rows_iter = stmt.query([]).map_err(failed)?;
+    // A write commits with its last row, so read them all before reporting any.
+    let (written, cut) = if writes {
+        read_written_rows(&mut rows_iter, &col_names, MAX_WRITTEN_BYTES).map_err(failed)?
+    } else {
+        (Vec::new(), false)
+    };
+    let kept = written.len();
+    let mut written = written.into_iter();
+    let mut next_row = || {
+        if writes {
+            return Ok(written.next());
+        }
+        let row = rows_iter.next()?;
+        Ok(row.map(|row| sqlite_row_to_json(row, &col_names)))
+    };
+    // Step to the first row so executeMs captures query execution before row fetching.
+    let mut pending_row = next_row().map_err(failed)?;
+    let exec_ms = exec_start.elapsed().as_secs_f64() * 1000.0;
+    let fetch_start = Instant::now();
+
+    let (page_rows, _bytes, done) = read_sqlite_page(
+        &mut next_row,
+        &mut pending_row,
+        MAX_RESULT_ROWS,
+        MAX_RESULT_PREVIEW_BYTES,
+    )
+    .map_err(failed)?;
+    let fetch_ms = fetch_start.elapsed().as_secs_f64() * 1000.0;
+    let has_more = !done || cut;
+    let row_count = page_rows.len();
+
+    let result = json!({
+        "status": if has_more { "too-large" } else { "success" },
+        "engine": "sqlite",
+        "columns": columns_meta,
+        "rows": page_rows,
+        "rowCount": row_count,
+        "tooLarge": has_more,
+        "rowCountIsLowerBound": has_more,
+        "hasMore": has_more,
+        "durationMs": 0,
+        "phases": build_phases(Some(plan_ms), exec_ms, Some(fetch_ms)),
+    });
+
+    if !has_more {
+        let _ = reply_tx.send(Ok((result, None)));
+        return Ok(());
+    }
+
+    let (cmd_tx, cmd_rx) = mpsc::sync_channel::<StreamCommand>(4);
+    let open_run = OpenStreamRun {
+        control: Arc::clone(control),
+        wrote: writes,
+        cmd_tx,
+    };
+    let _ = reply_tx.send(Ok((result, Some(open_run))));
+
+    while let Ok(cmd) = cmd_rx.recv() {
+        match cmd {
+            StreamCommand::Close => break,
+            StreamCommand::Fetch {
+                limit,
+                max_bytes,
+                reply,
+            } => {
+                if control.cancelled.load(Ordering::SeqCst) {
+                    let _ = reply.send(closed_sql_result());
+                    break;
+                }
+                match read_sqlite_page(&mut next_row, &mut pending_row, limit, max_bytes) {
+                    // An error, so the rows kept never pass for the whole result.
+                    Ok((rows, _, true)) if cut && rows.is_empty() => {
+                        let _ = reply.send(json!({
+                            "rows": [],
+                            "done": true,
+                            "bytes": 0,
+                            "errorMessage": format!(
+                                "The statement ran in full, but only its first {kept} rows were kept."
+                            ),
+                        }));
+                        break;
+                    }
+                    Ok((rows, bytes, page_done)) => {
+                        let page_done = page_done && !cut;
+                        let _ = reply.send(json!({
+                            "rows": rows,
+                            "done": page_done,
+                            "bytes": bytes,
+                        }));
+                        if page_done {
+                            break;
+                        }
+                    }
+                    Err(err) => {
+                        let _ = reply.send(json!({
+                            "rows": [],
+                            "done": true,
+                            "bytes": 0,
+                            "errorMessage": err.to_string(),
+                        }));
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn sqlite_row_to_json(row: &rusqlite::Row<'_>, col_names: &[String]) -> Value {
+    let mut map = Map::with_capacity(col_names.len());
+    for (i, name) in col_names.iter().enumerate() {
+        let cell = row
+            .get_ref(i)
+            .map(sqlite_cell_to_json)
+            .unwrap_or(Value::Null);
+        map.insert(name.clone(), cell);
+    }
+    Value::Object(map)
+}
+
+/// Steps a write to its end and keeps its rows while they take up to about
+/// `max_bytes` of memory; true when some were left out.
+fn read_written_rows(
+    rows: &mut rusqlite::Rows<'_>,
+    col_names: &[String],
+    max_bytes: usize,
+) -> rusqlite::Result<(Vec<Value>, bool)> {
+    let mut kept = Vec::new();
+    let mut bytes = 0usize;
+    let mut cut = false;
+    while let Some(row) = rows.next()? {
+        if cut {
+            continue;
+        }
+        let row = sqlite_row_to_json(row, col_names);
+        let text = serde_json::to_string(&row).map_or(0, |s| s.len());
+        bytes = bytes.saturating_add(text + col_names.len() * CELL_OVERHEAD_BYTES);
+        cut = !kept.is_empty() && bytes > max_bytes;
+        if !cut {
+            kept.push(row);
+        }
+    }
+    Ok((kept, cut))
+}
+
+fn read_sqlite_page(
+    next_row: &mut dyn FnMut() -> rusqlite::Result<Option<Value>>,
+    pending_row: &mut Option<Value>,
+    max_rows: usize,
+    max_bytes: usize,
+) -> Result<(Vec<Value>, usize, bool), rusqlite::Error> {
+    let mut rows = Vec::new();
+    let mut bytes = 0usize;
+    let mut exhausted = false;
+
+    while rows.len() < max_rows {
+        let next_val = if let Some(val) = pending_row.take() {
+            val
+        } else {
+            match next_row()? {
+                Some(row) => row,
+                None => {
+                    exhausted = true;
+                    break;
+                }
+            }
+        };
+        let row_bytes = serde_json::to_string(&next_val).map_or(0, |s| s.len());
+        if !rows.is_empty() && bytes.saturating_add(row_bytes) > max_bytes {
+            *pending_row = Some(next_val);
+            break;
+        }
+        bytes = bytes.saturating_add(row_bytes);
+        rows.push(next_val);
+    }
+
+    // Peek one row ahead when we stopped at max_rows so `done` is accurate on exact multiples.
+    if !exhausted && pending_row.is_none() {
+        *pending_row = next_row()?;
+        exhausted = pending_row.is_none();
+    }
+
+    let done = exhausted && pending_row.is_none();
+    Ok((rows, bytes, done))
+}
+
+fn classify_sqlite_error(err: &rusqlite::Error, control: &RunControl) -> SqlDriverError {
+    if let Err(stopped) = control.check() {
+        return stopped;
+    }
+    if is_interrupted(err) {
+        return SqlDriverError::cancelled("Query execution was interrupted");
+    }
+    SqlDriverError::sql(err.to_string())
+}
+
+fn build_phases(plan_ms: Option<f64>, execute_ms: f64, fetch_ms: Option<f64>) -> Value {
+    let mut obj = Map::new();
+    if let Some(p) = plan_ms {
+        obj.insert("planMs".to_string(), json!((p * 10.0).round() / 10.0));
+    }
+    obj.insert(
+        "executeMs".to_string(),
+        json!((execute_ms.max(0.0) * 10.0).round() / 10.0),
+    );
+    if let Some(f) = fetch_ms {
+        obj.insert("fetchMs".to_string(), json!((f * 10.0).round() / 10.0));
+    }
+    Value::Object(obj)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ipc::generate_uuid_v4;
+
+    impl SqlRunManager {
+        fn run_now(
+            &self,
+            run_id: &str,
+            session_id: &str,
+            path: PathBuf,
+            sql: String,
+            access: SqliteAccess,
+            timeout_ms: u64,
+        ) -> Value {
+            let run = self.register(run_id, session_id);
+            self.execute_sqlite(&run, path, sql, access, timeout_ms)
+        }
+    }
+
+    fn temp_sqlite(name: &str, init_sql: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("lingua-sqlite-{name}-{}", generate_uuid_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("test.sqlite");
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(init_sql).unwrap();
+        path
+    }
+
+    #[test]
+    fn sqlite_executes_streams_pages_and_preserves_bigints_and_blobs() {
+        let path = temp_sqlite(
+            "stream",
+            "CREATE TABLE items (id INTEGER PRIMARY KEY, name TEXT NOT NULL, data BLOB);
+             INSERT INTO items (id, name, data) VALUES
+               (9007199254740993, 'big', X'8950'),
+               (2, 'two', NULL),
+               (3, 'three', NULL),
+               (4, 'four', NULL),
+               (5, 'five', NULL);",
+        );
+        let mgr = SqlRunManager::default();
+        let driver = SqliteDriver::new(path.clone(), true);
+        assert!(driver.version().unwrap().starts_with("SQLite "));
+
+        let first = mgr.run_now(
+            "r1",
+            "c1",
+            path.clone(),
+            "SELECT id, name, data FROM items ORDER BY id DESC".to_string(),
+            SqliteAccess::ReadOnly,
+            5_000,
+        );
+        assert_eq!(first["status"], "success", "{first}");
+        assert_eq!(first["rowCount"], 5);
+        assert_eq!(first["hasMore"], false);
+        assert_eq!(first["rows"][0]["id"], "9007199254740993");
+        assert_eq!(first["rows"][0]["data"], "iVA=");
+
+        // Force multi-page streaming by exceeding MAX_RESULT_PREVIEW_BYTES (256 KiB).
+        let big_payload = "x".repeat(40_000);
+        let conn = Connection::open(&path).unwrap();
+        for i in 10..25 {
+            conn.execute(
+                "INSERT INTO items (id, name) VALUES (?1, ?2)",
+                (i, &big_payload),
+            )
+            .unwrap();
+        }
+        drop(conn);
+
+        let paged = mgr.run_now(
+            "r2",
+            "c1",
+            path.clone(),
+            "SELECT id, name FROM items ORDER BY id".to_string(),
+            SqliteAccess::ReadOnly,
+            5_000,
+        );
+        assert_eq!(paged["status"], "too-large");
+        assert_eq!(paged["hasMore"], true);
+        let mut total = paged["rows"].as_array().unwrap().len();
+        loop {
+            let next = mgr.fetch("r2", 3, MAX_PAGE_BYTES);
+            assert!(next.get("closed").is_none(), "{next}");
+            total += next["rows"].as_array().unwrap().len();
+            if next["done"] == true {
+                break;
+            }
+        }
+        assert_eq!(total, 20);
+        // Fetching after exhaustion returns closedSqlResult.
+        assert_eq!(mgr.fetch("r2", 10, MAX_PAGE_BYTES)["closed"], true);
+
+        // Read-only handle refuses DML at the SQLite layer; read-write succeeds with affectedRows.
+        let ro_write = mgr.run_now(
+            "r3",
+            "c1",
+            path.clone(),
+            "DELETE FROM items WHERE id = 2".to_string(),
+            SqliteAccess::ReadOnly,
+            5_000,
+        );
+        assert_eq!(ro_write["status"], "sql-error", "{ro_write}");
+        let rw_write = mgr.run_now(
+            "r4",
+            "c1",
+            path.clone(),
+            "DELETE FROM items WHERE id = 2".to_string(),
+            SqliteAccess::ReadWrite,
+            5_000,
+        );
+        assert_eq!(rw_write["status"], "success", "{rw_write}");
+        assert_eq!(rw_write["affectedRows"], 1);
+
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn sqlite_blocks_attach_and_interrupts_timeout_and_cancel() {
+        let path = temp_sqlite("sec", "CREATE TABLE t (id INTEGER PRIMARY KEY);");
+        let mgr = Arc::new(SqlRunManager::default());
+
+        // ATTACH DATABASE must be denied by the SQLite authorizer.
+        let attach = mgr.run_now(
+            "att",
+            "c1",
+            path.clone(),
+            "ATTACH DATABASE ':memory:' AS other".to_string(),
+            SqliteAccess::ReadWrite,
+            5_000,
+        );
+        assert_eq!(attach["status"], "sql-error", "{attach}");
+        assert!(
+            attach["errorMessage"]
+                .as_str()
+                .unwrap_or("")
+                .to_ascii_lowercase()
+                .contains("not authorized"),
+            "{attach}"
+        );
+
+        // Runaway recursive CTE hits timeout cleanly.
+        let slow_sql = "WITH RECURSIVE cnt(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM cnt) SELECT COUNT(*) FROM cnt";
+        let timed = mgr.run_now(
+            "to",
+            "c1",
+            path.clone(),
+            slow_sql.to_string(),
+            SqliteAccess::ReadOnly,
+            120,
+        );
+        assert_eq!(timed["status"], "timeout", "{timed}");
+
+        // Explicit cancel interrupts an in-flight query.
+        let mgr_bg = Arc::clone(&mgr);
+        let path_bg = path.clone();
+        let handle = thread::spawn(move || {
+            mgr_bg.run_now(
+                "cn",
+                "c1",
+                path_bg,
+                slow_sql.to_string(),
+                SqliteAccess::ReadOnly,
+                10_000,
+            )
+        });
+        thread::sleep(Duration::from_millis(80));
+        assert!(mgr.cancel("cn"));
+        let res = handle.join().unwrap();
+        assert_eq!(res["status"], "cancelled", "{res}");
+
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn sqlite_keeps_one_session_per_connection_across_runs() {
+        let path = temp_sqlite("session", "CREATE TABLE t (id INTEGER PRIMARY KEY);");
+        let mgr = SqlRunManager::default();
+        let run_for = |connection: &str, sql: &str, timeout_ms: u64| {
+            let run_id = generate_uuid_v4();
+            mgr.run_now(
+                &run_id,
+                connection,
+                path.clone(),
+                sql.to_string(),
+                SqliteAccess::ReadWrite,
+                timeout_ms,
+            )
+        };
+        let run = |connection: &str, sql: &str| run_for(connection, sql, 10_000);
+        let rows_on_disk = || {
+            let conn = Connection::open(&path).unwrap();
+            conn.query_row("SELECT COUNT(*) FROM t", [], |r| r.get::<_, i64>(0))
+                .unwrap()
+        };
+
+        // A transaction opened in one run holds the next run's write until ROLLBACK undoes it.
+        for sql in ["BEGIN", "INSERT INTO t VALUES (1)"] {
+            assert_eq!(run("c1", sql)["status"], "success", "{sql}");
+        }
+        assert_eq!(rows_on_disk(), 0);
+        assert_eq!(run("c1", "ROLLBACK")["status"], "success");
+        assert_eq!(run("c1", "SELECT * FROM t")["rowCount"], 0);
+
+        // A statement that times out leaves the session usable, temporary tables included.
+        assert_eq!(run("c1", "CREATE TEMP TABLE kept (x)")["status"], "success");
+        let slow = "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n) SELECT COUNT(*) FROM n";
+        assert_eq!(run_for("c1", slow, 200)["status"], "timeout");
+        assert_eq!(run("c1", "SELECT * FROM kept")["status"], "success");
+
+        // Sessions are separate, and closing one drops its open transaction.
+        assert_eq!(run("c2", "SELECT * FROM kept")["status"], "sql-error");
+        for sql in ["BEGIN", "INSERT INTO t VALUES (2)"] {
+            assert_eq!(run("c1", sql)["status"], "success", "{sql}");
+        }
+        mgr.close_connection("c1");
+        assert_eq!(run("c1", "SELECT * FROM t")["rowCount"], 0);
+        assert_eq!(rows_on_disk(), 0);
+
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn a_queued_run_closes_the_result_before_it_on_the_session() {
+        let path = temp_sqlite("queue", "CREATE TABLE t (id INTEGER PRIMARY KEY);");
+        let mgr = Arc::new(SqlRunManager::default());
+        // Slow to its first page and longer than one, so the next run queues behind an open result.
+        let paged =
+            "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n WHERE x < 400000)
+                     SELECT x FROM (SELECT x FROM n ORDER BY -x)";
+        let (mgr_bg, path_bg) = (Arc::clone(&mgr), path.clone());
+        let first = thread::spawn(move || {
+            mgr_bg.run_now(
+                "a",
+                "c1",
+                path_bg,
+                paged.to_string(),
+                SqliteAccess::ReadOnly,
+                60_000,
+            )
+        });
+        while mgr.state.lock().unwrap().inflight.is_empty() {
+            thread::yield_now();
+        }
+        let second = mgr.run_now(
+            "b",
+            "c1",
+            path.clone(),
+            "SELECT 1 AS one".to_string(),
+            SqliteAccess::ReadOnly,
+            60_000,
+        );
+        assert_eq!(second["status"], "success", "{second}");
+        assert_eq!(first.join().unwrap()["hasMore"], true);
+        assert_eq!(mgr.fetch("a", 1, MAX_PAGE_BYTES)["closed"], true);
+
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn a_confirmed_write_on_a_read_only_connection_uses_its_own_handle() {
+        let path = temp_sqlite("once", "CREATE TABLE t (id INTEGER PRIMARY KEY);");
+        let mgr = SqlRunManager::default();
+        let run = |sql: &str, access: SqliteAccess| {
+            mgr.run_now("r", "c1", path.clone(), sql.to_string(), access, 5_000)
+        };
+        let insert = "INSERT INTO t VALUES (1)";
+        run("CREATE TEMP TABLE kept (x)", SqliteAccess::ReadOnly);
+        assert_eq!(run("BEGIN", SqliteAccess::OneWrite)["status"], "success");
+        assert_eq!(run(insert, SqliteAccess::OneWrite)["affectedRows"], 1);
+        assert_eq!(
+            run("SELECT * FROM t", SqliteAccess::ReadOnly)["rowCount"],
+            1
+        );
+        assert_eq!(
+            run("SELECT * FROM kept", SqliteAccess::ReadOnly)["status"],
+            "success"
+        );
+        assert_eq!(
+            run("DELETE FROM t", SqliteAccess::ReadOnly)["status"],
+            "sql-error"
+        );
+
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    fn count_rows(path: &Path, table: &str) -> i64 {
+        let conn = Connection::open(path).unwrap();
+        conn.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0))
+            .unwrap()
+    }
+
+    #[test]
+    fn a_write_with_more_rows_than_a_page_is_committed_before_it_answers() {
+        let insert =
+            "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n WHERE x < 30000)
+                      INSERT INTO t SELECT x FROM n RETURNING id";
+        for access in [SqliteAccess::ReadWrite, SqliteAccess::OneWrite] {
+            let path = temp_sqlite("returning", "CREATE TABLE t (id INTEGER PRIMARY KEY);");
+            let mgr = SqlRunManager::default();
+            let page = mgr.run_now("r", "c1", path.clone(), insert.into(), access, 30_000);
+            assert_eq!(page["hasMore"], true, "{page}");
+            assert_eq!(count_rows(&path, "t"), 30_000, "{access:?}");
+            assert!(mgr.state.lock().unwrap().open_runs["r"].wrote);
+            let rest = mgr.fetch("r", MAX_PAGE_ROWS, MAX_PAGE_BYTES);
+            assert_eq!(rest["rows"].as_array().unwrap().len(), MAX_PAGE_ROWS);
+            assert_eq!(rest["rows"][0]["id"], "10001");
+            let _ = std::fs::remove_dir_all(path.parent().unwrap());
+        }
+    }
+
+    #[test]
+    fn rows_a_write_returns_past_the_memory_cap_are_reported_as_left_out() {
+        let path = temp_sqlite("cut", "CREATE TABLE t (id INTEGER PRIMARY KEY);");
+        let mgr = SqlRunManager::default();
+        let empty: String = (0..400).map(|i| format!(", NULL AS c{i}")).collect();
+        let sql = format!(
+            "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n WHERE x < 2000)
+             INSERT INTO t SELECT x FROM n RETURNING id{empty}"
+        );
+        let first = mgr.run_now(
+            "r",
+            "c1",
+            path.clone(),
+            sql,
+            SqliteAccess::ReadWrite,
+            60_000,
+        );
+        assert_eq!(first["hasMore"], true);
+        let mut shown = first["rows"].as_array().unwrap().len();
+        let mut last = Value::Null;
+        for _ in 0..5 {
+            last = mgr.fetch("r", MAX_PAGE_ROWS, MAX_PAGE_BYTES);
+            shown += last["rows"].as_array().unwrap().len();
+            if last["done"] == true {
+                break;
+            }
+        }
+        assert!((1_000..1_500).contains(&shown), "{shown}");
+        let message = last["errorMessage"].as_str().unwrap_or_default();
+        assert!(message.contains(&format!("first {shown} rows")), "{last}");
+        assert_eq!(count_rows(&path, "t"), 2_000);
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn a_stop_after_the_first_page_keeps_a_write_and_fails_a_read() {
+        let finish = |wrote: bool, stop: &dyn Fn(&SqlRunManager, &RunControl)| {
+            let mgr = SqlRunManager::default();
+            let run = mgr.register("r", "c1");
+            stop(&mgr, &run.control);
+            let stream = OpenStreamRun {
+                control: Arc::clone(&run.control),
+                wrote,
+                cmd_tx: mpsc::sync_channel(1).0,
+            };
+            let session = SqliteSession::new(PathBuf::from("unused"), false);
+            let page = json!({ "hasMore": true });
+            let (result, unkept) = mgr.finish_run(&run, &session, Ok((page, Some(stream))));
+            assert!(unkept.is_some() && mgr.state.lock().unwrap().open_runs.is_empty());
+            result.map_err(|err| (err.cancelled, err.timed_out))
+        };
+        let cancel = |mgr: &SqlRunManager, _: &RunControl| assert!(mgr.cancel("r"));
+        let time_out = |_: &SqlRunManager, run: &RunControl| run.time_out_after(Duration::ZERO);
+        assert!(finish(true, &cancel).is_ok());
+        assert!(finish(true, &time_out).is_ok());
+        assert_eq!(finish(false, &cancel).unwrap_err(), (true, false));
+        assert!(finish(false, &time_out).unwrap_err().1);
+    }
+
+    #[test]
+    fn row_edit_and_name_caps_count_units_as_the_renderer_does() {
+        let changes = |name: String, text: String| {
+            let values = Map::from_iter([(name, json!(text))]);
+            parse_row_edit_changes(Some(
+                &json!({ "updates": [], "deletes": [], "inserts": [{ "values": values }] }),
+            ))
+        };
+        let wide = |units: usize| "\u{6f22}".repeat(units);
+        assert!(changes(wide(MAX_NAME_LEN), wide(MAX_EDIT_VALUE_LENGTH)).is_some());
+        assert!(changes(wide(MAX_NAME_LEN + 1), "a".into()).is_none());
+        assert!(changes("a".into(), wide(MAX_EDIT_VALUE_LENGTH + 1)).is_none());
+
+        let many = |rows: usize| {
+            let row = json!({ "values": { "a": wide(MAX_EDIT_VALUE_LENGTH - 1) } });
+            parse_row_edit_changes(Some(
+                &json!({ "updates": [], "deletes": [], "inserts": vec![row; rows] }),
+            ))
+        };
+        assert!(many(16).is_some());
+        assert!(many(17).is_none());
+
+        let schema = |units| json!({ "level": "objects", "schema": wide(units) });
+        assert!(parse_introspect_request(Some(&schema(MAX_NAME_LEN))).is_ok());
+        assert!(parse_introspect_request(Some(&schema(MAX_NAME_LEN + 1))).is_err());
+
+        let confirm =
+            |units| json!({ "timeoutMs": 1_000, "readWrite": { "confirmName": wide(units) } });
+        assert!(parse_run_options(Some(&confirm(200))).is_ok());
+        assert!(parse_run_options(Some(&confirm(201))).is_err());
+    }
+
+    #[test]
+    fn declared_types_are_read_as_the_renderer_reads_them() {
+        for (declared, kind) in [
+            ("INT8", ColumnKind::Integer),
+            ("float4", ColumnKind::Float),
+            ("DATETIME2(7)", ColumnKind::Temporal),
+            ("datetime3", ColumnKind::Temporal),
+            ("timestamp without time zone", ColumnKind::Temporal),
+            ("integer\nunsigned", ColumnKind::Integer),
+            ("int64", ColumnKind::Other),
+            ("point", ColumnKind::Other),
+        ] {
+            assert_eq!(column_kind("sqlite", Some(declared)), kind, "{declared:?}");
+        }
+    }
+
+    #[test]
+    fn a_long_script_is_refused_without_overflowing_the_stack() {
+        let path = temp_sqlite("script", "CREATE TABLE t (id INTEGER PRIMARY KEY);");
+        let mgr = SqlRunManager::default();
+        let run = |sql: String| {
+            mgr.run_now(
+                "r",
+                "c1",
+                path.clone(),
+                sql,
+                SqliteAccess::ReadWrite,
+                60_000,
+            )
+        };
+        let refused = run("BEGIN;".repeat(40_000));
+        assert_eq!(refused["errorMessage"], "Multiple statements provided");
+        assert_eq!(run("SELECT 1; -- done".into())["status"], "success");
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn a_misspelled_quoted_column_fails_instead_of_matching_every_row() {
+        let path = temp_sqlite(
+            "dqs",
+            "CREATE TABLE t (id, archived); INSERT INTO t VALUES (1, 'no');",
+        );
+        let mgr = SqlRunManager::default();
+        let run = mgr.run_now(
+            "r",
+            "c1",
+            path.clone(),
+            "DELETE FROM t WHERE \"archvied\" <> 'no'".into(),
+            SqliteAccess::ReadWrite,
+            5_000,
+        );
+        assert_eq!(run["status"], "sql-error", "{run}");
+        assert_eq!(count_rows(&path, "t"), 1);
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_replaced_database_file_is_opened_again() {
+        let path = temp_sqlite("swap", "CREATE TABLE t (id); INSERT INTO t VALUES (1);");
+        let next = temp_sqlite("swap-next", "CREATE TABLE t (id);");
+        let mgr = SqlRunManager::default();
+        let run = |sql: &str| {
+            mgr.run_now(
+                "r",
+                "c1",
+                path.clone(),
+                sql.into(),
+                SqliteAccess::ReadWrite,
+                5_000,
+            )
+        };
+        assert_eq!(run("SELECT * FROM t")["rowCount"], 1);
+        std::fs::rename(&next, &path).unwrap();
+        assert_eq!(run("SELECT * FROM t")["rowCount"], 0);
+
+        // Inside a transaction the old file stays, so no later write commits on its own.
+        run("BEGIN");
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(run("SELECT * FROM t")["status"], "success");
+        run("ROLLBACK");
+        assert_eq!(run("SELECT * FROM t")["fix"], "file-missing");
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+        let _ = std::fs::remove_dir_all(next.parent().unwrap());
+    }
+
+    #[test]
+    fn row_edits_and_catalog_reads_stop_at_their_deadline() {
+        let path = temp_sqlite(
+            "deadline",
+            "CREATE TABLE t (id INTEGER PRIMARY KEY); INSERT INTO t VALUES (1);
+             CREATE TRIGGER slow AFTER DELETE ON t BEGIN
+               INSERT INTO t WITH RECURSIVE n(x) AS (SELECT 2 UNION ALL SELECT x + 1 FROM n WHERE x < 20000000)
+                 SELECT MAX(x) FROM n;
+             END;",
+        );
+        let driver = SqliteDriver::new(path.clone(), false);
+        let delete = RowEditStatement {
+            sql: "DELETE FROM t WHERE id = ?".into(),
+            params: vec![Some("1".into())],
+        };
+        let failed = driver
+            .apply_edits(&[delete], Instant::now() + Duration::from_millis(100))
+            .unwrap_err();
+        assert!(
+            matches!(failed.edit, Some(RowEditFailure::TooSlow)),
+            "{failed:?}"
+        );
+        assert_eq!(count_rows(&path, "t"), 1);
+
+        let conn = Connection::open(&path).unwrap();
+        for i in 0..500 {
+            conn.execute_batch(&format!("CREATE TABLE extra_{i} (a, b)"))
+                .unwrap();
+        }
+        let request = SqlIntrospectRequest::Columns {
+            schema: "main".into(),
+        };
+        let stopped = driver.introspect(&request, Instant::now()).unwrap_err();
+        assert!(stopped.timed_out, "{stopped:?}");
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn sqlite_introspects_schema_and_applies_transactional_row_edits() {
+        let path = temp_sqlite(
+            "edit",
+            "CREATE TABLE orgs (id INTEGER PRIMARY KEY, title TEXT NOT NULL);
+             CREATE TABLE users (
+               id INTEGER PRIMARY KEY,
+               org_id INTEGER NOT NULL REFERENCES orgs(id),
+               name TEXT NOT NULL,
+               note TEXT DEFAULT 'hi'
+             );
+             CREATE UNIQUE INDEX idx_users_name ON users(name);
+             INSERT INTO orgs VALUES (1, 'Acme');
+             INSERT INTO users (id, org_id, name) VALUES (1, 1, 'Alice'), (2, 1, 'Bob');",
+        );
+        let driver = SqliteDriver::new(path.clone(), false);
+        let soon = Instant::now() + Duration::from_secs(30);
+
+        let schemas = driver
+            .introspect(&SqlIntrospectRequest::Schemas, soon)
+            .unwrap();
+        assert_eq!(schemas["schemas"][0]["name"], "main");
+        assert_eq!(schemas["schemas"][0]["objects"], 2);
+
+        let objects = driver
+            .introspect(
+                &SqlIntrospectRequest::Objects {
+                    schema: "main".to_string(),
+                },
+                soon,
+            )
+            .unwrap();
+        assert_eq!(objects["objects"].as_array().unwrap().len(), 2);
+
+        let detail = driver
+            .introspect(
+                &SqlIntrospectRequest::Detail {
+                    schema: "main".to_string(),
+                    name: "users".to_string(),
+                    kind: "table".to_string(),
+                    signature: None,
+                },
+                soon,
+            )
+            .unwrap();
+        let table = row_edit_table_from_detail("sqlite", "main", "users", &detail["detail"])
+            .expect("editable table");
+        assert_eq!(table.primary_key, vec!["id"]);
+        assert_eq!(
+            detail["detail"]["columns"][1]["references"]["table"],
+            "orgs"
+        );
+        assert!(
+            detail["detail"]["indexes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|i| i["name"] == "idx_users_name" && i["unique"] == true)
+        );
+
+        // Apply update + delete + insert atomically.
+        let changes = parse_row_edit_changes(Some(&json!({
+            "updates": [{ "key": { "id": "1" }, "values": { "name": "Alicia" }, "original": { "name": "Alice" } }],
+            "deletes": [{ "key": { "id": "2" }, "original": { "name": "Bob" } }],
+            "inserts": [{ "values": { "id": "3", "org_id": "1", "name": "Carol" } }],
+        })))
+        .unwrap();
+        assert!(row_edit_problem(&table, &changes).is_none());
+        let stmts = build_row_edit_statements(&table, &changes);
+        assert_eq!(
+            driver
+                .apply_edits(&stmts, Instant::now() + Duration::from_secs(10))
+                .unwrap(),
+            3
+        );
+
+        // Stale original triggers optimistic-concurrency rollback (0 rows touched -> conflict).
+        let conflict = parse_row_edit_changes(Some(&json!({
+            "updates": [{ "key": { "id": "1" }, "values": { "name": "Again" }, "original": { "name": "Alice" } }],
+            "deletes": [],
+            "inserts": [],
+        })))
+        .unwrap();
+        let conflict_stmts = build_row_edit_statements(&table, &conflict);
+        let err = driver
+            .apply_edits(&conflict_stmts, Instant::now() + Duration::from_secs(10))
+            .unwrap_err();
+        assert!(matches!(
+            err.edit,
+            Some(RowEditFailure::Conflict {
+                change: 1,
+                touched: 0
+            })
+        ));
+
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn write_and_edit_guards_enforce_prod_readonly_and_confirm() {
+        assert!(!is_write_sql_statement_on("sqlite", "SELECT 1"));
+        assert!(!is_write_sql_statement_on(
+            "sqlite",
+            "/* note */ WITH cte AS (SELECT 1) SELECT * FROM cte;"
+        ));
+        assert!(is_write_sql_statement_on(
+            "sqlite",
+            "DELETE FROM users WHERE id = 1"
+        ));
+        assert!(is_write_sql_statement_on(
+            "sqlite",
+            "SELECT 1; DROP TABLE x"
+        ));
+
+        let prod = GuardedConnection {
+            engine: "sqlite".into(),
+            name: "Prod DB".into(),
+            read_only: false,
+            env: Some("prod".into()),
+            confirm_writes: false,
+        };
+        assert!(run_guard(&prod, "DELETE FROM t", None).1.is_some());
+        assert!(
+            run_guard(&prod, "DELETE FROM t", Some("Prod DB"))
+                .1
+                .is_none()
+        );
+        assert_eq!(
+            edit_guard(&prod, Some("Prod DB")).unwrap()["reason"],
+            "production"
+        );
+    }
+
+    #[test]
+    fn sqlite_encodes_non_finite_reals_as_js_strings() {
+        let path = temp_sqlite("nonfinite", "CREATE TABLE t (x REAL);");
+        let mgr = SqlRunManager::default();
+        let res = mgr.run_now(
+            "nf1",
+            "c1",
+            path.clone(),
+            "SELECT 9e999 AS p, -9e999 AS n".to_string(),
+            SqliteAccess::ReadOnly,
+            5_000,
+        );
+        assert_eq!(res["status"], "success", "{res}");
+        assert_eq!(res["rows"][0]["p"], "Infinity");
+        assert_eq!(res["rows"][0]["n"], "-Infinity");
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn fetch_done_does_not_remove_replacement_run_with_same_id() {
+        let path = temp_sqlite(
+            "fetch-race",
+            "CREATE TABLE items (id INTEGER PRIMARY KEY, name TEXT NOT NULL);",
+        );
+        let big = "y".repeat(40_000);
+        let conn = Connection::open(&path).unwrap();
+        for i in 1..=12 {
+            conn.execute("INSERT INTO items (id, name) VALUES (?1, ?2)", (i, &big))
+                .unwrap();
+        }
+        drop(conn);
+
+        let mgr = Arc::new(SqlRunManager::default());
+        let first = mgr.run_now(
+            "r-race",
+            "c1",
+            path.clone(),
+            "WITH RECURSIVE slow(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM slow WHERE x < 3000000) SELECT id, name FROM items WHERE id <= 8 OR EXISTS(SELECT 1 FROM slow WHERE x = 2999999)".to_string(),
+            SqliteAccess::ReadOnly,
+            10_000,
+        );
+        assert_eq!(first["hasMore"], true, "{first}");
+
+        let mgr_bg = Arc::clone(&mgr);
+        let handle = thread::spawn(move || mgr_bg.fetch("r-race", 10, MAX_PAGE_BYTES));
+        thread::sleep(Duration::from_millis(20));
+
+        // Replace r-race with a fresh paged run while old fetch is blocked in SQLite.
+        let second = mgr.run_now(
+            "r-race",
+            "c2",
+            path.clone(),
+            "SELECT id, name FROM items ORDER BY id".to_string(),
+            SqliteAccess::ReadOnly,
+            10_000,
+        );
+        assert_eq!(second["hasMore"], true, "{second}");
+        let _ = handle.join().unwrap();
+
+        let next = mgr.fetch("r-race", 1, MAX_PAGE_BYTES);
+        assert!(
+            next.get("closed").is_none(),
+            "replacement run was closed: {next}"
+        );
+        mgr.cancel("r-race");
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn write_classifier_enforces_engine_specific_dialects() {
+        for (engine, sql) in [
+            ("postgres", "SELECT 1 -- hi\r; DELETE FROM users"),
+            ("postgres", "SELECT E'\\''; DELETE FROM users; --'"),
+            ("postgres", "SELECT $$'$$; DELETE FROM users; --'"),
+            ("mysql", "SELECT '\\''; DELETE FROM users; --'"),
+            ("mysql", "SELECT @a := 1"),
+            ("mysql", "SELECT GET_LOCK('k', 1)"),
+            ("mysql", "SELECT * FROM t FOR SHARE"),
+            ("mysql", "SELECT * FROM t LOCK IN SHARE MODE"),
+            ("sqlserver", "SELECT 1 -- hi\r; DELETE FROM users"),
+            ("sqlserver", "SELECT 1\nSHUTDOWN"),
+            ("sqlserver", "SELECT 1\nGRANT CONTROL TO bob"),
+            ("sqlserver", "SELECT 1\nDBCC CHECKDB"),
+            ("sqlserver", "SELECT 1\nKILL 53"),
+            ("sqlserver", "SELECT 1\nWAITFOR DELAY '0:0:5'"),
+            ("sqlserver", "SELECT 1\nOPENROWSET('a','b','c')"),
+            ("sqlserver", "SHOW TABLES"),
+            ("sqlserver", "VALUES (1)"),
+        ] {
+            assert!(
+                is_write_sql_statement_on(engine, sql),
+                "expected write for {engine}: {sql:?}"
+            );
+        }
+
+        // Genuine reads remain allowed.
+        assert!(!is_write_sql_statement_on(
+            "postgres",
+            "SELECT 'DELETE FROM t' AS note"
+        ));
+        assert!(!is_write_sql_statement_on(
+            "sqlserver",
+            "WITH c AS (SELECT 1 AS x) SELECT * FROM c"
+        ));
+    }
+}

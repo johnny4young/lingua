@@ -16,6 +16,8 @@ mod project_tests;
 mod protocol;
 mod runners;
 mod secrets_ops;
+mod sql_engine;
+mod sql_import;
 mod sql_ops;
 mod terminal_ops;
 mod utf8_stream;
@@ -973,7 +975,7 @@ fn main() {
     let renderer_root = Arc::new(options.renderer_dir);
     let protocol_root = Arc::clone(&renderer_root);
     let ipc_state = Arc::clone(&state);
-    let page_debugger = Arc::clone(&state.debugger);
+    let page_state = Arc::clone(&state);
     let ipc_proxy = proxy.clone();
 
     let lanes = IpcLanes::start();
@@ -1011,9 +1013,10 @@ fn main() {
         .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
         .with_initialization_script(&init_script)
         .with_on_page_load_handler(move |event, _| {
-            // A reloaded page has forgotten its debug sessions, and nothing else would end them.
+            // A reloaded page has forgotten its debug sessions and SQL runs, and nothing else would end them.
             if matches!(event, wry::PageLoadEvent::Started) {
-                page_debugger.stop_all();
+                page_state.debugger.stop_all();
+                page_state.sql.release_page();
             }
         })
         .with_ipc_handler(move |request| {

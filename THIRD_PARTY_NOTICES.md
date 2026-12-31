@@ -97,6 +97,7 @@ release ships yet.
 | `portable-pty` | MIT |
 | `regex` | MIT OR Apache-2.0 |
 | `rfd` | MIT |
+| `rusqlite` | MIT |
 | `serde_json` | MIT OR Apache-2.0 |
 | `sha2` | MIT OR Apache-2.0 |
 | `tao` | Apache-2.0 |
