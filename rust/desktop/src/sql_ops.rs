@@ -11,11 +11,22 @@ use std::time::{Duration, Instant, SystemTime};
 use serde_json::{Map, Value, json};
 
 use crate::fs_ops::{DialogBackend, system_time_to_iso};
-use crate::fs_permissions::{FsSandbox, normalize_lexical_path, user_home_dir};
+use crate::fs_permissions::{BlockedPathFamily, FsSandbox, normalize_lexical_path, user_home_dir};
 use crate::http_ops::{is_blocked_hostname, is_private_ip};
 use crate::ipc::{generate_uuid_v4, write_private_file_atomic};
 use crate::license_ops::LicenseService;
 use crate::secrets_ops::{SecretVault, is_valid_secret_value, lock_across_instances};
+use crate::sql_engine::{
+    GuardedConnection, MAX_PAGE_BYTES, MAX_PAGE_ROWS, MAX_QUERY_BYTES, ROW_EDIT_BUDGET_MS,
+    SqlDriver, SqlIntrospectRequest, SqlRunManager, SqliteDriver, build_row_edit_statements,
+    closed_sql_result, edit_guard, failed_sql_run, is_valid_run_id, parse_introspect_request,
+    parse_row_edit_changes, parse_run_options, row_edit_problem, row_edit_table_from_detail,
+    run_guard,
+};
+use crate::sql_import::{
+    ENV_FILES, LINGUA_EXPORT_FORMAT, MAX_ENV_BYTES, MAX_IMPORT_BYTES, checked_candidates,
+    env_candidates, import_candidates, is_client_file, read_small_file, sibling_file,
+};
 
 const CONNECTIONS_FILE: &str = "sql-connections.json";
 const CONNECTIONS_LOCK: &str = "sql-connections.lock";
@@ -68,6 +79,7 @@ pub struct SqlService {
     session_secrets: Mutex<HashMap<String, StoredSecrets>>,
     trusted_host_keys: Mutex<HashMap<String, String>>,
     mutation_lock: Mutex<()>,
+    runs: SqlRunManager,
 }
 
 /// A new keychain id for every password. The saved record names the one it uses, so writing that
@@ -104,7 +116,12 @@ impl SqlService {
             session_secrets: Mutex::new(HashMap::new()),
             trusted_host_keys: Mutex::new(HashMap::new()),
             mutation_lock: Mutex::new(()),
+            runs: SqlRunManager::default(),
         }
+    }
+
+    pub fn stop_all(&self) {
+        self.runs.stop_all();
     }
 
     pub fn stop_for_root(&self, root_id: &str) {
@@ -160,32 +177,16 @@ impl SqlService {
             "sql-db:ssh-info" => Some(Ok(self.ssh_info(args))),
             "sql-db:test" => Some(Ok(self.test_connection(args))),
             "sql-db:execute" => Some(Ok(self.execute(args))),
-            "sql-db:fetch" => Some(Ok(json!({
-                "rows": [],
-                "done": true,
-                "bytes": 0,
-                "errorMessage": "This result is closed or no longer available.",
-                "closed": true,
-            }))),
-            "sql-db:cancel" => Some(Ok(json!({ "cancelled": false }))),
-            "sql-db:close-run" => Some(Ok(json!({ "ok": true }))),
-            "sql-db:estimate" => Some(Ok(Value::Null)),
+            "sql-db:fetch" => Some(Ok(self.fetch(args))),
+            "sql-db:cancel" => Some(Ok(self.cancel(args))),
+            "sql-db:close-run" => Some(Ok(self.close_run(args))),
+            "sql-db:estimate" => Some(Ok(self.estimate(args))),
             "sql-db:pick-file" => Some(Ok(self.pick_file(args))),
-            "sql-db:introspect" => Some(Ok(json!({
-                "errorMessage": "Database introspection is not yet wired in the Rust desktop shell.",
-            }))),
-            "sql-db:import-file" | "sql-db:import-env" => Some(Ok(json!({
-                "canceled": false,
-                "found": [],
-                "skipped": 0,
-                "error": "unreadable",
-            }))),
+            "sql-db:introspect" => Some(Ok(self.introspect(args))),
+            "sql-db:import-file" => Some(Ok(self.import_file(args))),
+            "sql-db:import-env" => Some(Ok(self.import_env(args))),
             "sql-db:export" => Some(Ok(self.export_catalog())),
-            "sql-db:apply-edits" => Some(Ok(json!({
-                "ok": false,
-                "reason": "failed",
-                "message": "Row edits are not yet wired in the Rust desktop shell.",
-            }))),
+            "sql-db:apply-edits" => Some(Ok(self.apply_edits(args))),
             "sql-db:stage-remote" => Some(Ok(json!({
                 "ok": false,
                 "status": "sql-error",
@@ -437,6 +438,7 @@ impl SqlService {
         // As in Electron, a keychain that refuses this does not undo the save: nothing refers to
         // these passwords, and every later save retries them. The reply has no field to report it.
         let _ = self.purge_unreferenced(&id, &previous, &val);
+        self.runs.close_connection(&id);
 
         {
             let mut secrets = self.session_secrets.lock().expect("sql secrets mutex");
@@ -563,6 +565,7 @@ impl SqlService {
             }
         }
 
+        self.runs.close_connection(id);
         self.session_secrets
             .lock()
             .expect("sql secrets mutex")
@@ -759,6 +762,41 @@ impl SqlService {
                     "steps": [{ "id": "file", "status": "failed", "detail": "Database file does not exist.", "fix": "file-missing" }]
                 });
             }
+            if engine == "sqlite" {
+                let real_path = fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+                let driver = SqliteDriver::new(real_path, true);
+                let step_start = Instant::now();
+                return match driver.version() {
+                    Ok(server_version) => {
+                        let ms = step_start.elapsed().as_millis() as u64;
+                        let ro = conn["readOnly"].as_bool().unwrap_or(true);
+                        let server_detail = if ro {
+                            format!("{server_version} · read-only")
+                        } else {
+                            server_version.clone()
+                        };
+                        json!({
+                            "ok": true,
+                            "totalMs": started.elapsed().as_millis() as u64,
+                            "serverVersion": server_version,
+                            "steps": [
+                                { "id": "file", "status": "ok", "ms": ms, "detail": file_path },
+                                { "id": "server", "status": "ok", "ms": 0, "detail": server_detail }
+                            ]
+                        })
+                    }
+                    Err(err) => json!({
+                        "ok": false,
+                        "totalMs": started.elapsed().as_millis() as u64,
+                        "steps": [{
+                            "id": err.step.unwrap_or("server"),
+                            "status": "failed",
+                            "detail": err.message,
+                            "fix": err.fix.unwrap_or("unknown"),
+                        }]
+                    }),
+                };
+            }
             return json!({
                 "ok": true,
                 "totalMs": started.elapsed().as_millis() as u64,
@@ -885,18 +923,418 @@ impl SqlService {
         }
     }
 
-    /// No engine runs in this shell. A query answers with that instead of empty rows.
     fn execute(&self, args: &[Value]) -> Value {
+        let started = Instant::now();
+        let Some(run_id) = args
+            .first()
+            .and_then(Value::as_str)
+            .filter(|id| is_valid_run_id(id))
+        else {
+            return failed_sql_run("postgres", 0, "sql-error", "Invalid runId.", None);
+        };
         let conn_id = args.get(1).and_then(Value::as_str).unwrap_or("");
         let Some(conn) = self.lookup_target(&json!({ "connectionId": conn_id })) else {
-            return failed_sql_run("postgres", "connection-failed", "Connection not found.");
+            return failed_sql_run(
+                "postgres",
+                0,
+                "connection-failed",
+                "Unknown connection.",
+                None,
+            );
         };
         let engine = conn["engine"].as_str().unwrap_or("postgres");
+        let Some(sql) = args
+            .get(2)
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty() && s.len() <= MAX_QUERY_BYTES)
+        else {
+            return failed_sql_run(engine, 0, "sql-error", "Invalid SQL statement.", None);
+        };
+        let options = match parse_run_options(args.get(3)) {
+            Ok(opts) => opts,
+            Err(msg) => return failed_sql_run(engine, 0, "sql-error", msg, None),
+        };
+
+        let mut guarded = GuardedConnection::from_record(&conn);
+        if options.force_read_only && !guarded.read_only && guarded.engine != "duckdb" {
+            guarded.read_only = true;
+        }
+        let guard_confirm = if options.force_read_only {
+            None
+        } else {
+            options.read_write_confirm.as_deref()
+        };
+        let (writes, refusal) = run_guard(&guarded, sql, guard_confirm);
+        if let Some(reason) = refusal {
+            return failed_sql_run(
+                engine,
+                started.elapsed().as_millis() as u64,
+                "sql-error",
+                reason,
+                Some("confirm-needed"),
+            );
+        }
+
+        if engine == "sqlite" {
+            let file_path = extract_file_db_path(&conn);
+            if file_path.is_empty() {
+                return failed_sql_run(
+                    "sqlite",
+                    started.elapsed().as_millis() as u64,
+                    "connection-failed",
+                    "Missing database file path.",
+                    Some("file-missing"),
+                );
+            }
+            let p = Path::new(file_path);
+            if self.sandbox.is_blocked_lexical_or_real(p) {
+                return failed_sql_run(
+                    "sqlite",
+                    started.elapsed().as_millis() as u64,
+                    "blocked-target",
+                    "This file is in a protected folder.",
+                    Some("blocked-path"),
+                );
+            }
+            let real_path = fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+            let host_read_write =
+                !options.force_read_only && options.read_write_confirm.is_some() && writes;
+            let effective_read_only =
+                options.force_read_only || (guarded.read_only && !host_read_write);
+            let session_id = if options.force_read_only {
+                format!("{conn_id}#xro")
+            } else {
+                conn_id.to_string()
+            };
+            return self.runs.execute_sqlite(
+                run_id,
+                &session_id,
+                real_path,
+                sql.to_string(),
+                effective_read_only,
+                options.timeout_ms,
+            );
+        }
+
         failed_sql_run(
             engine,
+            started.elapsed().as_millis() as u64,
             "engine-load-failed",
             &format!("Native {engine} queries are not yet wired in the Rust desktop shell."),
+            None,
         )
+    }
+
+    fn fetch(&self, args: &[Value]) -> Value {
+        let Some(run_id) = args
+            .first()
+            .and_then(Value::as_str)
+            .filter(|id| is_valid_run_id(id))
+        else {
+            return closed_sql_result();
+        };
+        let Some(limit) = args
+            .get(1)
+            .and_then(Value::as_u64)
+            .filter(|&n| n > 0 && n <= MAX_PAGE_ROWS as u64)
+            .map(|n| n as usize)
+        else {
+            return closed_sql_result();
+        };
+        let Some(max_bytes) = args
+            .get(2)
+            .and_then(Value::as_u64)
+            .filter(|&n| n > 0 && n <= MAX_PAGE_BYTES as u64)
+            .map(|n| n as usize)
+        else {
+            return closed_sql_result();
+        };
+        self.runs.fetch(run_id, limit, max_bytes)
+    }
+
+    fn cancel(&self, args: &[Value]) -> Value {
+        let Some(run_id) = args
+            .first()
+            .and_then(Value::as_str)
+            .filter(|id| is_valid_run_id(id))
+        else {
+            return json!({ "cancelled": false });
+        };
+        json!({ "cancelled": self.runs.cancel(run_id) })
+    }
+
+    fn close_run(&self, args: &[Value]) -> Value {
+        if let Some(run_id) = args
+            .first()
+            .and_then(Value::as_str)
+            .filter(|id| is_valid_run_id(id))
+        {
+            self.runs.close_run(run_id);
+        }
+        json!({ "ok": true })
+    }
+
+    fn estimate(&self, args: &[Value]) -> Value {
+        let conn_id = args.first().and_then(Value::as_str).unwrap_or("");
+        let sql = args.get(1).and_then(Value::as_str).unwrap_or("");
+        let Some(conn) = self.lookup_target(&json!({ "connectionId": conn_id })) else {
+            return Value::Null;
+        };
+        if conn["engine"].as_str() == Some("sqlite") {
+            let file_path = extract_file_db_path(&conn);
+            let p = Path::new(file_path);
+            if !file_path.is_empty() && !self.sandbox.is_blocked_lexical_or_real(p) {
+                let real_path = fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+                let driver = SqliteDriver::new(real_path, true);
+                return match driver.estimate_rows(sql) {
+                    Ok(Some(n)) => json!(n),
+                    _ => Value::Null,
+                };
+            }
+        }
+        Value::Null
+    }
+
+    fn introspect(&self, args: &[Value]) -> Value {
+        let conn_id = args.first().and_then(Value::as_str).unwrap_or("");
+        let Some(conn) = self.lookup_target(&json!({ "connectionId": conn_id })) else {
+            return json!({ "errorMessage": "Unknown connection." });
+        };
+        let req = match parse_introspect_request(args.get(1)) {
+            Ok(r) => r,
+            Err(msg) => return json!({ "errorMessage": msg }),
+        };
+        let engine = conn["engine"].as_str().unwrap_or("");
+        if engine == "sqlite" {
+            let file_path = extract_file_db_path(&conn);
+            if file_path.is_empty() {
+                return json!({
+                    "errorMessage": "Missing database file path.",
+                    "fix": "file-missing",
+                });
+            }
+            let p = Path::new(file_path);
+            if self.sandbox.is_blocked_lexical_or_real(p) {
+                return json!({
+                    "errorMessage": "This file is in a protected folder.",
+                    "fix": "blocked-path",
+                });
+            }
+            let real_path = fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+            let driver = SqliteDriver::new(real_path, true);
+            return match driver.introspect(&req) {
+                Ok(val) => val,
+                Err(err) => {
+                    let mut out = json!({ "errorMessage": err.message });
+                    if let Some(fix) = err.fix {
+                        out["fix"] = Value::String(fix.to_string());
+                    }
+                    out
+                }
+            };
+        }
+        json!({
+            "errorMessage": format!("Database introspection for {engine} is not yet wired in the Rust desktop shell."),
+        })
+    }
+
+    fn apply_edits(&self, args: &[Value]) -> Value {
+        let conn_id = args.first().and_then(Value::as_str).unwrap_or("");
+        let Some(conn) = self.lookup_target(&json!({ "connectionId": conn_id })) else {
+            return json!({ "ok": false, "reason": "failed", "message": "Unknown connection." });
+        };
+        let Some(target) = args.get(1).and_then(Value::as_object) else {
+            return json!({ "ok": false, "reason": "invalid" });
+        };
+        let (Some(schema), Some(table_name)) = (
+            target
+                .get("schema")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty() && s.len() <= 256),
+            target
+                .get("name")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty() && s.len() <= 256),
+        ) else {
+            return json!({ "ok": false, "reason": "invalid" });
+        };
+        let Some(changes) = parse_row_edit_changes(args.get(2)) else {
+            return json!({ "ok": false, "reason": "invalid" });
+        };
+        let confirm_name = args
+            .get(3)
+            .and_then(Value::as_str)
+            .filter(|s| s.len() <= 200);
+
+        let guarded = GuardedConnection::from_record(&conn);
+        if let Some(refused) = edit_guard(&guarded, confirm_name) {
+            return refused;
+        }
+        if guarded.engine == "sqlite" {
+            let file_path = extract_file_db_path(&conn);
+            if file_path.is_empty() {
+                return json!({
+                    "ok": false,
+                    "reason": "failed",
+                    "message": "Missing database file path.",
+                    "fix": "file-missing",
+                });
+            }
+            let p = Path::new(file_path);
+            if self.sandbox.is_blocked_lexical_or_real(p) {
+                return json!({
+                    "ok": false,
+                    "reason": "failed",
+                    "message": "This file is in a protected folder.",
+                    "fix": "blocked-path",
+                });
+            }
+            let real_path = fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+            let driver = SqliteDriver::new(real_path, false);
+            let detail_req = SqlIntrospectRequest::Detail {
+                schema: schema.to_string(),
+                name: table_name.to_string(),
+                kind: "table".to_string(),
+                signature: None,
+            };
+            let detail_res = match driver.introspect(&detail_req) {
+                Ok(v) => v,
+                Err(err) => {
+                    let mut out = json!({
+                        "ok": false,
+                        "reason": "not-editable",
+                        "message": err.message,
+                    });
+                    if let Some(fix) = err.fix {
+                        out["fix"] = Value::String(fix.to_string());
+                    }
+                    return out;
+                }
+            };
+            let Some(table) =
+                row_edit_table_from_detail("sqlite", schema, table_name, &detail_res["detail"])
+            else {
+                return json!({ "ok": false, "reason": "not-editable" });
+            };
+            if row_edit_problem(&table, &changes).is_some() {
+                return json!({ "ok": false, "reason": "invalid" });
+            }
+            let stmts = build_row_edit_statements(&table, &changes);
+            let deadline = Instant::now() + Duration::from_millis(ROW_EDIT_BUDGET_MS);
+            return match driver.apply_edits(&stmts, deadline) {
+                Ok(applied) => json!({ "ok": true, "applied": applied }),
+                Err(err) => {
+                    let mut out = json!({
+                        "ok": false,
+                        "reason": "failed",
+                        "message": err.message,
+                    });
+                    if let Some(fix) = err.fix {
+                        out["fix"] = Value::String(fix.to_string());
+                    }
+                    if let Some(edit) = err.edit {
+                        out["edit"] = edit.to_json();
+                    }
+                    out
+                }
+            };
+        }
+
+        json!({
+            "ok": false,
+            "reason": "failed",
+            "message": format!("Row edits for {} are not yet wired in the Rust desktop shell.", guarded.engine),
+        })
+    }
+
+    fn import_readable(&self, source: &str, file: &Path) -> bool {
+        let home = user_home_dir();
+        let real = fs::canonicalize(file).unwrap_or_else(|_| file.to_path_buf());
+        for candidate in [file, real.as_path()] {
+            match self.sandbox.blocked_path_family(candidate) {
+                None => {}
+                Some(BlockedPathFamily::AppData) if is_client_file(source, candidate, &home) => {}
+                Some(_) => return false,
+            }
+        }
+        true
+    }
+
+    fn import_file(&self, args: &[Value]) -> Value {
+        let Some(source) = args
+            .first()
+            .and_then(Value::as_str)
+            .filter(|s| matches!(*s, "tableplus" | "dbeaver" | "datagrip" | "lingua"))
+        else {
+            return json!({
+                "canceled": false,
+                "found": [],
+                "skipped": 0,
+                "error": "unreadable",
+            });
+        };
+        let Some(chosen) = self.dialogs.pick_file() else {
+            return json!({ "canceled": true });
+        };
+        if !self.import_readable(source, &chosen) {
+            return json!({
+                "canceled": false,
+                "found": [],
+                "skipped": 0,
+                "error": "unreadable",
+            });
+        }
+        let data = read_small_file(&chosen, MAX_IMPORT_BYTES);
+        let sibling = sibling_file(source, &chosen)
+            .filter(|p| self.import_readable(source, p))
+            .and_then(|p| read_small_file(&p, MAX_IMPORT_BYTES));
+        import_candidates(
+            source,
+            data.as_deref(),
+            sibling.as_deref(),
+            &user_home_dir(),
+            &chosen,
+        )
+    }
+
+    fn import_env(&self, args: &[Value]) -> Value {
+        let Some(root_id) = args
+            .first()
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty() && s.len() <= 256)
+        else {
+            return json!({
+                "canceled": false,
+                "found": [],
+                "skipped": 0,
+                "error": "unreadable",
+            });
+        };
+        if self.sandbox.resolve_capability_path(root_id, "").is_err() {
+            return json!({
+                "canceled": false,
+                "found": [],
+                "skipped": 0,
+                "error": "unreadable",
+            });
+        }
+        let mut found = Vec::new();
+        let mut skipped = 0usize;
+        for file in ENV_FILES {
+            let Ok(resolved) = self.sandbox.resolve_capability_path(root_id, file) else {
+                continue;
+            };
+            let Some(bytes) = read_small_file(&resolved.absolute_path, MAX_ENV_BYTES) else {
+                continue;
+            };
+            let Ok(text) = std::str::from_utf8(&bytes) else {
+                continue;
+            };
+            let (mut f, s) = env_candidates(text, file);
+            found.append(&mut f);
+            skipped += s;
+        }
+        checked_candidates(found, skipped)
     }
 
     fn export_catalog(&self) -> Value {
@@ -906,6 +1344,9 @@ impl SqlService {
         if self.sandbox.is_blocked_lexical_or_real(&dest) {
             return json!({ "canceled": false, "ok": false, "count": 0 });
         }
+        if fs::symlink_metadata(&dest).is_ok_and(|m| m.file_type().is_symlink()) {
+            return json!({ "canceled": false, "ok": false, "count": 0 });
+        }
         let saved: Vec<Value> = self
             .saved_connections
             .lock()
@@ -913,16 +1354,13 @@ impl SqlService {
             .iter()
             .filter_map(|c| {
                 let obj = c.as_object()?;
-                let mut clean = sanitize_connection_draft(obj)?;
-                if let Some(id) = obj.get("id").and_then(Value::as_str) {
-                    clean.insert("id".to_string(), Value::String(id.to_string()));
-                }
-                clean.insert("version".to_string(), json!(1));
+                let clean = sanitize_connection_draft(obj)?;
                 Some(Value::Object(clean))
             })
             .collect();
         let count = saved.len();
         let payload = json!({
+            "format": LINGUA_EXPORT_FORMAT,
             "version": 1,
             "exportedAt": system_time_to_iso(Some(SystemTime::now())),
             "connections": saved,
@@ -1021,7 +1459,7 @@ fn resolve_host_with_timeout(
         .map_err(|_| "Hostname lookup timed out.".to_string())?
 }
 
-fn sanitize_connection_draft(draft: &Map<String, Value>) -> Option<Map<String, Value>> {
+pub(crate) fn sanitize_connection_draft(draft: &Map<String, Value>) -> Option<Map<String, Value>> {
     let engine = draft
         .get("engine")
         .and_then(Value::as_str)
@@ -1196,21 +1634,6 @@ fn same_connection_target(prev: &Value, next: &Map<String, Value>) -> bool {
     ];
     TARGET_KEYS.iter().all(|k| prev.get(*k) == next.get(*k))
         && same_ssh_target(prev.get("ssh"), next.get("ssh"))
-}
-
-fn failed_sql_run(engine: &str, status: &str, message: &str) -> Value {
-    json!({
-        "status": status,
-        "engine": engine,
-        "columns": [],
-        "rows": [],
-        "rowCount": 0,
-        "tooLarge": false,
-        "rowCountIsLowerBound": false,
-        "hasMore": false,
-        "durationMs": 0,
-        "errorMessage": message,
-    })
 }
 
 /// `Ok(None)` when there is no readable catalog, which Electron also treats as an empty one.
@@ -1478,12 +1901,18 @@ mod tests {
             .unwrap();
         assert_eq!(imp_file["found"], json!([]));
 
-        // Nothing is imported or run here, and neither may look like an empty success.
-        let imp_env = svc
+        // Unknown root fails closed; an approved empty project returns an empty list cleanly.
+        let imp_env_unknown = svc
+            .handle_invoke("sql-db:import-env", &[json!("unknown-root")])
+            .unwrap()
+            .unwrap();
+        assert_eq!(imp_env_unknown["error"], "unreadable");
+        let imp_env_empty = svc
             .handle_invoke("sql-db:import-env", &[json!(root_id)])
             .unwrap()
             .unwrap();
-        assert_eq!(imp_env["error"], "unreadable");
+        assert_eq!(imp_env_empty["found"], json!([]));
+        assert!(imp_env_empty.get("error").is_none());
 
         let catalog = svc.handle_invoke("sql-db:catalog", &[]).unwrap().unwrap();
         assert_eq!(catalog["used"], 1);
@@ -1714,9 +2143,14 @@ Match host other
     }
 
     #[test]
-    fn queries_report_that_no_engine_is_wired() {
-        let user_data = env::temp_dir().join(format!("lingua-sql-run-{}", generate_uuid_v4()));
+    fn remote_queries_report_unwired_engine_while_sqlite_executes_end_to_end() {
+        let root = env::temp_dir().join(format!("lingua-sql-run-{}", generate_uuid_v4()));
+        let user_data = root.join("userdata");
+        let db_dir = root.join("work");
+        fs::create_dir_all(&user_data).unwrap();
+        fs::create_dir_all(&db_dir).unwrap();
         let sandbox = Arc::new(FsSandbox::new(&user_data));
+        let (proj_root_id, _) = sandbox.mint_root(&db_dir);
         let dialogs: Arc<dyn DialogBackend> = Arc::new(NativeDialogBackend::new(None));
         let svc = SqlService::new(
             user_data.clone(),
@@ -1725,20 +2159,177 @@ Match host other
             free_license(&user_data),
             Arc::new(SecretVault::session_only()),
         );
-        fs::create_dir_all(&user_data).unwrap();
-        let db_path = user_data.join("sample.db");
-        fs::write(&db_path, "").unwrap();
-        let draft = json!({ "engine": "sqlite", "name": "Sample", "path": db_path });
-        let saved = svc.handle_invoke("sql-db:save", &[draft]).unwrap().unwrap();
-        let args = [
-            json!("r1"),
-            saved["connection"]["id"].clone(),
-            json!("SELECT 1"),
-        ];
-        let run = svc.handle_invoke("sql-db:execute", &args).unwrap().unwrap();
-        assert_eq!(run["status"], "engine-load-failed");
-        assert_eq!(run["engine"], "sqlite");
-        let _ = fs::remove_dir_all(&user_data);
+
+        // Remote engines not yet wired still report engine-load-failed.
+        let pg_saved = svc
+            .handle_invoke("sql-db:save", &[postgres("Remote PG")])
+            .unwrap()
+            .unwrap();
+        let pg_run = svc
+            .handle_invoke(
+                "sql-db:execute",
+                &[
+                    json!("pg1"),
+                    pg_saved["connection"]["id"].clone(),
+                    json!("SELECT 1"),
+                    json!({ "timeoutMs": 5000 }),
+                ],
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(pg_run["status"], "engine-load-failed");
+        assert_eq!(pg_run["engine"], "postgres");
+
+        // SQLite runs natively: test, execute, introspect, apply-edits, and blocked-path checks.
+        let db_path = db_dir.join("app.sqlite");
+        {
+            let conn = rusqlite::Connection::open(&db_path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE notes (id INTEGER PRIMARY KEY, body TEXT NOT NULL);
+                 INSERT INTO notes VALUES (1, 'hello');",
+            )
+            .unwrap();
+        }
+        let sq_saved = svc
+            .handle_invoke(
+                "sql-db:save",
+                &[json!({
+                    "engine": "sqlite",
+                    "name": "Local Notes",
+                    "path": db_path,
+                    "readOnly": false,
+                    "passwordMode": "none"
+                })],
+            )
+            .unwrap()
+            .unwrap();
+        let sq_id = sq_saved["connection"]["id"].clone();
+
+        let tested = svc
+            .handle_invoke("sql-db:test", &[json!({ "connectionId": sq_id })])
+            .unwrap()
+            .unwrap();
+        assert_eq!(tested["ok"], true, "{tested}");
+        assert!(
+            tested["serverVersion"]
+                .as_str()
+                .unwrap_or("")
+                .starts_with("SQLite ")
+        );
+
+        let queried = svc
+            .handle_invoke(
+                "sql-db:execute",
+                &[
+                    json!("sq1"),
+                    sq_id.clone(),
+                    json!("SELECT id, body FROM notes"),
+                    json!({ "timeoutMs": 5000 }),
+                ],
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(queried["status"], "success", "{queried}");
+        assert_eq!(queried["rows"][0]["body"], "hello");
+
+        let schemas = svc
+            .handle_invoke(
+                "sql-db:introspect",
+                &[sq_id.clone(), json!({ "level": "schemas" })],
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(schemas["schemas"][0]["objects"], 1);
+
+        let edited = svc
+            .handle_invoke(
+                "sql-db:apply-edits",
+                &[
+                    sq_id.clone(),
+                    json!({ "schema": "main", "name": "notes" }),
+                    json!({
+                        "updates": [{ "key": { "id": "1" }, "values": { "body": "updated" }, "original": { "body": "hello" } }],
+                        "deletes": [],
+                        "inserts": []
+                    }),
+                ],
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(edited["ok"], true, "{edited}");
+        assert_eq!(edited["applied"], 1);
+
+        // .env import inside approved project root extracts URLs without passwords.
+        fs::write(
+            db_dir.join(".env"),
+            "DATABASE_URL=postgres://u:secretpass@pg.example.com:5432/demo\n",
+        )
+        .unwrap();
+        let imported = svc
+            .handle_invoke("sql-db:import-env", &[json!(proj_root_id)])
+            .unwrap()
+            .unwrap();
+        assert_eq!(imported["found"].as_array().unwrap().len(), 1, "{imported}");
+        assert!(!imported.to_string().contains("secretpass"));
+
+        // SQLite file placed inside userData is blocked by filesystem policy.
+        let blocked_db = user_data.join("secret.sqlite");
+        fs::write(&blocked_db, "").unwrap();
+        let blocked_conn = svc
+            .handle_invoke(
+                "sql-db:save",
+                &[json!({
+                    "engine": "sqlite",
+                    "name": "Blocked",
+                    "path": blocked_db,
+                    "readOnly": true,
+                    "passwordMode": "none"
+                })],
+            )
+            .unwrap()
+            .unwrap();
+        let blocked_run = svc
+            .handle_invoke(
+                "sql-db:execute",
+                &[
+                    json!("blk1"),
+                    blocked_conn["connection"]["id"].clone(),
+                    json!("SELECT 1"),
+                    json!({ "timeoutMs": 5000 }),
+                ],
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(blocked_run["status"], "blocked-target");
+        assert_eq!(blocked_run["fix"], "blocked-path");
+
+        // Exported Lingua JSON round-trips through lingua_candidates cleanly.
+        let export_file = db_dir.join("export.json");
+        let export_payload = json!({
+            "format": LINGUA_EXPORT_FORMAT,
+            "version": 1,
+            "exportedAt": "2026-12-30T00:00:00Z",
+            "connections": [{
+                "name": "Local Notes",
+                "engine": "sqlite",
+                "path": db_path,
+                "readOnly": false,
+                "passwordMode": "none"
+            }]
+        });
+        fs::write(
+            &export_file,
+            serde_json::to_string_pretty(&export_payload).unwrap(),
+        )
+        .unwrap();
+        let bytes = read_small_file(&export_file, MAX_IMPORT_BYTES).unwrap();
+        let roundtrip =
+            import_candidates("lingua", Some(&bytes), None, &user_home_dir(), &export_file);
+        assert_eq!(roundtrip["found"].as_array().unwrap().len(), 1);
+        assert_eq!(roundtrip["found"][0]["draft"]["name"], "Local Notes");
+
+        svc.stop_all();
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]

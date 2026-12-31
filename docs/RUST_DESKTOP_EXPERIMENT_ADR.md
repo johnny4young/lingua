@@ -70,6 +70,14 @@ migration.
   through a shared bounded DAP client and session lifecycle (breakpoints,
   step-over/into/out/continue, locals, call stack, watches, bounded output
   draining, and macOS attach permission classification).
+- SQLite connections execute natively via bundled `rusqlite` (`sql-db:test`,
+  streaming `sql-db:execute`/`sql-db:fetch`/`sql-db:cancel`/`sql-db:close-run`
+  with timeout/cancel interruption and `ATTACH` authorizer denial, full catalog
+  `sql-db:introspect`, transactional `sql-db:apply-edits` with optimistic
+  concurrency checks, and read-only/prod/confirm-write guards). Connection
+  imports (`sql-db:import-env` inside approved project roots and
+  `sql-db:import-file` for Lingua JSON, DBeaver, DataGrip, and XML/binary
+  TablePlus plists) strip all passwords before returning drafts.
 
 Known gaps against the Electron app:
 
@@ -78,11 +86,11 @@ Known gaps against the Electron app:
 - Local SQL has no native DuckDB engine. `sql-local:status` reports it as
   unavailable, so the renderer uses DuckDB-WASM, and folder mounts are metadata
   only.
-- Database connections can be saved, exported and tested (with OS Keychain
-  credential persistence), but no engine runs their queries, SQLite included.
-  A test checks the file, or DNS and TCP, and does not cover SSH or Cloudflare
-  D1. There is no introspection, streaming, write estimate, row edit, remote
-  staging, file or `.env` import, or SSH tunnel.
+- Remote database connections (PostgreSQL, MySQL, SQL Server, ClickHouse,
+  libSQL, Neon, Cloudflare D1) and file DuckDB connections can be saved,
+  imported, exported, and tested (DNS/TCP only; not SSH or Cloudflare D1), with
+  OS Keychain credential persistence, but no native query/introspection/edit
+  engine, SSH tunnel, or cross-source remote staging is wired for them yet.
 
 ## Before a promotion decision
 

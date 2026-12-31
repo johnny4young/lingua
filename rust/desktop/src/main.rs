@@ -16,6 +16,8 @@ mod project_tests;
 mod protocol;
 mod runners;
 mod secrets_ops;
+mod sql_engine;
+mod sql_import;
 mod sql_ops;
 mod terminal_ops;
 mod utf8_stream;
