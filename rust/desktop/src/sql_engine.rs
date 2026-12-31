@@ -3343,7 +3343,8 @@ mod tests {
                 60_000,
             )
         });
-        while mgr.state.lock().unwrap().inflight.is_empty() {
+        // The session appears once the first run is queued on it; in flight alone is too early.
+        while !mgr.state.lock().unwrap().sessions.contains_key("c1") {
             thread::yield_now();
         }
         let second = mgr.run_now(
