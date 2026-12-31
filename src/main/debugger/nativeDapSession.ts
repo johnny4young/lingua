@@ -104,7 +104,6 @@ export class NativeDapSession {
   private connectionError: Error | null = null;
   private currentThreadId: number | null = null;
   private adapterChunks = 0;
-  private syncedWhileRunning = false;
   private output: string[] = [];
   private outputBytes = 0;
   private outputTruncated = false;
@@ -229,7 +228,6 @@ export class NativeDapSession {
   }
 
   async setBreakpoints(lines: readonly number[]): Promise<number[]> {
-    if (this.transitionWaiter) this.syncedWhileRunning = true;
     const body = await this.requireClient().request<{ breakpoints?: DapBreakpoint[] }>(
       'setBreakpoints',
       {
@@ -258,7 +256,10 @@ export class NativeDapSession {
             : 'stepOut';
     await client.request(
       dapCommand,
-      this.stepArguments(threadId),
+      {
+        threadId,
+        ...(this.options.singleThreadCommands ? { singleThread: true } : {}),
+      },
       this.commandTimeoutMs
     );
     return this.waitForTransition();
@@ -401,10 +402,6 @@ export class NativeDapSession {
     this.transitionQueue = [];
   }
 
-  private stepArguments(threadId: number): Record<string, unknown> {
-    return { threadId, ...(this.options.singleThreadCommands ? { singleThread: true } : {}) };
-  }
-
   private get commandTimeoutMs(): number {
     return this.options.commandTimeoutMs ?? DEFAULT_COMMAND_TIMEOUT_MS;
   }
@@ -417,15 +414,6 @@ export class NativeDapSession {
       return;
     }
     if (message.event === 'stopped' && typeof body?.threadId === 'number') {
-      const pausedForSync = this.syncedWhileRunning && body.reason === 'pause';
-      this.syncedWhileRunning = false;
-      if (pausedForSync) {
-        // Delve halts a running program to set breakpoints and leaves it halted.
-        this.requireClient()
-          .request('continue', this.stepArguments(body.threadId), this.commandTimeoutMs)
-          .catch(error => this.onConnectionLost(error as Error));
-        return;
-      }
       this.currentThreadId = body.threadId;
       this.pushTransition({
         kind: 'stopped',

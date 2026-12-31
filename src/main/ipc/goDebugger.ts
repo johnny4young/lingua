@@ -175,24 +175,25 @@ async function responseForTransition(
   transition: GoDebuggerTransition,
   command?: GoDebuggerStepCommand
 ): Promise<GoDebuggerResponse> {
-  const output = record.session.drainOutput();
   if (transition.kind === 'finished') {
-    const response: GoDebuggerResponse = {
+    // Stays registered while cleaning up, so a late breakpoint sync still finds its session.
+    record.session.terminate();
+    await rm(record.tempDir, { recursive: true, force: true }).catch(() => undefined);
+    if (sessions.get(record.id) === record) sessions.delete(record.id);
+    const output = record.session.drainOutput();
+    return {
       kind: 'finished',
       sessionId: record.id,
       output: output.output,
       ...(output.outputTruncated ? { outputTruncated: true } : {}),
     };
-    // Stays registered while cleaning up, so a late breakpoint sync still finds its session.
-    record.session.terminate();
-    await rm(record.tempDir, { recursive: true, force: true }).catch(() => undefined);
-    if (sessions.get(record.id) === record) sessions.delete(record.id);
-    return response;
   }
   record.paused = true;
   record.pauseReason = pauseReason(transition, command, record.breakpoints.size > 0);
   record.pauseGeneration += 1;
   const frame = await record.session.inspect(record.tabId, record.watches, record.pauseReason);
+  // Drained last, so a Stop during the inspection still finds the output.
+  const output = record.session.drainOutput();
   return {
     kind: 'paused',
     sessionId: record.id,

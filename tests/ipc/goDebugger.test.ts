@@ -139,12 +139,39 @@ describe('Go debugger IPC lifecycle', () => {
       started.sessionId,
       'continue'
     );
-    await new Promise(resolve => setTimeout(resolve, 50));
+    // Replies share one ordered stream, so this one means the output has arrived.
+    await handlers.get('debugger:go:sync-breakpoints')?.({ sender: owner }, started.sessionId, []);
     const stopped = { kind: 'stopped', sessionId: started.sessionId };
     await expect(
       handlers.get('debugger:go:stop')?.({ sender: owner }, started.sessionId)
     ).resolves.toEqual({ ...stopped, output: 'tick 1' });
     await expect(running).resolves.toEqual(stopped);
+  });
+
+  it('keeps the output when Stop arrives while a pause is being inspected', async () => {
+    const owner = sender(81);
+    const started = (await handlers.get('debugger:go:start')?.(
+      { sender: owner },
+      {
+        tabId: 'go-tab',
+        fileName: 'main.go',
+        source: 'package main\nfunc main() {\n\n\tslowInspect()\n}\n',
+        breakpoints: [4],
+        watches: [],
+      }
+    )) as { sessionId: string };
+    const stepping = handlers.get('debugger:go:command')?.(
+      { sender: owner },
+      started.sessionId,
+      'step-over'
+    );
+    // Long enough for the inspection to start; an earlier Stop gives the same result.
+    await new Promise(resolve => setTimeout(resolve, 400));
+    const stopped = { kind: 'stopped', sessionId: started.sessionId };
+    await expect(
+      handlers.get('debugger:go:stop')?.({ sender: owner }, started.sessionId)
+    ).resolves.toEqual({ ...stopped, output: 'step 1' });
+    await expect(stepping).resolves.toEqual(stopped);
   });
 
   it('gives a program that reads input an end of file, and delivers its end during a sync', async () => {

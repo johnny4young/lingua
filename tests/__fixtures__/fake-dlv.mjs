@@ -88,6 +88,8 @@ const server = net.createServer(socket => {
         stopped('breakpoint');
         break;
       case 'stackTrace':
+        // Leaves the second pause waiting for its call stack.
+        if (currentLine > 4 && readFileSync(sourcePath, 'utf8').includes('slowInspect')) break;
         respond(request, {
           stackFrames: [
             { id: 7, name: 'main.main', line: currentLine, source: { path: sourcePath } },
@@ -118,12 +120,15 @@ const server = net.createServer(socket => {
       case 'stepOut':
         currentLine += 1;
         respond(request);
+        if (readFileSync(sourcePath, 'utf8').includes('slowInspect')) {
+          send({ type: 'event', event: 'output', body: { category: 'stdout', output: 'step 1\n' } });
+        }
         stopped('step');
         break;
       case 'continue':
         respond(request, { allThreadsContinued: true });
         if (readFileSync(sourcePath, 'utf8').includes('select {}')) {
-          process.stdout.write('tick 1\n');
+          send({ type: 'event', event: 'output', body: { category: 'stdout', output: 'tick 1\n' } });
           break;
         }
         if (readFileSync(sourcePath, 'utf8').includes('os.Stdin')) {

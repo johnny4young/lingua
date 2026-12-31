@@ -13,10 +13,14 @@ export interface ManualRunSession {
   /** When the run was claimed; the run meter's clock falls back to it after a tab switch clears `ranCode`. */
   readonly startedAt: number;
   isCurrent: () => boolean;
+  /** After Stop, whether the console still shows this run: no newer run and no clear since. */
+  acceptsLateOutput: () => boolean;
   onCancel: (stop: () => void) => () => void;
   cancel: () => void;
   finish: () => void;
 }
+
+let latestSession: ManualRunSession | null = null;
 
 /** Claim before any lazy import so Stop also owns the preparation window. */
 export function beginManualRun(tab?: FileTab, debug = false): ManualRunSession | null {
@@ -33,6 +37,7 @@ export function beginManualRun(tab?: FileTab, debug = false): ManualRunSession |
   const cancellations = new Set<() => void>();
   let unsubscribe: (() => void) | undefined;
   let revoked = false;
+  let clearVersionAtStop = -1;
   const release = (stopped = false) => {
     unsubscribe?.();
     unsubscribe = undefined;
@@ -53,6 +58,10 @@ export function beginManualRun(tab?: FileTab, debug = false): ManualRunSession |
     tabId: tab?.id ?? null,
     startedAt: claimedAt,
     isCurrent: () => !revoked && useResultStore.getState().manualRunSession === session,
+    acceptsLateOutput: () =>
+      revoked &&
+      latestSession === session &&
+      useConsoleStore.getState().clearVersion === clearVersionAtStop,
     onCancel: stop => {
       if (session.isCurrent()) cancellations.add(stop);
       return () => {
@@ -65,6 +74,7 @@ export function beginManualRun(tab?: FileTab, debug = false): ManualRunSession |
       // its pending promise synchronously. Never dynamically import a global
       // stop function that could instead target the next run.
       revoked = true;
+      clearVersionAtStop = useConsoleStore.getState().clearVersion;
       if (tab) useEditorStore.getState().setTabExecutionState(tab.id, 'idle');
       const message = i18next.t('runner.stopped.message');
       useConsoleStore.getState().addEntry({ type: 'warn', content: message });
@@ -85,6 +95,7 @@ export function beginManualRun(tab?: FileTab, debug = false): ManualRunSession |
       release();
     },
   };
+  latestSession = session;
   useResultStore.setState({
     manualRunSession: session,
     isManualRunning: true,

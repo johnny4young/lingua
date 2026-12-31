@@ -117,22 +117,6 @@ describe('native DAP startup ownership', () => {
     } finally { s.terminate(true); }
   });
 
-  it('resumes a program that the adapter halted only to set breakpoints', async () => {
-    const a = adapter();
-    const s = session(async () => a.value);
-    try {
-      await s.start([3]);
-      const continued = s.command('continue');
-      await new Promise(resolve => setTimeout(resolve, 5));
-      a.client.request.mockClear();
-      await s.setBreakpoints([3]);
-      a.emit({ seq: 2, type: 'event', event: 'stopped', body: { threadId: 4, reason: 'pause' } });
-      expect(a.client.request).toHaveBeenLastCalledWith('continue', { threadId: 4 }, expect.any(Number));
-      a.emit({ seq: 3, type: 'event', event: 'stopped', body: { threadId: 1, reason: 'breakpoint' } });
-      await expect(continued).resolves.toMatchObject({ kind: 'stopped', reason: 'breakpoint' });
-    } finally { s.terminate(true); }
-  });
-
   it('keeps only the end of a long output', async () => {
     const a = adapter();
     const s = new NativeDapSession({ runtimeName: 'Fixture', adapterID: 'fixture', scriptPath: '/fixture/main', cwd: '/fixture', env: {}, launchArguments: {}, startAdapter: async () => a.value, maxOutputBytes: 10 });
