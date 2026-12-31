@@ -1237,7 +1237,7 @@ impl SqlService {
                 });
             }
             let real_path = fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
-            let driver = SqliteDriver::new(real_path, false);
+            let mut driver = SqliteDriver::new(real_path, false);
             let detail_req = SqlIntrospectRequest::Detail {
                 schema: schema.to_string(),
                 name: table_name.to_string(),
@@ -1268,8 +1268,8 @@ impl SqlService {
                 return json!({ "ok": false, "reason": "invalid" });
             }
             let stmts = build_row_edit_statements(&table, &changes);
-            // The connection's own open result would hold a lock against the edit.
-            self.runs.close_results(conn_id);
+            let turn = self.runs.begin_edit(conn_id);
+            driver.lock_wait = turn.lock_wait;
             let deadline = Instant::now() + Duration::from_millis(ROW_EDIT_BUDGET_MS);
             return match driver.apply_edits(&stmts, deadline) {
                 Ok(applied) => json!({ "ok": true, "applied": applied }),
@@ -1898,7 +1898,7 @@ fn same_connection_target(prev: &Value, next: &Map<String, Value>) -> bool {
 #[derive(Default)]
 struct StoredConnections {
     listed: Vec<Value>,
-    /// Entries this build cannot read. They stay in the file as they are, and never run.
+    /// Entries this build cannot read. They stay in the file without passwords, and never run.
     unlisted: Vec<Value>,
 }
 
@@ -1917,7 +1917,7 @@ fn read_connections(user_data_dir: &Path) -> Result<Option<StoredConnections>, S
             for item in arr {
                 match read_connection(&item) {
                     Some(conn) => stored.listed.push(conn),
-                    None => stored.unlisted.push(item),
+                    None => stored.unlisted.push(without_plain_secrets(item)),
                 }
             }
             // An id names one connection: the listed one, which a delete also takes away.
@@ -1927,6 +1927,20 @@ fn read_connections(user_data_dir: &Path) -> Result<Option<StoredConnections>, S
             stored
         });
     Ok(parsed)
+}
+
+/// A listed connection never keeps a password in the file, so no other entry may.
+fn without_plain_secrets(item: Value) -> Value {
+    const PLAIN_SECRETS: [&str; 3] = ["password", "sshPassword", "passphrase"];
+    match item {
+        Value::Object(fields) => fields
+            .into_iter()
+            .filter(|(name, _)| !PLAIN_SECRETS.contains(&name.as_str()))
+            .map(|(name, value)| (name, without_plain_secrets(value)))
+            .collect(),
+        Value::Array(items) => items.into_iter().map(without_plain_secrets).collect(),
+        other => other,
+    }
 }
 
 fn read_connection(item: &Value) -> Option<Value> {
@@ -3318,14 +3332,20 @@ Match host other
     fn stored_connections_this_build_cannot_read_stay_in_the_file() {
         let user_data = env::temp_dir().join(format!("lingua-sql-kept-{}", generate_uuid_v4()));
         fs::create_dir_all(&user_data).unwrap();
-        let newer = json!({ "id": "c_new", "engine": "oracle", "name": "Newer", "password": "in-file",
+        let newer = json!({ "id": "c_new", "engine": "oracle", "name": "Newer", "passwordMode": "keychain",
+            "ssh": { "host": "bastion.example.com" },
             "secretIds": { "database": "db.c_new.database.k" }, "extra": { "a": [1, null] } });
+        let mut with_secrets = newer.clone();
+        for name in ["password", "sshPassword"] {
+            with_secrets[name] = json!("typed");
+        }
+        with_secrets["ssh"]["passphrase"] = json!("typed");
         let odd = json!("not a record");
         let file = user_data.join(CONNECTIONS_FILE);
         let twin = json!({ "id": "c_ok", "engine": "oracle", "name": "Twin" });
         let mut listed = postgres("Listed");
         listed["id"] = json!("c_ok");
-        let stored = json!({ "version": 1, "connections": [newer, listed, twin, odd] });
+        let stored = json!({ "version": 1, "connections": [with_secrets, listed, twin, odd] });
         fs::write(&file, stored.to_string()).unwrap();
         let on_disk = || {
             let text = fs::read_to_string(&file).unwrap();

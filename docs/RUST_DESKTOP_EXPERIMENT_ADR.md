@@ -98,16 +98,21 @@ Known gaps against the Electron app:
 
 Deliberate differences from the Electron app in SQLite connections:
 
-- A row edit first closes the connection's open paged result, because its read
-  lock can make the edit fail with `database is locked`. Paging that result
-  afterwards reports it as closed. A transaction the user opened stays open.
-- `affectedRows` is 0 for a statement that changes no rows, such as
-  `CREATE TABLE`. Electron passes on the count SQLite kept from the previous
+- A row edit first closes the connection's own open read result, because its
+  read lock can make the edit fail with `database is locked`. Paging that result
+  afterwards reports it as closed, also for a copy to a local table that was
+  reading it. Rows returned by a write and forced read-only reads stay open.
+  Inside a transaction the user opened, nothing is closed and the edit fails at
+  once if that transaction holds a lock.
+- `affectedRows` is 0 for anything but `INSERT`, `UPDATE`, `DELETE` and
+  `REPLACE`. Electron passes on the count SQLite kept from the previous
   statement.
 - Saved connections that fail validation stay in the file when another one is
-  saved, imported or deleted, so a file written by a newer build loses nothing.
-  They are never listed or run. If one repeats the id of a listed connection,
-  the listed one wins and the repeated entry goes at the next write.
+  saved, imported or deleted, so an entry this build cannot read is not erased.
+  They are never listed or run, and one that repeats the id of a listed
+  connection goes at the next write. Their fields are kept except plaintext
+  `password`, `sshPassword` and `passphrase`; integers beyond 64 bits lose
+  precision. Valid entries are still rebuilt from the fields this build knows.
 
 ## Before a promotion decision
 
