@@ -6,6 +6,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
+use std::rc::Rc;
 
 use serde_json::{Map, Value, json};
 use url::Url;
@@ -80,21 +81,101 @@ pub fn sibling_file(source: &str, picked: &Path) -> Option<PathBuf> {
     }
 }
 
+fn strip_ascii_prefix_ignore_case<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
+    let bytes = s.as_bytes();
+    if bytes.len() >= prefix.len() && bytes[..prefix.len()].eq_ignore_ascii_case(prefix.as_bytes())
+    {
+        Some(&s[prefix.len()..])
+    } else {
+        None
+    }
+}
+
+/// Normalizes a path for client-file allowlist matching: strips Windows verbatim
+/// drive prefixes (`\\?\C:\...`) while refusing UNC shares (`\\?\UNC\...`).
+fn normalize_client_path(path: &Path) -> Option<Vec<String>> {
+    let raw = path.to_string_lossy();
+    let stripped = if let Some(rest) = strip_ascii_prefix_ignore_case(&raw, r"\\?\") {
+        if strip_ascii_prefix_ignore_case(rest, r"UNC\").is_some() {
+            return None;
+        }
+        let b = rest.as_bytes();
+        if b.len() >= 3
+            && b[0].is_ascii_alphabetic()
+            && b[1] == b':'
+            && matches!(b[2], b'\\' | b'/')
+        {
+            rest
+        } else {
+            return None;
+        }
+    } else if raw.starts_with(r"\\") || raw.starts_with("//") {
+        return None;
+    } else {
+        raw.as_ref()
+    };
+
+    // Handle Windows drive-letter paths identically on all platforms (including unit tests).
+    let b = stripped.as_bytes();
+    if b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && matches!(b[2], b'\\' | b'/') {
+        let mut parts = vec![format!("{}:", (b[0] as char).to_ascii_lowercase())];
+        for seg in stripped[3..].split(['\\', '/']) {
+            if seg.is_empty() || seg == "." {
+                continue;
+            }
+            if seg == ".." {
+                if parts.len() > 1 {
+                    parts.pop();
+                }
+            } else {
+                parts.push(seg.to_string());
+            }
+        }
+        return Some(parts);
+    }
+
+    let mut parts = Vec::new();
+    for comp in Path::new(stripped).components() {
+        match comp {
+            Component::RootDir => parts.clear(),
+            Component::CurDir => {}
+            Component::ParentDir => {
+                parts.pop();
+            }
+            Component::Normal(s) => parts.push(s.to_string_lossy().into_owned()),
+            Component::Prefix(p) => parts.push(p.as_os_str().to_string_lossy().into_owned()),
+        }
+    }
+    Some(parts)
+}
+
 /// Whether `file` inside an `app-data` folder is an exact connection file belonging to `source`.
 pub fn is_client_file(source: &str, file: &Path, home: &Path) -> bool {
-    let Ok(rel) = file.strip_prefix(home) else {
+    let (Some(file_parts), Some(home_parts)) =
+        (normalize_client_path(file), normalize_client_path(home))
+    else {
         return false;
     };
-    let parts: Vec<String> = rel
-        .components()
-        .filter_map(|c| match c {
-            Component::Normal(s) => Some(s.to_string_lossy().into_owned()),
-            _ => None,
-        })
-        .collect();
-    if parts.len() != rel.components().count() {
+    if file_parts.len() <= home_parts.len() {
         return false;
     }
+    let is_windows_drive = file_parts
+        .first()
+        .is_some_and(|p| p.len() == 2 && p.as_bytes()[1] == b':');
+    let prefix_matches = home_parts.iter().zip(file_parts.iter()).all(|(h, f)| {
+        if is_windows_drive {
+            h.eq_ignore_ascii_case(f)
+        } else {
+            h == f
+        }
+    });
+    if !prefix_matches {
+        return false;
+    }
+    let parts: Vec<&str> = file_parts[home_parts.len()..]
+        .iter()
+        .map(String::as_str)
+        .collect();
     let is_ide_seg = |s: &str| {
         !s.is_empty()
             && s.len() <= 64
@@ -107,26 +188,20 @@ pub fn is_client_file(source: &str, file: &Path, home: &Path) -> bool {
                 && parts[0] == "Library"
                 && parts[1] == "Application Support"
                 && matches!(
-                    parts[2].as_str(),
+                    parts[2],
                     "com.tinyapp.TablePlus" | "com.tinyapp.TablePlus-setapp"
                 )
                 && parts[3] == "Data"
-                && matches!(
-                    parts[4].as_str(),
-                    "Connections.plist" | "ConnectionGroups.plist"
-                )
+                && matches!(parts[4], "Connections.plist" | "ConnectionGroups.plist")
         }
         "datagrip" => {
             parts.len() == 6
                 && ((parts[0] == "Library" && parts[1] == "Application Support")
                     || (parts[0] == "AppData" && parts[1] == "Roaming"))
                 && parts[2] == "JetBrains"
-                && is_ide_seg(&parts[3])
+                && is_ide_seg(parts[3])
                 && parts[4] == "options"
-                && matches!(
-                    parts[5].as_str(),
-                    "dataSources.xml" | "dataSources.local.xml"
-                )
+                && matches!(parts[5], "dataSources.xml" | "dataSources.local.xml")
         }
         "dbeaver" => {
             parts.len() == 7
@@ -134,7 +209,7 @@ pub fn is_client_file(source: &str, file: &Path, home: &Path) -> bool {
                 && parts[1] == "Roaming"
                 && parts[2] == "DBeaverData"
                 && parts[3] == "workspace6"
-                && is_ide_seg(&parts[4])
+                && is_ide_seg(parts[4])
                 && parts[5] == ".dbeaver"
                 && parts[6].starts_with("data-sources")
                 && parts[6].ends_with(".json")
@@ -216,7 +291,7 @@ pub fn import_candidates(
 
 // --------------------------------------------------- Connection URL parser
 
-fn is_absolute_local_path(value: &str) -> bool {
+pub(crate) fn is_absolute_local_path(value: &str) -> bool {
     if value.starts_with("//") || value.starts_with("\\\\") {
         return false;
     }
@@ -275,6 +350,14 @@ fn default_port_for(engine: &str, ssl_mode: &str) -> u16 {
         "sqlserver" => 1433,
         "clickhouse" => 8443,
         _ => 443,
+    }
+}
+
+fn client_default_port(engine: &str) -> u16 {
+    if engine == "clickhouse" {
+        8123
+    } else {
+        default_port_for(engine, "prefer")
     }
 }
 
@@ -605,18 +688,14 @@ fn parse_sqlserver_properties(input: &str) -> Option<Map<String, Value>> {
 
 pub fn draft_from_jdbc_url(raw: &str) -> Option<Map<String, Value>> {
     let trimmed = raw.trim();
-    let without_jdbc = if trimmed.len() >= 5 && trimmed[..5].eq_ignore_ascii_case("jdbc:") {
-        &trimmed[5..]
-    } else {
-        trimmed
-    };
+    let without_jdbc = strip_ascii_prefix_ignore_case(trimmed, "jdbc:").unwrap_or(trimmed);
     let head = without_jdbc.split(';').next().unwrap_or("");
     let colon = head.find(':')?;
     let scheme = head[..colon].to_ascii_lowercase();
     if scheme == "sqlite" || scheme == "duckdb" {
         let mut path_part = &head[colon + 1..];
-        if path_part.len() >= 5 && path_part[..5].eq_ignore_ascii_case("file:") {
-            path_part = &path_part[5..];
+        if let Some(rest) = strip_ascii_prefix_ignore_case(path_part, "file:") {
+            path_part = rest;
         }
         let path_clean = path_part.split('?').next().unwrap_or("");
         return parse_connection_url(&format!("{scheme}:{path_clean}"));
@@ -754,8 +833,8 @@ pub fn env_candidates(text: &str, file: &str) -> (Vec<ImportCandidate>, usize) {
             continue;
         }
         let raw_val = parse_env_value(&line[eq + 1..]);
-        let normalized = if raw_val.len() >= 8 && raw_val[..8].eq_ignore_ascii_case("mariadb:") {
-            format!("mysql:{}", &raw_val[8..])
+        let normalized = if let Some(rest) = strip_ascii_prefix_ignore_case(&raw_val, "mariadb:") {
+            format!("mysql:{rest}")
         } else {
             raw_val
         };
@@ -1011,12 +1090,10 @@ pub fn dbeaver_candidates(text: &str) -> Option<(Vec<ImportCandidate>, usize)> {
         if matches!(engine, "sqlite" | "duckdb") {
             let db_path = non_var_str(cfg.get("database")).or_else(|| {
                 non_var_str(cfg.get("url")).map(|u| {
-                    let lower = u.to_ascii_lowercase();
-                    if lower.starts_with("jdbc:sqlite:") || lower.starts_with("jdbc:duckdb:") {
-                        u[12..].to_string()
-                    } else {
-                        u
-                    }
+                    strip_ascii_prefix_ignore_case(&u, "jdbc:sqlite:")
+                        .or_else(|| strip_ascii_prefix_ignore_case(&u, "jdbc:duckdb:"))
+                        .map(str::to_string)
+                        .unwrap_or(u)
                 })
             });
             let Some(p) = db_path.filter(|p| is_absolute_local_path(p)) else {
@@ -1032,8 +1109,8 @@ pub fn dbeaver_candidates(text: &str) -> Option<(Vec<ImportCandidate>, usize)> {
             };
             let user = dbeaver_user(cfg);
             if let Some(host) = non_var_str(cfg.get("host")) {
-                let port = port_from_json(cfg.get("port"))
-                    .unwrap_or_else(|| default_port_for(engine, "prefer"));
+                let port =
+                    port_from_json(cfg.get("port")).unwrap_or_else(|| client_default_port(engine));
                 draft.insert("host".into(), json!(host));
                 draft.insert("port".into(), json!(port));
                 if let Some(db) = non_var_str(cfg.get("database")) {
@@ -1075,39 +1152,43 @@ pub fn dbeaver_candidates(text: &str) -> Option<(Vec<ImportCandidate>, usize)> {
 // ------------------------------------------------------- DataGrip importer
 
 fn xml_unescape(text: &str) -> String {
+    let bytes = text.as_bytes();
     let mut out = String::with_capacity(text.len());
     let mut i = 0;
     while let Some(amp) = text[i..].find('&') {
         out.push_str(&text[i..i + amp]);
         let start = i + amp;
-        if let Some(semi) = text[start..].find(';') {
-            let entity = &text[start + 1..start + semi];
-            let decoded = match entity.to_ascii_lowercase().as_str() {
-                "amp" => Some("&".to_string()),
-                "lt" => Some("<".to_string()),
-                "gt" => Some(">".to_string()),
-                "quot" => Some("\"".to_string()),
-                "apos" => Some("'".to_string()),
-                other => {
-                    if let Some(hex) = other.strip_prefix("#x") {
-                        u32::from_str_radix(hex, 16)
-                            .ok()
-                            .and_then(char::from_u32)
-                            .map(|c| c.to_string())
-                    } else if let Some(dec) = other.strip_prefix('#') {
-                        dec.parse::<u32>()
-                            .ok()
-                            .and_then(char::from_u32)
-                            .map(|c| c.to_string())
-                    } else {
-                        None
+        let search_end = (start + 1 + 12).min(bytes.len());
+        if let Some(rel_semi) = bytes[start + 1..search_end].iter().position(|&b| b == b';') {
+            let entity = &text[start + 1..start + 1 + rel_semi];
+            if entity.is_ascii() {
+                let decoded = match entity.to_ascii_lowercase().as_str() {
+                    "amp" => Some("&".to_string()),
+                    "lt" => Some("<".to_string()),
+                    "gt" => Some(">".to_string()),
+                    "quot" => Some("\"".to_string()),
+                    "apos" => Some("'".to_string()),
+                    other => {
+                        if let Some(hex) = other.strip_prefix("#x") {
+                            u32::from_str_radix(hex, 16)
+                                .ok()
+                                .and_then(char::from_u32)
+                                .map(|c| c.to_string())
+                        } else if let Some(dec) = other.strip_prefix('#') {
+                            dec.parse::<u32>()
+                                .ok()
+                                .and_then(char::from_u32)
+                                .map(|c| c.to_string())
+                        } else {
+                            None
+                        }
                     }
+                };
+                if let Some(rep) = decoded {
+                    out.push_str(&rep);
+                    i = start + 1 + rel_semi + 1;
+                    continue;
                 }
-            };
-            if let Some(rep) = decoded {
-                out.push_str(&rep);
-                i = start + semi + 1;
-                continue;
             }
         }
         out.push('&');
@@ -1304,12 +1385,12 @@ pub enum PlistValue {
     Number(f64),
     Bool(bool),
     Null,
-    Array(Vec<PlistValue>),
-    Dict(HashMap<String, PlistValue>),
+    Array(Vec<Rc<PlistValue>>),
+    Dict(HashMap<String, Rc<PlistValue>>),
 }
 
 impl PlistValue {
-    fn as_dict(&self) -> Option<&HashMap<String, PlistValue>> {
+    fn as_dict(&self) -> Option<&HashMap<String, Rc<PlistValue>>> {
         match self {
             Self::Dict(d) => Some(d),
             _ => None,
@@ -1339,7 +1420,7 @@ impl PlistValue {
     }
 }
 
-pub fn parse_plist(data: &[u8]) -> Option<PlistValue> {
+pub fn parse_plist(data: &[u8]) -> Option<Rc<PlistValue>> {
     if data.starts_with(b"bplist00") {
         return if data.len() > 40 {
             parse_binary_plist(data)
@@ -1421,7 +1502,7 @@ fn tokenize_xml_plist(text: &str) -> Option<Vec<XmlTok>> {
     Some(tokens)
 }
 
-fn parse_xml_plist(text: &str) -> Option<PlistValue> {
+fn parse_xml_plist(text: &str) -> Option<Rc<PlistValue>> {
     let tokens = tokenize_xml_plist(text)?;
     let start = tokens.iter().position(|t| {
         matches!(
@@ -1437,7 +1518,11 @@ fn parse_xml_plist(text: &str) -> Option<PlistValue> {
     parse_xml_plist_value(&tokens, &mut idx, 0)
 }
 
-fn parse_xml_plist_value(tokens: &[XmlTok], idx: &mut usize, depth: usize) -> Option<PlistValue> {
+fn parse_xml_plist_value(
+    tokens: &[XmlTok],
+    idx: &mut usize,
+    depth: usize,
+) -> Option<Rc<PlistValue>> {
     if depth > 64 {
         return None;
     }
@@ -1453,14 +1538,14 @@ fn parse_xml_plist_value(tokens: &[XmlTok], idx: &mut usize, depth: usize) -> Op
     let tag = name.as_str();
     *idx += 1;
     if *empty {
-        return Some(match tag {
+        return Some(Rc::new(match tag {
             "true" => PlistValue::Bool(true),
             "false" => PlistValue::Bool(false),
             "array" => PlistValue::Array(Vec::new()),
             "dict" => PlistValue::Dict(HashMap::new()),
             "string" => PlistValue::String(String::new()),
             _ => PlistValue::Null,
-        });
+        }));
     }
     if tag == "array" || tag == "dict" {
         let mut list = Vec::new();
@@ -1476,23 +1561,23 @@ fn parse_xml_plist_value(tokens: &[XmlTok], idx: &mut usize, depth: usize) -> Op
                     ..
                 } if close_name == tag => {
                     *idx += 1;
-                    return Some(if tag == "array" {
+                    return Some(Rc::new(if tag == "array" {
                         PlistValue::Array(list)
                     } else {
                         PlistValue::Dict(dict)
-                    });
+                    }));
                 }
                 _ => {
                     if tag == "array" {
                         list.push(parse_xml_plist_value(tokens, idx, depth + 1)?);
                     } else {
-                        let PlistValue::String(k) = parse_xml_plist_value(tokens, idx, depth + 1)?
-                        else {
+                        let key_val = parse_xml_plist_value(tokens, idx, depth + 1)?;
+                        let PlistValue::String(k) = key_val.as_ref() else {
                             return None;
                         };
                         let v = parse_xml_plist_value(tokens, idx, depth + 1)?;
                         if k != "__proto__" {
-                            dict.insert(k, v);
+                            dict.insert(k.clone(), v);
                         }
                     }
                 }
@@ -1518,11 +1603,11 @@ fn parse_xml_plist_value(tokens: &[XmlTok], idx: &mut usize, depth: usize) -> Op
         }
         _ => return None,
     }
-    Some(match tag {
+    Some(Rc::new(match tag {
         "string" | "key" => PlistValue::String(text),
         "integer" | "real" => PlistValue::Number(text.trim().parse::<f64>().ok()?),
         _ => PlistValue::Null,
-    })
+    }))
 }
 
 fn read_be_uint(data: &[u8], at: usize, size: usize) -> Option<usize> {
@@ -1536,7 +1621,7 @@ fn read_be_uint(data: &[u8], at: usize, size: usize) -> Option<usize> {
     usize::try_from(val).ok()
 }
 
-fn parse_binary_plist(data: &[u8]) -> Option<PlistValue> {
+fn parse_binary_plist(data: &[u8]) -> Option<Rc<PlistValue>> {
     if data.len() < 40 {
         return None;
     }
@@ -1554,7 +1639,7 @@ fn parse_binary_plist(data: &[u8]) -> Option<PlistValue> {
         return None;
     }
     let mut seen = Vec::new();
-    let mut built: HashMap<usize, PlistValue> = HashMap::new();
+    let mut built: HashMap<usize, Rc<PlistValue>> = HashMap::new();
     read_bplist_object(
         data,
         offset_size,
@@ -1576,10 +1661,10 @@ fn read_bplist_object(
     table_at: usize,
     obj_ref: usize,
     seen: &mut Vec<usize>,
-    built: &mut HashMap<usize, PlistValue>,
-) -> Option<PlistValue> {
+    built: &mut HashMap<usize, Rc<PlistValue>>,
+) -> Option<Rc<PlistValue>> {
     if let Some(existing) = built.get(&obj_ref) {
-        return Some(existing.clone());
+        return Some(Rc::clone(existing));
     }
     if obj_ref >= count || seen.len() > 64 || seen.contains(&obj_ref) {
         return None;
@@ -1676,7 +1761,7 @@ fn read_bplist_object(
                                 seen,
                                 built,
                             )?;
-                            if let PlistValue::String(k) = key {
+                            if let PlistValue::String(k) = key.as_ref() {
                                 let val = read_bplist_object(
                                     data,
                                     offset_size,
@@ -1688,7 +1773,7 @@ fn read_bplist_object(
                                     built,
                                 )?;
                                 if k != "__proto__" {
-                                    dict.insert(k, val);
+                                    dict.insert(k.clone(), val);
                                 }
                             }
                         }
@@ -1700,10 +1785,11 @@ fn read_bplist_object(
         }
     };
     seen.pop();
-    if let Some(ref v) = result {
-        built.insert(obj_ref, v.clone());
-    }
-    result
+    result.map(|v| {
+        let rc = Rc::new(v);
+        built.insert(obj_ref, Rc::clone(&rc));
+        rc
+    })
 }
 
 // ------------------------------------------------------ TablePlus importer
@@ -1723,8 +1809,8 @@ fn tableplus_key_path(name: Option<&str>, home: &Path) -> Option<String> {
     }
 }
 
-fn tableplus_ssl(entry: &HashMap<String, PlistValue>, driver: &str) -> Value {
-    let index = match entry.get("tLSMode") {
+fn tableplus_ssl(entry: &HashMap<String, Rc<PlistValue>>, driver: &str) -> Value {
+    let index = match entry.get("tLSMode").map(Rc::as_ref) {
         Some(PlistValue::Number(n)) if *n >= 0.0 => *n as usize,
         _ => 0,
     };
@@ -1744,10 +1830,11 @@ fn tableplus_ssl(entry: &HashMap<String, PlistValue>, driver: &str) -> Value {
     let mode = table.get(index).copied().unwrap_or("prefer");
     let mut ssl = Map::new();
     ssl.insert("mode".into(), json!(mode));
-    if let Some(PlistValue::Array(paths)) = entry.get("TlsKeyPaths") {
+    if let Some(PlistValue::Array(paths)) = entry.get("TlsKeyPaths").map(Rc::as_ref) {
         let abs_at = |i: usize| {
             paths
                 .get(i)
+                .map(Rc::as_ref)
                 .and_then(PlistValue::as_str_trimmed)
                 .filter(|p| is_absolute_local_path(p))
         };
@@ -1764,21 +1851,34 @@ fn tableplus_ssl(entry: &HashMap<String, PlistValue>, driver: &str) -> Value {
     Value::Object(ssl)
 }
 
-fn tableplus_ssh(entry: &HashMap<String, PlistValue>, home: &Path) -> Result<Option<Value>, ()> {
-    if !entry.get("isOverSSH").is_some_and(PlistValue::as_flag) {
+fn tableplus_ssh(
+    entry: &HashMap<String, Rc<PlistValue>>,
+    home: &Path,
+) -> Result<Option<Value>, ()> {
+    if !entry
+        .get("isOverSSH")
+        .map(Rc::as_ref)
+        .is_some_and(PlistValue::as_flag)
+    {
         return Ok(None);
     }
     let Some(host) = entry
         .get("ServerAddress")
+        .map(Rc::as_ref)
         .and_then(PlistValue::as_str_trimmed)
     else {
         return Err(());
     };
-    let Some(user) = entry.get("ServerUser").and_then(PlistValue::as_str_trimmed) else {
+    let Some(user) = entry
+        .get("ServerUser")
+        .map(Rc::as_ref)
+        .and_then(PlistValue::as_str_trimmed)
+    else {
         return Err(());
     };
     let port = entry
         .get("ServerPort")
+        .map(Rc::as_ref)
         .and_then(PlistValue::as_str_trimmed)
         .and_then(|s| s.parse::<u16>().ok())
         .filter(|&p| p > 0)
@@ -1786,10 +1886,12 @@ fn tableplus_ssh(entry: &HashMap<String, PlistValue>, home: &Path) -> Result<Opt
 
     if entry
         .get("isUsePrivateKey")
+        .map(Rc::as_ref)
         .is_some_and(PlistValue::as_flag)
     {
         let key_name = entry
             .get("ServerPrivateKeyName")
+            .map(Rc::as_ref)
             .and_then(PlistValue::as_str_trimmed);
         let Some(file) = tableplus_key_path(key_name.as_deref(), home) else {
             return Err(());
@@ -1803,7 +1905,7 @@ fn tableplus_ssh(entry: &HashMap<String, PlistValue>, home: &Path) -> Result<Opt
             "secretMode": "none",
         })));
     }
-    let pw_none = matches!(entry.get("ServerPasswordMode"), Some(PlistValue::Number(n)) if (*n - 2.0).abs() < f64::EPSILON);
+    let pw_none = matches!(entry.get("ServerPasswordMode").map(Rc::as_ref), Some(PlistValue::Number(n)) if (*n - 2.0).abs() < f64::EPSILON);
     Ok(Some(json!({
         "host": host,
         "port": port,
@@ -1818,7 +1920,8 @@ pub fn tableplus_candidates(
     groups: Option<&[u8]>,
     home: &Path,
 ) -> Option<(Vec<ImportCandidate>, usize)> {
-    let PlistValue::Array(items) = parse_plist(data)? else {
+    let root = parse_plist(data)?;
+    let PlistValue::Array(items) = root.as_ref() else {
         return None;
     };
     if !items.iter().all(|v| {
@@ -1828,12 +1931,18 @@ pub fn tableplus_candidates(
         return None;
     }
     let mut group_names: HashMap<String, String> = HashMap::new();
-    if let Some(PlistValue::Array(g_arr)) = groups.and_then(parse_plist) {
+    if let Some(groups_root) = groups.and_then(parse_plist)
+        && let PlistValue::Array(g_arr) = groups_root.as_ref()
+    {
         for g in g_arr {
             if let Some(d) = g.as_dict()
                 && let (Some(id), Some(name)) = (
-                    d.get("ID").and_then(PlistValue::as_str_trimmed),
-                    d.get("Name").and_then(PlistValue::as_str_trimmed),
+                    d.get("ID")
+                        .map(Rc::as_ref)
+                        .and_then(PlistValue::as_str_trimmed),
+                    d.get("Name")
+                        .map(Rc::as_ref)
+                        .and_then(PlistValue::as_str_trimmed),
                 )
             {
                 group_names.insert(id, name);
@@ -1850,6 +1959,7 @@ pub fn tableplus_candidates(
         };
         let driver = entry
             .get("Driver")
+            .map(Rc::as_ref)
             .and_then(PlistValue::as_str_trimmed)
             .map(|s| s.to_ascii_lowercase())
             .unwrap_or_default();
@@ -1868,6 +1978,7 @@ pub fn tableplus_candidates(
         };
         let Some(name_raw) = entry
             .get("ConnectionName")
+            .map(Rc::as_ref)
             .and_then(PlistValue::as_str_trimmed)
         else {
             skipped += 1;
@@ -1880,6 +1991,7 @@ pub fn tableplus_candidates(
         let name = &name_raw[..name_raw.floor_char_boundary(name_raw.len().min(80))];
         let env = entry
             .get("Enviroment")
+            .map(Rc::as_ref)
             .and_then(PlistValue::as_str_trimmed)
             .and_then(|e| match e.to_ascii_lowercase().as_str() {
                 "local" | "development" => Some("dev"),
@@ -1889,6 +2001,7 @@ pub fn tableplus_candidates(
             });
         let group = entry
             .get("GroupID")
+            .map(Rc::as_ref)
             .and_then(PlistValue::as_str_trimmed)
             .and_then(|gid| group_names.get(&gid))
             .map(|g| g[..g.floor_char_boundary(g.len().min(60))].to_string());
@@ -1907,6 +2020,7 @@ pub fn tableplus_candidates(
         if matches!(engine, "sqlite" | "duckdb") {
             let Some(file) = entry
                 .get("DatabasePath")
+                .map(Rc::as_ref)
                 .and_then(PlistValue::as_str_trimmed)
                 .filter(|p| is_absolute_local_path(p))
             else {
@@ -1918,6 +2032,7 @@ pub fn tableplus_candidates(
         } else {
             let Some(host) = entry
                 .get("DatabaseHost")
+                .map(Rc::as_ref)
                 .and_then(PlistValue::as_str_trimmed)
             else {
                 skipped += 1;
@@ -1929,26 +2044,29 @@ pub fn tableplus_candidates(
             };
             let port = entry
                 .get("DatabasePort")
+                .map(Rc::as_ref)
                 .and_then(PlistValue::as_str_trimmed)
                 .and_then(|s| s.parse::<u16>().ok())
                 .filter(|&p| p > 0)
-                .unwrap_or_else(|| default_port_for(engine, "prefer"));
+                .unwrap_or_else(|| client_default_port(engine));
             draft.insert("host".into(), json!(host));
             draft.insert("port".into(), json!(port));
             if let Some(db) = entry
                 .get("DatabaseName")
+                .map(Rc::as_ref)
                 .and_then(PlistValue::as_str_trimmed)
             {
                 draft.insert("database".into(), json!(db));
             }
             if let Some(u) = entry
                 .get("DatabaseUser")
+                .map(Rc::as_ref)
                 .and_then(PlistValue::as_str_trimmed)
             {
                 draft.insert("user".into(), json!(u));
             }
             draft.insert("ssl".into(), tableplus_ssl(entry, &driver));
-            let pw_none = matches!(entry.get("DatabasePasswordMode"), Some(PlistValue::Number(n)) if (*n - 2.0).abs() < f64::EPSILON);
+            let pw_none = matches!(entry.get("DatabasePasswordMode").map(Rc::as_ref), Some(PlistValue::Number(n)) if (*n - 2.0).abs() < f64::EPSILON);
             draft.insert(
                 "passwordMode".into(),
                 json!(if pw_none { "none" } else { "keychain" }),
@@ -2148,5 +2266,109 @@ DB_BROKEN_URL=http://not-a-db.example.com
         assert_eq!(found[0].draft["name"], "BinPG");
         assert_eq!(found[0].draft["engine"], "postgres");
         assert_eq!(found[0].draft["host"], "pg.bin");
+    }
+
+    fn build_bplist_dag(levels: usize) -> Vec<u8> {
+        let mut buf: Vec<u8> = b"bplist00".to_vec();
+        let mut offsets: Vec<u16> = Vec::new();
+        for i in 0..levels {
+            offsets.push(buf.len() as u16);
+            let child = (i + 1) as u8;
+            buf.extend_from_slice(&[0xa2, child, child]);
+        }
+        offsets.push(buf.len() as u16);
+        buf.extend_from_slice(&[0x51, b'x']);
+        let table_at = buf.len() as u64;
+        let count = offsets.len() as u64;
+        for off in offsets {
+            buf.extend_from_slice(&off.to_be_bytes());
+        }
+        buf.extend_from_slice(&[0u8; 6]);
+        buf.push(2); // offset_size
+        buf.push(1); // ref_size
+        buf.extend_from_slice(&count.to_be_bytes());
+        buf.extend_from_slice(&0u64.to_be_bytes());
+        buf.extend_from_slice(&table_at.to_be_bytes());
+        buf
+    }
+
+    #[test]
+    fn binary_plist_dag_does_not_exponentially_expand() {
+        for levels in [22, 50] {
+            let dag = build_bplist_dag(levels);
+            let start = std::time::Instant::now();
+            let parsed = parse_plist(&dag);
+            assert!(parsed.is_some(), "bplist DAG level {levels} failed");
+            assert!(
+                start.elapsed() < std::time::Duration::from_millis(200),
+                "bplist DAG level {levels} took {:?}",
+                start.elapsed()
+            );
+        }
+    }
+
+    #[test]
+    fn utf8_multibyte_urls_and_env_values_do_not_panic() {
+        let (_found, skipped) = env_candidates("DATABASE_URL=aéééé\n", ".env");
+        assert_eq!(skipped, 1);
+        assert!(draft_from_jdbc_url("ééé").is_none());
+        assert!(draft_from_jdbc_url("sqlite:ééé").is_none());
+    }
+
+    #[test]
+    fn xml_unescape_handles_many_ampersands_in_linear_time() {
+        let xml = format!("<plist><string>{}</string></plist>", "&".repeat(120_000));
+        let start = std::time::Instant::now();
+        let parsed = parse_plist(xml.as_bytes());
+        assert!(parsed.is_some());
+        assert!(
+            start.elapsed() < std::time::Duration::from_millis(200),
+            "xml_unescape took {:?}",
+            start.elapsed()
+        );
+    }
+
+    #[test]
+    fn dbeaver_and_tableplus_clickhouse_default_to_port_8123() {
+        let dbeaver = json!({
+            "connections": {
+                "ch1": {
+                    "provider": "clickhouse",
+                    "name": "CH",
+                    "configuration": { "host": "ch.example.com" }
+                }
+            }
+        })
+        .to_string();
+        let (df, _) = dbeaver_candidates(&dbeaver).unwrap();
+        assert_eq!(df[0].draft["port"], 8123);
+
+        let tp = r#"<?xml version="1.0" encoding="UTF-8"?>
+        <plist version="1.0"><array><dict>
+          <key>ConnectionName</key><string>CH</string>
+          <key>Driver</key><string>ClickHouse</string>
+          <key>DatabaseHost</key><string>ch.example.com</string>
+        </dict></array></plist>"#;
+        let (tf, _) = tableplus_candidates(tp.as_bytes(), None, Path::new("/Users/dev")).unwrap();
+        assert_eq!(tf[0].draft["port"], 8123);
+    }
+
+    #[test]
+    fn client_file_allowlist_handles_verbatim_prefix_and_rejects_unc() {
+        let home = Path::new(r"C:\Users\dev");
+        assert!(is_client_file(
+            "datagrip",
+            Path::new(
+                r"\\?\C:\Users\dev\AppData\Roaming\JetBrains\DataGrip2025.1\options\dataSources.xml"
+            ),
+            home
+        ));
+        assert!(!is_client_file(
+            "datagrip",
+            Path::new(
+                r"\\?\UNC\server\share\AppData\Roaming\JetBrains\DataGrip2025.1\options\dataSources.xml"
+            ),
+            home
+        ));
     }
 }

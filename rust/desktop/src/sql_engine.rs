@@ -315,13 +315,93 @@ const REMOTE_READ_LEADS: &[&str] = &[
     "select", "with", "values", "table", "show", "describe", "desc", "explain",
 ];
 
-/// Conservative SQLite/SQL statement classifier mirroring `src/shared/sqlStatements.ts`.
+const TSQL_STATEMENT_KEYWORDS: &[&str] = &[
+    "insert",
+    "update",
+    "delete",
+    "merge",
+    "exec",
+    "execute",
+    "create",
+    "drop",
+    "alter",
+    "truncate",
+    "grant",
+    "revoke",
+    "deny",
+    "kill",
+    "shutdown",
+    "backup",
+    "restore",
+    "dbcc",
+    "commit",
+    "rollback",
+    "save",
+    "begin",
+    "declare",
+    "set",
+    "use",
+    "waitfor",
+    "reconfigure",
+    "checkpoint",
+    "bulk",
+    "into",
+    "receive",
+    "send",
+    "openquery",
+    "openrowset",
+    "opendatasource",
+    "openxml",
+    "writetext",
+    "updatetext",
+];
+
+/// Conservative per-engine statement classifier mirroring `src/shared/sqlStatements.ts`.
 pub fn is_write_sql_statement_on(engine: &str, sql: &str) -> bool {
-    if sql.contains("/*!") || sql.contains("/*M!") {
-        return true;
+    let read = as_server_reads(sql, engine);
+    writes_as_read(engine, sql) || (read != sql && writes_as_read(engine, &read))
+}
+
+fn as_server_reads(sql: &str, engine: &str) -> String {
+    let lf_only = matches!(engine, "mysql" | "clickhouse" | "sqlite" | "libsql" | "d1");
+    let replacement = if lf_only { ' ' } else { '\n' };
+    let bytes = sql.as_bytes();
+    let mut out = String::with_capacity(sql.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'\r' && bytes.get(i + 1) != Some(&b'\n') {
+            out.push(replacement);
+            i += 1;
+        } else {
+            let ch = sql[i..].chars().next().unwrap();
+            out.push(ch);
+            i += ch.len_utf8();
+        }
     }
+    out
+}
+
+fn has_explain_analyze(words: &[String]) -> bool {
+    words.first().map(String::as_str) == Some("explain")
+        && words
+            .iter()
+            .any(|w| matches!(w.as_str(), "analyze" | "analyse"))
+}
+
+fn starts_with_explain(sql: &str) -> bool {
+    let trimmed = sql.trim_start();
+    trimmed.len() >= 8
+        && trimmed.as_bytes()[..7].eq_ignore_ascii_case(b"explain")
+        && trimmed.as_bytes()[7].is_ascii_whitespace()
+}
+
+fn writes_as_read(engine: &str, sql: &str) -> bool {
     match engine {
+        "sqlserver" => !(starts_with_explain(sql) || is_sqlserver_read_batch(sql)),
         "sqlite" | "libsql" | "d1" => {
+            if sql.contains("/*!") || sql.contains("/*M!") {
+                return true;
+            }
             let (code, statements) = strip_sqlite_code(sql);
             if statements != 1 {
                 return true;
@@ -336,37 +416,461 @@ pub fn is_write_sql_statement_on(engine: &str, sql: &str) -> bool {
             if !REMOTE_READ_LEADS.contains(&first.as_str()) {
                 return true;
             }
-            if *first == "explain"
-                && words
-                    .iter()
-                    .any(|w| matches!(w.as_str(), "analyze" | "analyse"))
-            {
+            if has_explain_analyze(&words) {
                 return true;
             }
             words.iter().any(|w| WRITE_KEYWORDS.contains(&w.as_str()))
         }
-        _ => {
-            let (code, statements) = strip_sqlite_code(sql);
-            if statements != 1 {
+        "mysql" => {
+            if sql.contains("/*!") || sql.contains("/*M!") {
+                return true;
+            }
+            const MYSQL_DIALECTS: [Dialect; 3] = [
+                Dialect {
+                    escapes: "'\"",
+                    strings: "'\"",
+                    dash_needs_space: true,
+                    clickhouse: false,
+                },
+                Dialect {
+                    escapes: "'",
+                    strings: "'\"",
+                    dash_needs_space: true,
+                    clickhouse: false,
+                },
+                Dialect {
+                    escapes: "",
+                    strings: "'\"",
+                    dash_needs_space: true,
+                    clickhouse: false,
+                },
+            ];
+            MYSQL_DIALECTS.iter().any(|dialect| {
+                let (code, statements, unclosed) = dialect_scan(sql, dialect);
+                if unclosed || statements != 1 {
+                    return true;
+                }
+                let words = ascii_words(&code);
+                let Some(first) = words.first() else {
+                    return true;
+                };
+                if !REMOTE_READ_LEADS.contains(&first.as_str())
+                    || has_explain_analyze(&words)
+                    || words.iter().any(|w| WRITE_KEYWORDS.contains(&w.as_str()))
+                {
+                    return true;
+                }
+                is_mysql_session_write(&code, &words)
+            })
+        }
+        "clickhouse" => {
+            if sql.contains("/*!") || sql.contains("/*M!") {
+                return true;
+            }
+            let dialect = Dialect {
+                escapes: "'\"`",
+                strings: "'",
+                dash_needs_space: false,
+                clickhouse: true,
+            };
+            let (code, statements, unclosed) = dialect_scan(sql, &dialect);
+            if unclosed || statements != 1 {
                 return true;
             }
             let words = ascii_words(&code);
             let Some(first) = words.first() else {
                 return true;
             };
-            if !REMOTE_READ_LEADS.contains(&first.as_str()) {
+            !REMOTE_READ_LEADS.contains(&first.as_str())
+                || has_explain_analyze(&words)
+                || words.iter().any(|w| WRITE_KEYWORDS.contains(&w.as_str()))
+        }
+        _ => {
+            if sql.contains("/*!") || sql.contains("/*M!") {
                 return true;
             }
-            if *first == "explain"
-                && words
-                    .iter()
-                    .any(|w| matches!(w.as_str(), "analyze" | "analyse"))
-            {
+            let (code, statements, unclosed) = strip_generic_sql_code(sql);
+            if unclosed || statements != 1 {
                 return true;
             }
-            words.iter().any(|w| WRITE_KEYWORDS.contains(&w.as_str()))
+            let words = ascii_words(&code);
+            let Some(first) = words.first() else {
+                return true;
+            };
+            !REMOTE_READ_LEADS.contains(&first.as_str())
+                || has_explain_analyze(&words)
+                || words.iter().any(|w| WRITE_KEYWORDS.contains(&w.as_str()))
         }
     }
+}
+
+struct Dialect {
+    escapes: &'static str,
+    #[allow(dead_code)]
+    strings: &'static str,
+    dash_needs_space: bool,
+    clickhouse: bool,
+}
+
+fn is_mysql_session_write(code: &str, words: &[String]) -> bool {
+    if code.contains(":=") {
+        return true;
+    }
+    if words.iter().any(|w| {
+        matches!(
+            w.as_str(),
+            "get_lock" | "release_lock" | "release_all_locks"
+        )
+    }) {
+        return true;
+    }
+    for pair in words.windows(2) {
+        if pair[0] == "for" && pair[1] == "share" {
+            return true;
+        }
+    }
+    for quad in words.windows(4) {
+        if quad[0] == "lock" && quad[1] == "in" && quad[2] == "share" && quad[3] == "mode" {
+            return true;
+        }
+    }
+    false
+}
+
+fn is_ident_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_' || b == b'$' || b >= 0x80
+}
+
+fn scan_dollar_tag(bytes: &[u8], start: usize, clickhouse_only: bool) -> Option<usize> {
+    if bytes.get(start) != Some(&b'$') {
+        return None;
+    }
+    let mut i = start + 1;
+    while i < bytes.len() && bytes[i] != b'$' {
+        let b = bytes[i];
+        let ok = if clickhouse_only {
+            b.is_ascii_alphanumeric() || b == b'_'
+        } else {
+            let valid_start = i == start + 1;
+            if valid_start {
+                b.is_ascii_alphabetic() || b == b'_' || b >= 0x80
+            } else {
+                b.is_ascii_alphanumeric() || b == b'_' || b >= 0x80
+            }
+        };
+        if !ok {
+            return None;
+        }
+        i += 1;
+    }
+    if bytes.get(i) != Some(&b'$') {
+        return None;
+    }
+    Some(i + 1)
+}
+
+fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    haystack.windows(needle.len()).position(|w| w == needle)
+}
+
+fn dialect_scan(sql: &str, dialect: &Dialect) -> (String, usize, bool) {
+    let bytes = sql.as_bytes();
+    let len = bytes.len();
+    let mut code = String::with_capacity(len);
+    let mut statements = 0usize;
+    let mut piece_has_code = false;
+    let mut unclosed = false;
+    let mut i = 0usize;
+    while i < len {
+        let ch = bytes[i];
+        let next = bytes.get(i + 1).copied();
+        let after = bytes.get(i + 2).copied();
+        let dash_comment = ch == b'-'
+            && next == Some(b'-')
+            && (!dialect.dash_needs_space || after.is_none_or(|b| b <= b' ' || b == 0x7f));
+        if ch == b'#' || dash_comment {
+            i += 1;
+            while i < len && bytes[i] != b'\n' && bytes[i] != b'\r' {
+                i += 1;
+            }
+            code.push(' ');
+        } else if ch == b'/' && next == Some(b'*') {
+            let mut depth = 1usize;
+            i += 2;
+            while i < len && depth > 0 {
+                if dialect.clickhouse && bytes[i] == b'/' && bytes.get(i + 1) == Some(&b'*') {
+                    depth += 1;
+                    i += 2;
+                } else if bytes[i] == b'*' && bytes.get(i + 1) == Some(&b'/') {
+                    depth -= 1;
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+            }
+            if depth > 0 {
+                unclosed = true;
+            }
+            code.push(' ');
+        } else if matches!(ch, b'\'' | b'"' | b'`') {
+            let escapes = dialect.escapes.as_bytes().contains(&ch);
+            let mut j = i + 1;
+            let mut closed = false;
+            while j < len {
+                if escapes && bytes[j] == b'\\' {
+                    j = (j + 2).min(len);
+                } else if bytes[j] == ch && bytes.get(j + 1) == Some(&ch) {
+                    j += 2;
+                } else if bytes[j] == ch {
+                    j += 1;
+                    closed = true;
+                    break;
+                } else {
+                    j += 1;
+                }
+            }
+            if !closed {
+                unclosed = true;
+            }
+            piece_has_code = true;
+            code.push(' ');
+            i = j;
+        } else if dialect.clickhouse
+            && ch == b'$'
+            && (i == 0 || !is_ident_byte(bytes[i - 1]))
+            && let Some(tag_end) = scan_dollar_tag(bytes, i, true)
+        {
+            let tag = &bytes[i..tag_end];
+            if let Some(rel_close) = find_subslice(&bytes[tag_end..], tag) {
+                i = tag_end + rel_close + tag.len();
+            } else {
+                unclosed = true;
+                i = len;
+            }
+            piece_has_code = true;
+            code.push(' ');
+        } else if ch == b';' {
+            if piece_has_code {
+                statements += 1;
+            }
+            piece_has_code = false;
+            code.push(';');
+            i += 1;
+        } else {
+            let c = sql[i..].chars().next().unwrap();
+            if !c.is_whitespace() {
+                piece_has_code = true;
+            }
+            code.push(c);
+            i += c.len_utf8();
+        }
+    }
+    if piece_has_code {
+        statements += 1;
+    }
+    let trimmed = code.trim().trim_end_matches(';').trim().to_string();
+    (trimmed, statements, unclosed)
+}
+
+fn is_sqlserver_read_batch(sql: &str) -> bool {
+    let Some(code) = tsql_code(sql) else {
+        return false;
+    };
+    let body = code.trim().trim_end_matches(';').trim();
+    if body.contains(';') {
+        return false;
+    }
+    let words = ascii_words(body);
+    let Some(first) = words.first() else {
+        return false;
+    };
+    matches!(first.as_str(), "select" | "with")
+        && !words
+            .iter()
+            .any(|w| TSQL_STATEMENT_KEYWORDS.contains(&w.as_str()))
+}
+
+fn tsql_code(sql: &str) -> Option<String> {
+    let bytes = sql.as_bytes();
+    let len = bytes.len();
+    let mut out = String::with_capacity(len);
+    let mut i = 0usize;
+    while i < len {
+        let ch = bytes[i];
+        let next = bytes.get(i + 1).copied();
+        if ch == b'-' && next == Some(b'-') {
+            while i < len && bytes[i] != b'\n' {
+                i += 1;
+            }
+            out.push(' ');
+        } else if ch == b'/' && next == Some(b'*') {
+            let mut depth = 1usize;
+            i += 2;
+            while i < len && depth > 0 {
+                if bytes[i] == b'/' && bytes.get(i + 1) == Some(&b'*') {
+                    depth += 1;
+                    i += 2;
+                } else if bytes[i] == b'*' && bytes.get(i + 1) == Some(&b'/') {
+                    depth -= 1;
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+            }
+            if depth > 0 {
+                return None;
+            }
+            out.push(' ');
+        } else if matches!(ch, b'\'' | b'[' | b'"') {
+            let close = if ch == b'[' { b']' } else { ch };
+            i += 1;
+            let mut closed = false;
+            while i < len {
+                if bytes[i] == close {
+                    i += 1;
+                    if bytes.get(i) == Some(&close) {
+                        i += 1;
+                    } else {
+                        closed = true;
+                        break;
+                    }
+                } else {
+                    i += 1;
+                }
+            }
+            if !closed {
+                return None;
+            }
+            out.push_str(if ch == b'\'' { " '' " } else { " x " });
+        } else {
+            let c = sql[i..].chars().next().unwrap();
+            out.push(c);
+            i += c.len_utf8();
+        }
+    }
+    Some(out)
+}
+
+fn strip_generic_sql_code(sql: &str) -> (String, usize, bool) {
+    let bytes = sql.as_bytes();
+    let len = bytes.len();
+    let mut code = String::with_capacity(len);
+    let mut statements = 0usize;
+    let mut piece_has_code = false;
+    let mut unclosed = false;
+    let mut i = 0usize;
+    while i < len {
+        let ch = bytes[i];
+        let next = bytes.get(i + 1).copied();
+        if ch == b'-' && next == Some(b'-') {
+            i += 2;
+            while i < len && bytes[i] != b'\n' && bytes[i] != b'\r' {
+                i += 1;
+            }
+            code.push(' ');
+        } else if ch == b'/' && next == Some(b'*') {
+            let mut depth = 1usize;
+            i += 2;
+            while i < len && depth > 0 {
+                if bytes[i] == b'/' && bytes.get(i + 1) == Some(&b'*') {
+                    depth += 1;
+                    i += 2;
+                } else if bytes[i] == b'*' && bytes.get(i + 1) == Some(&b'/') {
+                    depth -= 1;
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+            }
+            if depth > 0 {
+                unclosed = true;
+            }
+            code.push(' ');
+        } else if ch == b'\''
+            || (matches!(ch, b'E' | b'e')
+                && next == Some(b'\'')
+                && (i == 0 || !is_ident_byte(bytes[i - 1])))
+        {
+            let backslash = ch != b'\'';
+            let mut j = i + if backslash { 2 } else { 1 };
+            let mut closed = false;
+            while j < len {
+                if backslash && bytes[j] == b'\\' {
+                    j = (j + 2).min(len);
+                } else if bytes[j] == b'\'' {
+                    if bytes.get(j + 1) == Some(&b'\'') {
+                        j += 2;
+                    } else {
+                        j += 1;
+                        closed = true;
+                        break;
+                    }
+                } else {
+                    j += 1;
+                }
+            }
+            if !closed {
+                unclosed = true;
+            }
+            piece_has_code = true;
+            code.push(' ');
+            i = j;
+        } else if ch == b'"' {
+            let mut j = i + 1;
+            let mut closed = false;
+            while j < len {
+                if bytes[j] == b'"' {
+                    if bytes.get(j + 1) == Some(&b'"') {
+                        j += 2;
+                    } else {
+                        j += 1;
+                        closed = true;
+                        break;
+                    }
+                } else {
+                    j += 1;
+                }
+            }
+            if !closed {
+                unclosed = true;
+            }
+            piece_has_code = true;
+            code.push(' ');
+            i = j;
+        } else if ch == b'$'
+            && (i == 0 || !is_ident_byte(bytes[i - 1]))
+            && let Some(tag_end) = scan_dollar_tag(bytes, i, false)
+        {
+            let tag = &bytes[i..tag_end];
+            if let Some(rel_close) = find_subslice(&bytes[tag_end..], tag) {
+                i = tag_end + rel_close + tag.len();
+            } else {
+                unclosed = true;
+                i = len;
+            }
+            piece_has_code = true;
+            code.push(' ');
+        } else if ch == b';' {
+            if piece_has_code {
+                statements += 1;
+            }
+            piece_has_code = false;
+            code.push(';');
+            i += 1;
+        } else {
+            let c = sql[i..].chars().next().unwrap();
+            if !c.is_whitespace() {
+                piece_has_code = true;
+            }
+            code.push(c);
+            i += c.len_utf8();
+        }
+    }
+    if piece_has_code {
+        statements += 1;
+    }
+    let trimmed = code.trim().trim_end_matches(';').trim().to_string();
+    (trimmed, statements, unclosed)
 }
 
 /// Blanks strings, quoted identifiers, and comments under SQLite lexical rules.
@@ -1059,9 +1563,16 @@ fn sqlite_cell_to_json(val: ValueRef<'_>) -> Value {
         // Match node:sqlite `setReadBigInts(true)` + `toJsonCell(bigint)` so 64-bit
         // SQLite integers never lose precision in JS numbers.
         ValueRef::Integer(i) => Value::String(i.to_string()),
-        ValueRef::Real(f) => Number::from_f64(f)
-            .map(Value::Number)
-            .unwrap_or_else(|| Value::String(f.to_string())),
+        ValueRef::Real(f) => Number::from_f64(f).map(Value::Number).unwrap_or_else(|| {
+            let s = if f.is_nan() {
+                "NaN"
+            } else if f.is_sign_negative() {
+                "-Infinity"
+            } else {
+                "Infinity"
+            };
+            Value::String(s.to_string())
+        }),
         ValueRef::Text(bytes) => Value::String(String::from_utf8_lossy(bytes).into_owned()),
         ValueRef::Blob(bytes) => Value::String(encode_base64(bytes)),
     }
@@ -1093,7 +1604,7 @@ fn encode_base64(input: &[u8]) -> String {
 
 impl SqlDriver for SqliteDriver {
     fn version(&self) -> Result<String, SqlDriverError> {
-        let conn = self.open(true)?;
+        let conn = self.open(self.read_only)?;
         let ver: String = conn
             .query_row("SELECT sqlite_version()", [], |r| r.get(0))
             .map_err(|e| SqlDriverError::sql(e.to_string()))?;
@@ -1404,6 +1915,7 @@ enum StreamCommand {
 }
 
 struct OpenStreamRun {
+    instance_id: u64,
     connection_id: String,
     cmd_tx: mpsc::SyncSender<StreamCommand>,
     interrupt: Option<InterruptHandle>,
@@ -1441,9 +1953,15 @@ impl InflightRun {
 }
 
 #[derive(Default)]
+struct SqlRunRegistry {
+    next_instance_id: u64,
+    inflight: HashMap<String, Arc<InflightRun>>,
+    open_runs: HashMap<String, OpenStreamRun>,
+}
+
+#[derive(Default)]
 pub struct SqlRunManager {
-    inflight: Mutex<HashMap<String, Arc<InflightRun>>>,
-    open_runs: Mutex<HashMap<String, OpenStreamRun>>,
+    state: Mutex<SqlRunRegistry>,
 }
 
 pub fn closed_sql_result() -> Value {
@@ -1504,11 +2022,14 @@ impl SqlRunManager {
             cancelled: Arc::clone(&cancelled),
             done: Arc::clone(&done_signal),
         });
-        {
-            let mut guard = self.inflight.lock().expect("inflight mutex");
-            if let Some(prev) = guard.insert(run_id.to_string(), Arc::clone(&inflight)) {
-                prev.cancel();
-            }
+        let prev_inflight = {
+            let mut state = self.state.lock().expect("sql run state mutex");
+            state
+                .inflight
+                .insert(run_id.to_string(), Arc::clone(&inflight))
+        };
+        if let Some(prev) = prev_inflight {
+            prev.cancel();
         }
 
         let (init_tx, init_rx) =
@@ -1560,53 +2081,75 @@ impl SqlRunManager {
             .recv()
             .unwrap_or_else(|_| Err(SqlDriverError::sql("SQLite worker stopped unexpectedly.")));
 
-        // Signal watchdog and remove from inflight table.
+        // Signal watchdog and atomically hand off from inflight to open_runs under one lock
+        // so stop_all / close_connection / cancel cannot miss the run in between.
         {
             let (lock, cv) = &*done_signal;
             let mut guard = lock.lock().expect("done mutex");
             *guard = true;
             cv.notify_all();
         }
-        {
-            let mut guard = self.inflight.lock().expect("inflight mutex");
-            if guard
-                .get(run_id)
-                .is_some_and(|cur| Arc::ptr_eq(cur, &inflight))
-            {
-                guard.remove(run_id);
-            }
-        }
 
         let duration_ms = started.elapsed().as_millis() as u64;
         match outcome {
             Ok((mut result, open_run)) => {
                 result["durationMs"] = json!(duration_ms);
-                if let Some(stream) = open_run {
-                    if cancelled.load(Ordering::SeqCst) {
-                        stream.abort();
-                        return failed_sql_run(
-                            "sqlite",
-                            duration_ms,
-                            "cancelled",
-                            "Query cancelled",
-                            None,
-                        );
+                let mut to_abort: Vec<OpenStreamRun> = Vec::new();
+                let mut was_cancelled = false;
+                {
+                    let mut state = self.state.lock().expect("sql run state mutex");
+                    let still_current = state
+                        .inflight
+                        .get(run_id)
+                        .is_some_and(|cur| Arc::ptr_eq(cur, &inflight));
+                    if still_current {
+                        state.inflight.remove(run_id);
                     }
-                    let mut guard = self.open_runs.lock().expect("open_runs mutex");
-                    if guard.len() >= MAX_OPEN_SQL_RUNS
-                        && !guard.contains_key(run_id)
-                        && let Some(oldest_key) = guard.keys().next().cloned()
-                        && let Some(old) = guard.remove(&oldest_key)
-                    {
-                        old.abort();
+                    if let Some(mut stream) = open_run {
+                        if !still_current || cancelled.load(Ordering::SeqCst) {
+                            was_cancelled = true;
+                            to_abort.push(stream);
+                        } else {
+                            state.next_instance_id += 1;
+                            stream.instance_id = state.next_instance_id;
+                            if state.open_runs.len() >= MAX_OPEN_SQL_RUNS
+                                && !state.open_runs.contains_key(run_id)
+                                && let Some(oldest_key) = state.open_runs.keys().next().cloned()
+                                && let Some(old) = state.open_runs.remove(&oldest_key)
+                            {
+                                to_abort.push(old);
+                            }
+                            if let Some(prev) = state.open_runs.insert(run_id.to_string(), stream) {
+                                to_abort.push(prev);
+                            }
+                        }
                     }
-                    if let Some(prev) = guard.insert(run_id.to_string(), stream) {
-                        prev.abort();
-                    }
+                }
+                for run in to_abort {
+                    run.abort();
+                }
+                if was_cancelled {
+                    return failed_sql_run(
+                        "sqlite",
+                        duration_ms,
+                        "cancelled",
+                        "Query cancelled",
+                        None,
+                    );
                 }
                 result
             }
             Err(err) => {
+                {
+                    let mut state = self.state.lock().expect("sql run state mutex");
+                    if state
+                        .inflight
+                        .get(run_id)
+                        .is_some_and(|cur| Arc::ptr_eq(cur, &inflight))
+                    {
+                        state.inflight.remove(run_id);
+                    }
+                }
                 if err.timed_out || timed_out.load(Ordering::SeqCst) {
                     failed_sql_run(
                         "sqlite",
@@ -1629,11 +2172,22 @@ impl SqlRunManager {
         }
     }
 
+    fn remove_open_run_if_same(&self, run_id: &str, instance_id: u64) {
+        let mut state = self.state.lock().expect("sql run state mutex");
+        if state
+            .open_runs
+            .get(run_id)
+            .is_some_and(|cur| cur.instance_id == instance_id)
+        {
+            state.open_runs.remove(run_id);
+        }
+    }
+
     pub fn fetch(&self, run_id: &str, limit: usize, max_bytes: usize) -> Value {
-        let cmd_tx = {
-            let guard = self.open_runs.lock().expect("open_runs mutex");
-            match guard.get(run_id) {
-                Some(run) => run.cmd_tx.clone(),
+        let (instance_id, cmd_tx) = {
+            let state = self.state.lock().expect("sql run state mutex");
+            match state.open_runs.get(run_id) {
+                Some(run) => (run.instance_id, run.cmd_tx.clone()),
                 None => return closed_sql_result(),
             }
         };
@@ -1646,45 +2200,38 @@ impl SqlRunManager {
             })
             .is_err()
         {
-            self.open_runs
-                .lock()
-                .expect("open_runs mutex")
-                .remove(run_id);
+            self.remove_open_run_if_same(run_id, instance_id);
             return closed_sql_result();
         }
         match reply_rx.recv() {
             Ok(page) => {
                 if page.get("done").and_then(Value::as_bool) == Some(true) {
-                    self.open_runs
-                        .lock()
-                        .expect("open_runs mutex")
-                        .remove(run_id);
+                    self.remove_open_run_if_same(run_id, instance_id);
                 }
                 page
             }
             Err(_) => {
-                self.open_runs
-                    .lock()
-                    .expect("open_runs mutex")
-                    .remove(run_id);
+                self.remove_open_run_if_same(run_id, instance_id);
                 closed_sql_result()
             }
         }
     }
 
     pub fn cancel(&self, run_id: &str) -> bool {
+        let (inflight, open) = {
+            let mut state = self.state.lock().expect("sql run state mutex");
+            (
+                state.inflight.remove(run_id),
+                state.open_runs.remove(run_id),
+            )
+        };
         let mut hit = false;
-        if let Some(inflight) = self.inflight.lock().expect("inflight mutex").remove(run_id) {
-            inflight.cancel();
+        if let Some(run) = inflight {
+            run.cancel();
             hit = true;
         }
-        if let Some(open) = self
-            .open_runs
-            .lock()
-            .expect("open_runs mutex")
-            .remove(run_id)
-        {
-            open.abort();
+        if let Some(run) = open {
+            run.abort();
             hit = true;
         }
         hit
@@ -1695,74 +2242,73 @@ impl SqlRunManager {
     }
 
     pub fn close_connection(&self, connection_id: &str) {
-        let inflight_matches: Vec<Arc<InflightRun>> = {
-            let mut guard = self.inflight.lock().expect("inflight mutex");
-            let keys: Vec<String> = guard
+        let (inflight_matches, open_matches) = {
+            let mut state = self.state.lock().expect("sql run state mutex");
+            let xro = format!("{connection_id}#xro");
+            let inflight_keys: Vec<String> = state
+                .inflight
                 .iter()
-                .filter(|(_, v)| {
-                    v.connection_id == connection_id
-                        || v.connection_id == format!("{connection_id}#xro")
-                })
+                .filter(|(_, v)| v.connection_id == connection_id || v.connection_id == xro)
                 .map(|(k, _)| k.clone())
                 .collect();
-            keys.into_iter().filter_map(|k| guard.remove(&k)).collect()
+            let inflight: Vec<Arc<InflightRun>> = inflight_keys
+                .into_iter()
+                .filter_map(|k| state.inflight.remove(&k))
+                .collect();
+            let open_keys: Vec<String> = state
+                .open_runs
+                .iter()
+                .filter(|(_, v)| v.connection_id == connection_id || v.connection_id == xro)
+                .map(|(k, _)| k.clone())
+                .collect();
+            let open: Vec<OpenStreamRun> = open_keys
+                .into_iter()
+                .filter_map(|k| state.open_runs.remove(&k))
+                .collect();
+            (inflight, open)
         };
         for run in inflight_matches {
             run.cancel();
         }
-        let open_matches: Vec<OpenStreamRun> = {
-            let mut guard = self.open_runs.lock().expect("open_runs mutex");
-            let keys: Vec<String> = guard
-                .iter()
-                .filter(|(_, v)| {
-                    v.connection_id == connection_id
-                        || v.connection_id == format!("{connection_id}#xro")
-                })
-                .map(|(k, _)| k.clone())
-                .collect();
-            keys.into_iter().filter_map(|k| guard.remove(&k)).collect()
-        };
         for run in open_matches {
             run.abort();
         }
     }
 
     pub fn stop_all(&self) {
-        let inflight: Vec<Arc<InflightRun>> = self
-            .inflight
-            .lock()
-            .expect("inflight mutex")
-            .drain()
-            .map(|(_, v)| v)
-            .collect();
+        let (inflight, open) = {
+            let mut state = self.state.lock().expect("sql run state mutex");
+            let inf: Vec<Arc<InflightRun>> = state.inflight.drain().map(|(_, v)| v).collect();
+            let opn: Vec<OpenStreamRun> = state.open_runs.drain().map(|(_, v)| v).collect();
+            (inf, opn)
+        };
         for run in inflight {
             run.cancel();
         }
-        let open: Vec<OpenStreamRun> = self
-            .open_runs
-            .lock()
-            .expect("open_runs mutex")
-            .drain()
-            .map(|(_, v)| v)
-            .collect();
         for run in open {
             run.abort();
         }
     }
 
     fn close_prior_for_execute(&self, run_id: &str, session_id: &str) {
-        if let Some(prev) = self.inflight.lock().expect("inflight mutex").remove(run_id) {
-            prev.cancel();
-        }
-        let to_abort: Vec<OpenStreamRun> = {
-            let mut guard = self.open_runs.lock().expect("open_runs mutex");
-            let keys: Vec<String> = guard
+        let (prev_inflight, to_abort) = {
+            let mut state = self.state.lock().expect("sql run state mutex");
+            let prev = state.inflight.remove(run_id);
+            let keys: Vec<String> = state
+                .open_runs
                 .iter()
                 .filter(|(k, v)| k.as_str() == run_id || v.connection_id == session_id)
                 .map(|(k, _)| k.clone())
                 .collect();
-            keys.into_iter().filter_map(|k| guard.remove(&k)).collect()
+            let open: Vec<OpenStreamRun> = keys
+                .into_iter()
+                .filter_map(|k| state.open_runs.remove(&k))
+                .collect();
+            (prev, open)
         };
+        if let Some(prev) = prev_inflight {
+            prev.cancel();
+        }
         for run in to_abort {
             run.abort();
         }
@@ -1782,13 +2328,25 @@ fn run_sqlite_worker(
     cmd_rx: mpsc::Receiver<StreamCommand>,
     init_tx: mpsc::SyncSender<Result<(Value, Option<OpenStreamRun>), SqlDriverError>>,
 ) {
-    let conn = match open_sqlite_connection(&path, read_only) {
+    let mut conn = match open_sqlite_connection(&path, read_only) {
         Ok(c) => c,
         Err(err) => {
             let _ = init_tx.send(Err(err));
             return;
         }
     };
+    let ph_cancelled = Arc::clone(&cancelled);
+    let ph_timed_out = Arc::clone(&timed_out);
+    if let Err(err) = conn.progress_handler(
+        1000,
+        Some(move || ph_cancelled.load(Ordering::SeqCst) || ph_timed_out.load(Ordering::SeqCst)),
+    ) {
+        let _ = init_tx.send(Err(SqlDriverError::file(
+            err.to_string(),
+            "file-unreadable",
+        )));
+        return;
+    }
     let handle = conn.get_interrupt_handle();
     {
         let mut slot = inflight.interrupt.lock().expect("inflight interrupt");
@@ -1811,6 +2369,14 @@ fn run_sqlite_worker(
             return;
         }
     };
+    if timed_out.load(Ordering::SeqCst) {
+        let _ = init_tx.send(Err(SqlDriverError::timed_out()));
+        return;
+    }
+    if cancelled.load(Ordering::SeqCst) {
+        let _ = init_tx.send(Err(SqlDriverError::cancelled("Query cancelled")));
+        return;
+    }
     let plan_ms = plan_start.elapsed().as_secs_f64() * 1000.0;
     let col_count = stmt.column_count();
 
@@ -1912,6 +2478,7 @@ fn run_sqlite_worker(
     }
 
     let open_run = OpenStreamRun {
+        instance_id: 0,
         connection_id: session_id,
         cmd_tx,
         interrupt: Some(handle),
@@ -2324,5 +2891,111 @@ mod tests {
             edit_guard(&prod, Some("Prod DB")).unwrap()["reason"],
             "production"
         );
+    }
+
+    #[test]
+    fn sqlite_encodes_non_finite_reals_as_js_strings() {
+        let path = temp_sqlite("nonfinite", "CREATE TABLE t (x REAL);");
+        let mgr = SqlRunManager::default();
+        let res = mgr.execute_sqlite(
+            "nf1",
+            "c1",
+            path.clone(),
+            "SELECT 9e999 AS p, -9e999 AS n".to_string(),
+            true,
+            5_000,
+        );
+        assert_eq!(res["status"], "success", "{res}");
+        assert_eq!(res["rows"][0]["p"], "Infinity");
+        assert_eq!(res["rows"][0]["n"], "-Infinity");
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn fetch_done_does_not_remove_replacement_run_with_same_id() {
+        let path = temp_sqlite(
+            "fetch-race",
+            "CREATE TABLE items (id INTEGER PRIMARY KEY, name TEXT NOT NULL);",
+        );
+        let big = "y".repeat(40_000);
+        let conn = Connection::open(&path).unwrap();
+        for i in 1..=12 {
+            conn.execute("INSERT INTO items (id, name) VALUES (?1, ?2)", (i, &big))
+                .unwrap();
+        }
+        drop(conn);
+
+        let mgr = Arc::new(SqlRunManager::default());
+        let first = mgr.execute_sqlite(
+            "r-race",
+            "c1",
+            path.clone(),
+            "WITH RECURSIVE slow(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM slow WHERE x < 3000000) SELECT id, name FROM items WHERE id <= 8 OR EXISTS(SELECT 1 FROM slow WHERE x = 2999999)".to_string(),
+            true,
+            10_000,
+        );
+        assert_eq!(first["hasMore"], true, "{first}");
+
+        let mgr_bg = Arc::clone(&mgr);
+        let handle = thread::spawn(move || mgr_bg.fetch("r-race", 10, MAX_PAGE_BYTES));
+        thread::sleep(Duration::from_millis(20));
+
+        // Replace r-race with a fresh paged run while old fetch is blocked in SQLite.
+        let second = mgr.execute_sqlite(
+            "r-race",
+            "c2",
+            path.clone(),
+            "SELECT id, name FROM items ORDER BY id".to_string(),
+            true,
+            10_000,
+        );
+        assert_eq!(second["hasMore"], true, "{second}");
+        let _ = handle.join().unwrap();
+
+        let next = mgr.fetch("r-race", 1, MAX_PAGE_BYTES);
+        assert!(
+            next.get("closed").is_none(),
+            "replacement run was closed: {next}"
+        );
+        mgr.close_run("r-race");
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn write_classifier_enforces_engine_specific_dialects() {
+        for (engine, sql) in [
+            ("postgres", "SELECT 1 -- hi\r; DELETE FROM users"),
+            ("postgres", "SELECT E'\\''; DELETE FROM users; --'"),
+            ("postgres", "SELECT $$'$$; DELETE FROM users; --'"),
+            ("mysql", "SELECT '\\''; DELETE FROM users; --'"),
+            ("mysql", "SELECT @a := 1"),
+            ("mysql", "SELECT GET_LOCK('k', 1)"),
+            ("mysql", "SELECT * FROM t FOR SHARE"),
+            ("mysql", "SELECT * FROM t LOCK IN SHARE MODE"),
+            ("sqlserver", "SELECT 1 -- hi\r; DELETE FROM users"),
+            ("sqlserver", "SELECT 1\nSHUTDOWN"),
+            ("sqlserver", "SELECT 1\nGRANT CONTROL TO bob"),
+            ("sqlserver", "SELECT 1\nDBCC CHECKDB"),
+            ("sqlserver", "SELECT 1\nKILL 53"),
+            ("sqlserver", "SELECT 1\nWAITFOR DELAY '0:0:5'"),
+            ("sqlserver", "SELECT 1\nOPENROWSET('a','b','c')"),
+            ("sqlserver", "SHOW TABLES"),
+            ("sqlserver", "VALUES (1)"),
+        ] {
+            assert!(
+                is_write_sql_statement_on(engine, sql),
+                "expected write for {engine}: {sql:?}"
+            );
+        }
+
+        // Genuine reads remain allowed.
+        assert!(!is_write_sql_statement_on(
+            "postgres",
+            "SELECT 'DELETE FROM t' AS note"
+        ));
+        assert!(!is_write_sql_statement_on(
+            "sqlserver",
+            "WITH c AS (SELECT 1 AS x) SELECT * FROM c"
+        ));
     }
 }

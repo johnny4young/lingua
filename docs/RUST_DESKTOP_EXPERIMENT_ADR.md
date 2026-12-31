@@ -87,10 +87,13 @@ Known gaps against the Electron app:
   unavailable, so the renderer uses DuckDB-WASM, and folder mounts are metadata
   only.
 - Remote database connections (PostgreSQL, MySQL, SQL Server, ClickHouse,
-  libSQL, Neon, Cloudflare D1) and file DuckDB connections can be saved,
-  imported, exported, and tested (DNS/TCP only; not SSH or Cloudflare D1), with
-  OS Keychain credential persistence, but no native query/introspection/edit
-  engine, SSH tunnel, or cross-source remote staging is wired for them yet.
+  libSQL, Neon, Cloudflare D1) can be saved, imported, exported, and tested via
+  DNS/TCP only (not SSH or Cloudflare D1), and file DuckDB connections via
+  policy and file-existence checks only, with OS Keychain credential
+  persistence; none of them have native query, introspection, write-estimate,
+  row-edit, or SSH tunnel engines wired yet. Cross-source `remote(...)` staging
+  (`sql-db:stage-remote`) is not yet wired for any connection (SQLite
+  included).
 
 ## Before a promotion decision
 
