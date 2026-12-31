@@ -122,7 +122,15 @@ const server = net.createServer(socket => {
         break;
       case 'continue':
         respond(request, { allThreadsContinued: true });
-        if (readFileSync(sourcePath, 'utf8').includes('select {}')) break;
+        if (readFileSync(sourcePath, 'utf8').includes('select {}')) {
+          process.stdout.write('tick 1\n');
+          break;
+        }
+        if (readFileSync(sourcePath, 'utf8').includes('os.Stdin')) {
+          process.stdin.on('end', () => send({ type: 'event', event: 'terminated', body: {} }));
+          process.stdin.resume();
+          break;
+        }
         // The program inherits these streams from Delve, which sends no output event for them.
         process.stdout.write('result 2\n');
         process.stderr.write('warning 3\n');

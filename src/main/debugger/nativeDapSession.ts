@@ -41,6 +41,20 @@ interface DapVariable {
   readonly value: string;
 }
 
+export interface NativeDapOutput {
+  readonly output: string;
+  readonly outputTruncated: boolean;
+}
+
+export function stoppedResponse(sessionId: string, { output, outputTruncated }: NativeDapOutput) {
+  return {
+    kind: 'stopped' as const,
+    sessionId,
+    ...(output ? { output } : {}),
+    ...(outputTruncated ? { outputTruncated: true } : {}),
+  };
+}
+
 export type NativeDapTransition =
   | { readonly kind: 'stopped'; readonly threadId: number; readonly reason: string }
   | { readonly kind: 'finished' };
@@ -90,10 +104,12 @@ export class NativeDapSession {
   private connectionError: Error | null = null;
   private currentThreadId: number | null = null;
   private adapterChunks = 0;
-  private output = '';
+  private syncedWhileRunning = false;
+  private output: string[] = [];
   private outputBytes = 0;
   private outputTruncated = false;
   private finished = false;
+  private programEnded = false;
   private started = false;
   private stopped = false;
   private readonly startupController = new AbortController();
@@ -203,11 +219,17 @@ export class NativeDapSession {
     }
   }
 
+  /** True once the program has ended by itself, even if its last output is still being read. */
+  get hasFinished(): boolean {
+    return this.programEnded;
+  }
+
   private assertNotStopped(): void {
     if (this.stopped) throw new Error(`${this.options.runtimeName} debugger stopped`);
   }
 
   async setBreakpoints(lines: readonly number[]): Promise<number[]> {
+    if (this.transitionWaiter) this.syncedWhileRunning = true;
     const body = await this.requireClient().request<{ breakpoints?: DapBreakpoint[] }>(
       'setBreakpoints',
       {
@@ -236,10 +258,7 @@ export class NativeDapSession {
             : 'stepOut';
     await client.request(
       dapCommand,
-      {
-        threadId,
-        ...(this.options.singleThreadCommands ? { singleThread: true } : {}),
-      },
+      this.stepArguments(threadId),
       this.commandTimeoutMs
     );
     return this.waitForTransition();
@@ -329,9 +348,13 @@ export class NativeDapSession {
     };
   }
 
-  drainOutput(): { readonly output: string; readonly outputTruncated: boolean } {
-    const result = { output: this.output.trim(), outputTruncated: this.outputTruncated };
-    this.output = '';
+  drainOutput(): NativeDapOutput {
+    this.trimOutput();
+    const result = {
+      output: this.output.join('').trim(),
+      outputTruncated: this.outputTruncated,
+    };
+    this.output = [];
     this.outputBytes = 0;
     this.outputTruncated = false;
     return result;
@@ -378,6 +401,10 @@ export class NativeDapSession {
     this.transitionQueue = [];
   }
 
+  private stepArguments(threadId: number): Record<string, unknown> {
+    return { threadId, ...(this.options.singleThreadCommands ? { singleThread: true } : {}) };
+  }
+
   private get commandTimeoutMs(): number {
     return this.options.commandTimeoutMs ?? DEFAULT_COMMAND_TIMEOUT_MS;
   }
@@ -390,6 +417,15 @@ export class NativeDapSession {
       return;
     }
     if (message.event === 'stopped' && typeof body?.threadId === 'number') {
+      const pausedForSync = this.syncedWhileRunning && body.reason === 'pause';
+      this.syncedWhileRunning = false;
+      if (pausedForSync) {
+        // Delve halts a running program to set breakpoints and leaves it halted.
+        this.requireClient()
+          .request('continue', this.stepArguments(body.threadId), this.commandTimeoutMs)
+          .catch(error => this.onConnectionLost(error as Error));
+        return;
+      }
       this.currentThreadId = body.threadId;
       this.pushTransition({
         kind: 'stopped',
@@ -408,14 +444,22 @@ export class NativeDapSession {
   }
 
   private appendOutput(chunk: string): void {
-    this.output += chunk;
+    this.output.push(chunk);
     this.outputBytes += Buffer.byteLength(chunk, 'utf8');
-    const maxOutputBytes = this.options.maxOutputBytes ?? DEFAULT_MAX_OUTPUT_BYTES;
-    if (this.outputBytes <= maxOutputBytes) return;
-    const tail = Buffer.from(this.output, 'utf8').subarray(-maxOutputBytes);
-    this.output = tail.toString('utf8');
-    this.outputBytes = Buffer.byteLength(this.output, 'utf8');
+    // Trimming at twice the limit keeps a program that never stops printing cheap to follow.
+    if (this.outputBytes > this.maxOutputBytes * 2) this.trimOutput();
+  }
+
+  private trimOutput(): void {
+    if (this.outputBytes <= this.maxOutputBytes) return;
+    const tail = Buffer.from(this.output.join(''), 'utf8').subarray(-this.maxOutputBytes);
+    this.output = [tail.toString('utf8')];
+    this.outputBytes = tail.length;
     this.outputTruncated = true;
+  }
+
+  private get maxOutputBytes(): number {
+    return this.options.maxOutputBytes ?? DEFAULT_MAX_OUTPUT_BYTES;
   }
 
   private async waitForTransition(): Promise<NativeDapTransition> {
@@ -460,6 +504,7 @@ export class NativeDapSession {
   }
 
   private pushTransition(transition: NativeDapTransition): void {
+    if (transition.kind === 'finished') this.programEnded = true;
     const waiter = this.transitionWaiter;
     if (!waiter) {
       this.transitionQueue.push(transition);

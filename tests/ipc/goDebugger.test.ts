@@ -143,8 +143,38 @@ describe('Go debugger IPC lifecycle', () => {
     const stopped = { kind: 'stopped', sessionId: started.sessionId };
     await expect(
       handlers.get('debugger:go:stop')?.({ sender: owner }, started.sessionId)
-    ).resolves.toEqual(stopped);
+    ).resolves.toEqual({ ...stopped, output: 'tick 1' });
     await expect(running).resolves.toEqual(stopped);
+  });
+
+  it('gives a program that reads input an end of file, and delivers its end during a sync', async () => {
+    const owner = sender(71);
+    const started = (await handlers.get('debugger:go:start')?.(
+      { sender: owner },
+      {
+        tabId: 'go-tab',
+        fileName: 'main.go',
+        source: 'package main\nfunc main() {\n\tio.ReadAll(os.Stdin)\n}\n',
+        breakpoints: [3],
+        watches: [],
+      }
+    )) as { sessionId: string };
+    let ended = false;
+    const running = Promise.resolve(
+      handlers.get('debugger:go:command')?.({ sender: owner }, started.sessionId, 'continue')
+    ).finally(() => {
+      ended = true;
+    });
+    while (!ended) {
+      const reply = await handlers.get('debugger:go:sync-breakpoints')?.(
+        { sender: owner },
+        started.sessionId,
+        [3]
+      );
+      if (!ended) expect(reply).toEqual({ kind: 'synced', sessionId: started.sessionId });
+      await new Promise(resolve => setImmediate(resolve));
+    }
+    await expect(running).resolves.toMatchObject({ kind: 'finished' });
   });
 
   it('pauses at entry with no breakpoints and rejects commands from a different owner', async () => {

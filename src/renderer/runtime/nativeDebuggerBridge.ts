@@ -94,10 +94,11 @@ export function createNativeDebuggerAdapter<
     return response.message || i18next.t(`${options.i18nPrefix}.error.command-failed`);
   };
 
-  const streamOutput = (run: ActiveNativeDebugRun, response: Response): void => {
-    if (response.kind !== 'paused' && response.kind !== 'finished' && response.kind !== 'error') {
-      return;
-    }
+  const streamOutput = (
+    run: Pick<ActiveNativeDebugRun, 'stdout' | 'onConsole'>,
+    response: Response
+  ): void => {
+    if (response.kind === 'synced') return;
     if (response.output) {
       const output: ConsoleOutput = { type: 'log', args: [response.output] };
       run.stdout.push(output);
@@ -302,8 +303,13 @@ export function createNativeDebuggerAdapter<
 
       if (generation !== startGeneration) {
         if (response.kind === 'paused') await api.stop(response.sessionId).catch(() => undefined);
+        const stdout: ConsoleOutput[] = [];
+        // A newer run owns the console when this one was replaced instead of stopped.
+        if (response.kind === 'stopped' && pendingStart === null) {
+          streamOutput({ stdout, onConsole }, response);
+        }
         return {
-          stdout: [],
+          stdout,
           stderr: [],
           executionTime: performance.now() - startedAt,
           cancelled: true,

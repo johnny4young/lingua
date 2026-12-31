@@ -30,6 +30,7 @@ import { spawnNativeRun } from '../runners/spawnNativeRun';
 import { normalizeBoundedEnvMap } from '../runners/nativeRunRequest';
 import { buildTempGoMod, goProbeTimeoutMs, goToolchainFailure, goToolchainOverride } from '../runners/toolchainVersions';
 import { DapRefusedError } from '../debugger/dapClient';
+import { stoppedResponse, type NativeDapOutput } from '../debugger/nativeDapSession';
 import { resolveCapabilityPath } from './projectCapabilities';
 import { typedHandle } from './typedHandle';
 import { onOwnerReset } from '../runners/ownerReset';
@@ -47,6 +48,7 @@ interface GoDebuggerRecord {
   pauseReason: GoDebuggerPauseFrame['reason'];
   pauseGeneration: number;
   watchGeneration: number;
+  stopOutput?: NativeDapOutput;
 }
 
 /** Go skips or rejects some file names, such as main_test.go, so the tab's name is not used. */
@@ -181,7 +183,10 @@ async function responseForTransition(
       output: output.output,
       ...(output.outputTruncated ? { outputTruncated: true } : {}),
     };
-    await removeRecord(record);
+    // Stays registered while cleaning up, so a late breakpoint sync still finds its session.
+    record.session.terminate();
+    await rm(record.tempDir, { recursive: true, force: true }).catch(() => undefined);
+    if (sessions.get(record.id) === record) sessions.delete(record.id);
     return response;
   }
   record.paused = true;
@@ -334,7 +339,7 @@ async function startSession(owner: WebContents, rawRequest: unknown): Promise<Go
       const stopped = signal.aborted || sessions.get(id) !== record;
       await removeRecord(record, true);
       return stopped
-        ? { kind: 'stopped', sessionId: id }
+        ? stoppedResponse(id, record.stopOutput ?? output)
         : errorResponse(
             classifyGoDebuggerStartFailure(error),
             error instanceof Error ? error.message : String(error),
@@ -387,8 +392,9 @@ async function syncBreakpoints(
     record.breakpoints = new Set(await record.session.setBreakpoints(requested));
     return { kind: 'synced', sessionId: record.id };
   } catch (error) {
-    if (error instanceof DapRefusedError) {
-      record.breakpoints = new Set();
+    if (error instanceof DapRefusedError) record.breakpoints = new Set();
+    // A finished program still has a command reply on its way with the last output.
+    if (error instanceof DapRefusedError || record.session.hasFinished) {
       return { kind: 'synced', sessionId: record.id };
     }
     await removeRecord(record);
@@ -459,7 +465,8 @@ export function registerGoDebuggerHandlers(): void {
     if (preparingId) return { kind: 'stopped', sessionId: preparingId };
     const record = ownedRecord(event.sender.id, sessionId);
     if (!record) return errorResponse('session-not-found');
+    record.stopOutput = record.session.drainOutput();
     await removeRecord(record);
-    return { kind: 'stopped', sessionId: record.id };
+    return stoppedResponse(record.id, record.stopOutput);
   });
 }

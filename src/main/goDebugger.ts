@@ -93,6 +93,8 @@ async function launchDelveAdapter(options: GoDebugSessionOptions, signal: AbortS
   child.stdout.setEncoding('utf8');
   child.stderr.setEncoding('utf8');
   child.stdin.on('error', () => undefined);
+  // The program inherits this stream; an open one would make a read wait forever.
+  child.stdin.end();
   try {
     const address = await new Promise<{ host: string; port: number }>((resolve, reject) => {
       let startup = '';
@@ -198,6 +200,10 @@ export class GoDebugSession {
 
   drainOutput(): GoDebugOutput {
     return this.session.drainOutput();
+  }
+
+  get hasFinished(): boolean {
+    return this.session.hasFinished;
   }
 
   terminate(force = false): void {
