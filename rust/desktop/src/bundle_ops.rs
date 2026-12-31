@@ -49,6 +49,46 @@ const HIDDEN_ENTRIES: &[&str] = &[
     ".turbo",
 ];
 
+macro_rules! bundle_reasons {
+    ($($variant:ident => $text:literal,)*) => {
+        /// Every reason for a bundle to fail. The renderer has a text for each
+        /// one, so a new one goes in `BUNDLE_REJECT_REASONS` first.
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        enum BundleReason {
+            $($variant,)*
+        }
+
+        impl BundleReason {
+            #[cfg(test)]
+            const ALL: &[Self] = &[$(Self::$variant,)*];
+
+            fn as_str(self) -> &'static str {
+                match self {
+                    $(Self::$variant => $text,)*
+                }
+            }
+
+            fn reply(self) -> Value {
+                json!({ "ok": false, "reason": self.as_str() })
+            }
+        }
+    };
+}
+
+bundle_reasons! {
+    Empty => "empty",
+    EntryTooLarge => "entry-too-large",
+    MalformedZip => "malformed-zip",
+    NoFiles => "no-files",
+    NonEmptyDir => "non-empty-dir",
+    PathTraversal => "path-traversal",
+    ReadFailed => "read-failed",
+    TooLarge => "too-large",
+    TooManyFiles => "too-many-files",
+    WriteFailed => "write-failed",
+    ZipBomb => "zip-bomb",
+}
+
 pub struct BundleService {
     sandbox: Arc<FsSandbox>,
     dialogs: Arc<dyn DialogBackend>,
@@ -92,19 +132,19 @@ impl BundleService {
         if let Err(reason) =
             collect_export_files(&resolved.absolute_path, "", &mut files, &mut total_bytes)
         {
-            return Ok(json!({ "ok": false, "reason": reason }));
+            return Ok(reason.reply());
         }
         if files.is_empty() {
-            return Ok(json!({ "ok": false, "reason": "empty" }));
+            return Ok(BundleReason::Empty.reply());
         }
 
         let zip_bytes =
             match pack_zip_bundle(&files, entry_file.as_deref(), language_hint.as_deref()) {
                 Ok(bytes) => bytes,
-                Err(reason) => return Ok(json!({ "ok": false, "reason": reason })),
+                Err(reason) => return Ok(reason.reply()),
             };
         if zip_bytes.len() > MAX_BUNDLE_BYTES {
-            return Ok(json!({ "ok": false, "reason": "too-large" }));
+            return Ok(BundleReason::TooLarge.reply());
         }
 
         let default_name = format!(
@@ -129,7 +169,7 @@ impl BundleService {
             ));
         }
         if fs::write(&target_path, &zip_bytes).is_err() {
-            return Ok(json!({ "ok": false, "reason": "write-failed" }));
+            return Ok(BundleReason::WriteFailed.reply());
         }
 
         Ok(json!({
@@ -142,18 +182,18 @@ impl BundleService {
     fn import_bundle(&self, args: &[Value]) -> Result<Value, String> {
         let zip_bytes = match decode_wire_bytes(args.first()) {
             Ok(bytes) => bytes,
-            Err(reason) => return Ok(json!({ "ok": false, "reason": reason })),
+            Err(reason) => return Ok(reason.reply()),
         };
         if zip_bytes.is_empty() {
-            return Ok(json!({ "ok": false, "reason": "empty" }));
+            return Ok(BundleReason::Empty.reply());
         }
         if zip_bytes.len() > MAX_BUNDLE_BYTES {
-            return Ok(json!({ "ok": false, "reason": "too-large" }));
+            return Ok(BundleReason::TooLarge.reply());
         }
 
-        let unpacked = match unpack_zip_bundle(&zip_bytes) {
+        let unpacked = match unpack_zip_bundle(&zip_bytes, cfg!(windows)) {
             Ok(u) => u,
-            Err(reason) => return Ok(json!({ "ok": false, "reason": reason })),
+            Err(reason) => return Ok(reason.reply()),
         };
 
         let Some(target_dir) = self.dialogs.pick_directory() else {
@@ -173,12 +213,12 @@ impl BundleService {
         // Empty-dir guard ignoring OS metadata files.
         let existing = match fs::read_dir(&target_dir) {
             Ok(rd) => rd,
-            Err(_) => return Ok(json!({ "ok": false, "reason": "write-failed" })),
+            Err(_) => return Ok(BundleReason::WriteFailed.reply()),
         };
         for entry in existing.flatten() {
             let name = entry.file_name().to_string_lossy().into_owned();
             if !EMPTY_DIR_IGNORE.contains(&name.as_str()) {
-                return Ok(json!({ "ok": false, "reason": "non-empty-dir" }));
+                return Ok(BundleReason::NonEmptyDir.reply());
             }
         }
 
@@ -190,7 +230,7 @@ impl BundleService {
                 for f in &created_files {
                     let _ = fs::remove_file(f);
                 }
-                return Ok(json!({ "ok": false, "reason": "path-traversal" }));
+                return Ok(BundleReason::PathTraversal.reply());
             }
             if let Some(parent) = dest.parent()
                 && fs::create_dir_all(parent).is_err()
@@ -198,13 +238,13 @@ impl BundleService {
                 for f in &created_files {
                     let _ = fs::remove_file(f);
                 }
-                return Ok(json!({ "ok": false, "reason": "write-failed" }));
+                return Ok(BundleReason::WriteFailed.reply());
             }
             if fs::write(&dest, content).is_err() {
                 for f in &created_files {
                     let _ = fs::remove_file(f);
                 }
-                return Ok(json!({ "ok": false, "reason": "write-failed" }));
+                return Ok(BundleReason::WriteFailed.reply());
             }
             created_files.push(dest);
         }
@@ -234,15 +274,15 @@ fn collect_export_files(
     rel: &str,
     files: &mut Vec<(String, Vec<u8>)>,
     total_bytes: &mut usize,
-) -> Result<(), &'static str> {
-    let entries = fs::read_dir(dir).map_err(|_| "read-failed")?;
+) -> Result<(), BundleReason> {
+    let entries = fs::read_dir(dir).map_err(|_| BundleReason::ReadFailed)?;
     for entry in entries.flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
         if should_hide(&name) {
             continue;
         }
         let Ok(ft) = entry.file_type() else {
-            return Err("read-failed");
+            return Err(BundleReason::ReadFailed);
         };
         if ft.is_symlink() {
             continue;
@@ -259,26 +299,26 @@ fn collect_export_files(
                 continue;
             }
             if files.len() >= MAX_BUNDLE_FILES {
-                return Err("too-many-files");
+                return Err(BundleReason::TooManyFiles);
             }
-            let meta = fs::metadata(entry.path()).map_err(|_| "read-failed")?;
+            let meta = fs::metadata(entry.path()).map_err(|_| BundleReason::ReadFailed)?;
             let size = meta.len() as usize;
             if size > MAX_BUNDLE_ENTRY_BYTES {
-                return Err("entry-too-large");
+                return Err(BundleReason::EntryTooLarge);
             }
             if *total_bytes + size > MAX_UNCOMPRESSED_BYTES {
-                return Err("too-large");
+                return Err(BundleReason::TooLarge);
             }
-            let file = fs::File::open(entry.path()).map_err(|_| "read-failed")?;
+            let file = fs::File::open(entry.path()).map_err(|_| BundleReason::ReadFailed)?;
             let mut bytes = Vec::with_capacity(size.min(MAX_BUNDLE_ENTRY_BYTES));
             file.take((MAX_BUNDLE_ENTRY_BYTES + 1) as u64)
                 .read_to_end(&mut bytes)
-                .map_err(|_| "read-failed")?;
+                .map_err(|_| BundleReason::ReadFailed)?;
             if bytes.len() > MAX_BUNDLE_ENTRY_BYTES {
-                return Err("entry-too-large");
+                return Err(BundleReason::EntryTooLarge);
             }
             if *total_bytes + bytes.len() > MAX_UNCOMPRESSED_BYTES {
-                return Err("too-large");
+                return Err(BundleReason::TooLarge);
             }
             *total_bytes += bytes.len();
             files.push((next_rel, bytes));
@@ -291,7 +331,7 @@ fn pack_zip_bundle(
     files: &[(String, Vec<u8>)],
     entry_file: Option<&str>,
     language_hint: Option<&str>,
-) -> Result<Vec<u8>, &'static str> {
+) -> Result<Vec<u8>, BundleReason> {
     let mut buf = Cursor::new(Vec::new());
     {
         let mut writer = ZipWriter::new(&mut buf);
@@ -310,18 +350,24 @@ fn pack_zip_bundle(
 
         writer
             .start_file(MANIFEST_ENTRY_NAME, opts)
-            .map_err(|_| "write-failed")?;
+            .map_err(|_| BundleReason::WriteFailed)?;
         writer
             .write_all(manifest.to_string().as_bytes())
-            .map_err(|_| "write-failed")?;
+            .map_err(|_| BundleReason::WriteFailed)?;
 
         for (rel_path, bytes) in files {
+            // Electron also fails the export: skipping the file would lose it.
+            if !is_valid_bundle_entry_path(rel_path, false) {
+                return Err(BundleReason::WriteFailed);
+            }
             writer
                 .start_file(rel_path, opts)
-                .map_err(|_| "write-failed")?;
-            writer.write_all(bytes).map_err(|_| "write-failed")?;
+                .map_err(|_| BundleReason::WriteFailed)?;
+            writer
+                .write_all(bytes)
+                .map_err(|_| BundleReason::WriteFailed)?;
         }
-        writer.finish().map_err(|_| "write-failed")?;
+        writer.finish().map_err(|_| BundleReason::WriteFailed)?;
     }
     Ok(buf.into_inner())
 }
@@ -403,14 +449,12 @@ fn read_u16(bytes: &[u8], at: usize) -> Option<u16> {
     Some(u16::from_le_bytes(field.try_into().ok()?))
 }
 
-/// The preview reads local headers in order and this crate the central
-/// directory, so an archive is refused when they disagree, repeat a file,
-/// overlap, or leave a local header out of the central directory.
+/// The central directory decides which entries exist, here and in the preview
+/// (`src/shared/zipDirectory.ts`). An archive is refused when a local header
+/// disagrees with it or is missing from it, or when entries repeat or overlap.
 ///
 /// `fflate` can write a different time and data-descriptor bit in each header,
-/// so both are aligned first. With that bit set the preview also ends an entry
-/// at a signature inside its content; a valid nested zip looks the same, so
-/// that difference cannot be refused here.
+/// so both are aligned first.
 fn with_consistent_headers(
     archive: &ZipArchive<Cursor<&[u8]>>,
     zip_bytes: &[u8],
@@ -439,7 +483,7 @@ fn with_consistent_headers(
 }
 
 /// The crate looks for unlisted headers only before the central directory and
-/// skips those that run past their gap; the preview reads both.
+/// skips those that run past their gap; other readers list both.
 fn has_local_header_outside_entries(
     archive: &mut ZipArchive<Cursor<Vec<u8>>>,
     zip_bytes: &[u8],
@@ -503,36 +547,46 @@ fn without_dot_segments(path: &str) -> String {
     segments.join("/")
 }
 
-fn unpack_zip_bundle(zip_bytes: &[u8]) -> Result<UnpackedBundle, &'static str> {
-    let archive = ZipArchive::new(Cursor::new(zip_bytes)).map_err(|_| "malformed-zip")?;
+fn unpack_zip_bundle(
+    zip_bytes: &[u8],
+    windows_target: bool,
+) -> Result<UnpackedBundle, BundleReason> {
+    let archive =
+        ZipArchive::new(Cursor::new(zip_bytes)).map_err(|_| BundleReason::MalformedZip)?;
     if archive.len() > MAX_ARCHIVE_ENTRIES {
-        return Err("too-many-files");
+        return Err(BundleReason::TooManyFiles);
     }
     let deduplicated;
     let (archive, zip_bytes) = if archive.has_duplicate_names() {
-        deduplicated =
-            without_repeated_folders(zip_bytes, archive.offset()).ok_or("malformed-zip")?;
-        let archive =
-            ZipArchive::new(Cursor::new(&deduplicated[..])).map_err(|_| "malformed-zip")?;
+        deduplicated = without_repeated_folders(zip_bytes, archive.offset())
+            .ok_or(BundleReason::MalformedZip)?;
+        let archive = ZipArchive::new(Cursor::new(&deduplicated[..]))
+            .map_err(|_| BundleReason::MalformedZip)?;
         (archive, &deduplicated[..])
     } else {
         (archive, zip_bytes)
     };
-    let mut archive = with_consistent_headers(&archive, zip_bytes).ok_or("malformed-zip")?;
+    let mut archive =
+        with_consistent_headers(&archive, zip_bytes).ok_or(BundleReason::MalformedZip)?;
     let mut files = Vec::new();
     let mut seen_paths = SeenPaths::default();
     let mut total_uncompressed = 0usize;
     let mut entry_file: Option<String> = None;
 
     for i in 0..archive.len() {
-        let mut entry = archive.by_index(i).map_err(|_| "malformed-zip")?;
+        let mut entry = archive
+            .by_index(i)
+            .map_err(|_| BundleReason::MalformedZip)?;
         // `name()` falls back to CP437, which would garble a broken UTF-8 name.
         if entry.flags().as_u16() & UTF8_NAME_FLAG != 0
             && std::str::from_utf8(entry.name_raw()).is_err()
         {
-            return Err("malformed-zip");
+            return Err(BundleReason::MalformedZip);
         }
-        let raw_name = entry.name().map_err(|_| "malformed-zip")?.into_owned();
+        let raw_name = entry
+            .name()
+            .map_err(|_| BundleReason::MalformedZip)?
+            .into_owned();
         let is_folder = entry.is_dir();
         let name = without_dot_segments(if is_folder {
             raw_name.trim_end_matches('/')
@@ -542,11 +596,8 @@ fn unpack_zip_bundle(zip_bytes: &[u8]) -> Result<UnpackedBundle, &'static str> {
         if is_folder && name.is_empty() {
             continue;
         }
-        if !is_valid_bundle_entry_path(&name) {
-            return Err("path-traversal");
-        }
-        if contains_repository_metadata(&name) {
-            return Err("repo-metadata");
+        if !is_valid_bundle_entry_path(&name, windows_target) {
+            return Err(BundleReason::PathTraversal);
         }
         if is_folder {
             seen_paths.insert_folder(&name);
@@ -554,27 +605,37 @@ fn unpack_zip_bundle(zip_bytes: &[u8]) -> Result<UnpackedBundle, &'static str> {
         }
         let is_manifest = raw_name == MANIFEST_ENTRY_NAME;
         if !is_manifest && files.len() >= MAX_BUNDLE_FILES {
-            return Err("too-many-files");
+            return Err(BundleReason::TooManyFiles);
         }
         if !seen_paths.insert_file(&name) {
-            return Err("duplicate-entry");
+            return Err(BundleReason::MalformedZip);
         }
 
+        let declared_size = entry.size();
+        if declared_size > MAX_BUNDLE_ENTRY_BYTES as u64 {
+            return Err(BundleReason::EntryTooLarge);
+        }
         let mut content = Vec::new();
         let mut chunk = [0u8; 16 * 1024];
         loop {
-            let n = entry.read(&mut chunk).map_err(|_| "malformed-zip")?;
+            let n = entry
+                .read(&mut chunk)
+                .map_err(|_| BundleReason::MalformedZip)?;
             if n == 0 {
                 break;
             }
             if content.len() + n > MAX_BUNDLE_ENTRY_BYTES {
-                return Err("entry-too-large");
+                return Err(BundleReason::EntryTooLarge);
             }
             total_uncompressed += n;
             if total_uncompressed > MAX_UNCOMPRESSED_BYTES {
-                return Err("zip-bomb");
+                return Err(BundleReason::ZipBomb);
             }
             content.extend_from_slice(&chunk[..n]);
+        }
+        // The crate refuses only content past the declared size.
+        if content.len() as u64 != declared_size {
+            return Err(BundleReason::MalformedZip);
         }
 
         if is_manifest {
@@ -582,7 +643,7 @@ fn unpack_zip_bundle(zip_bytes: &[u8]) -> Result<UnpackedBundle, &'static str> {
                 entry_file = parsed
                     .get("entryFile")
                     .and_then(Value::as_str)
-                    .filter(|s| is_valid_bundle_entry_path(s) && !contains_repository_metadata(s))
+                    .filter(|s| is_valid_bundle_entry_path(s, windows_target))
                     .map(str::to_string);
             }
             continue;
@@ -592,10 +653,10 @@ fn unpack_zip_bundle(zip_bytes: &[u8]) -> Result<UnpackedBundle, &'static str> {
     }
 
     if seen_paths.has_file_used_as_folder() {
-        return Err("duplicate-entry");
+        return Err(BundleReason::MalformedZip);
     }
     if files.is_empty() {
-        return Err("no-files");
+        return Err(BundleReason::NoFiles);
     }
     let validated_entry_file = entry_file.filter(|ef| files.iter().any(|(path, _)| path == ef));
     Ok(UnpackedBundle {
@@ -610,10 +671,12 @@ fn contains_repository_metadata(raw: &str) -> bool {
             .chars()
             .filter(|c| !matches!(*c, '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{206F}' | '\u{FEFF}'))
             .collect();
-        let trimmed = stripped.trim_end_matches(['.', ' ']);
-        let before_ads = trimmed.split(':').next().unwrap_or(trimmed);
-        let lower = before_ads.to_ascii_lowercase();
-        if lower == ".git" || lower == ".hg" || lower == ".svn" || lower.starts_with("git~") {
+        let before_ads = stripped.split(':').next().unwrap_or(&stripped);
+        let lower = before_ads.trim_end_matches(['.', ' ']).to_ascii_lowercase();
+        let is_short_name = lower.strip_prefix("git~").is_some_and(|number| {
+            !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit())
+        });
+        if is_short_name || matches!(lower.as_str(), ".git" | ".hg" | ".svn") {
             return true;
         }
     }
@@ -622,81 +685,85 @@ fn contains_repository_metadata(raw: &str) -> bool {
 
 fn is_windows_reserved_device_name(segment: &str) -> bool {
     let base = segment.split('.').next().unwrap_or(segment);
-    let upper = base.to_ascii_uppercase();
-    matches!(
+    let upper = base.trim_end_matches(' ').to_ascii_uppercase();
+    if matches!(
         upper.as_str(),
-        "CON"
-            | "PRN"
-            | "AUX"
-            | "NUL"
-            | "COM1"
-            | "COM2"
-            | "COM3"
-            | "COM4"
-            | "COM5"
-            | "COM6"
-            | "COM7"
-            | "COM8"
-            | "COM9"
-            | "LPT1"
-            | "LPT2"
-            | "LPT3"
-            | "LPT4"
-            | "LPT5"
-            | "LPT6"
-            | "LPT7"
-            | "LPT8"
-            | "LPT9"
-    )
-}
-
-fn is_valid_bundle_entry_path(raw: &str) -> bool {
-    if raw.is_empty()
-        || raw.starts_with('/')
-        || raw.contains('\\')
-        || raw.contains('\0')
-        || raw.contains(':')
-    {
-        return false;
+        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+    ) {
+        return true;
     }
-    raw.split('/').all(|seg| {
-        !seg.is_empty()
-            && seg != "."
-            && seg != ".."
-            && !seg.ends_with('.')
-            && !seg.ends_with(' ')
-            && !is_windows_reserved_device_name(seg)
+    // Windows also reads the superscript digits as port numbers.
+    ["COM", "LPT"].iter().any(|port| {
+        upper.strip_prefix(port).is_some_and(|number| {
+            matches!(
+                number,
+                "1" | "2"
+                    | "3"
+                    | "4"
+                    | "5"
+                    | "6"
+                    | "7"
+                    | "8"
+                    | "9"
+                    | "\u{b9}"
+                    | "\u{b2}"
+                    | "\u{b3}"
+            )
+        })
     })
 }
 
-fn decode_wire_bytes(val: Option<&Value>) -> Result<Vec<u8>, &'static str> {
+/// Names that a Windows volume refuses, renames, or sends to a device or an
+/// alternate data stream.
+fn is_windows_only_unsafe(segment: &str) -> bool {
+    segment.ends_with(['.', ' '])
+        || segment
+            .contains(|c: char| c < ' ' || matches!(c, '<' | '>' | ':' | '"' | '|' | '?' | '*'))
+        || is_windows_reserved_device_name(segment)
+}
+
+/// A drive prefix and `\` are refused on every platform, like Electron does: a
+/// bundle travels between platforms, and on Windows they leave the target
+/// folder. Names that are only unusable there are refused only there.
+fn is_valid_bundle_entry_path(raw: &str, windows_target: bool) -> bool {
+    let has_drive_prefix =
+        matches!(raw.as_bytes(), [drive, b':', ..] if drive.is_ascii_alphabetic());
+    if has_drive_prefix || raw.contains(['\\', '\0']) || contains_repository_metadata(raw) {
+        return false;
+    }
+    raw.split('/').all(|segment| {
+        !matches!(segment, "" | "." | "..") && !(windows_target && is_windows_only_unsafe(segment))
+    })
+}
+
+fn decode_wire_bytes(val: Option<&Value>) -> Result<Vec<u8>, BundleReason> {
     let Some(v) = val else {
-        return Err("empty");
+        return Err(BundleReason::Empty);
     };
     if let Some(b64) = v.get("__linguaBytes").and_then(Value::as_str) {
         let max_b64_len = (MAX_BUNDLE_BYTES + 1) * 4 / 3 + 32;
         if b64.len() > max_b64_len {
-            return Err("too-large");
+            return Err(BundleReason::TooLarge);
         }
-        return decode_base64(b64).ok_or("malformed-zip");
+        return decode_base64(b64).ok_or(BundleReason::MalformedZip);
     }
     if let Some(arr) = v.as_array() {
         if arr.len() > MAX_BUNDLE_BYTES {
-            return Err("too-large");
+            return Err(BundleReason::TooLarge);
         }
         let mut out = Vec::with_capacity(arr.len());
         for item in arr {
             let Some(byte) = item.as_u64() else {
-                return Err("malformed-zip");
+                return Err(BundleReason::MalformedZip);
             };
             if byte > 255 {
-                return Err("malformed-zip");
+                return Err(BundleReason::MalformedZip);
             }
             out.push(byte as u8);
         }
         return Ok(out);
     }
-    Err("empty")
+    Err(BundleReason::Empty)
 }
 
 fn decode_base64(input: &str) -> Option<Vec<u8>> {
@@ -839,13 +906,12 @@ mod tests {
             .unwrap();
         assert_eq!(rejected, json!({ "ok": false, "reason": "path-traversal" }));
 
-        // Repository metadata (.git / git~1 / .GIT/), Windows ADS, and case-insensitive duplicates are blocked.
+        // Repository metadata (.git / git~1 / .GIT/), drive prefixes, and case-insensitive duplicates are blocked.
         for (entry_name, expected_reason) in [
-            (".git/config", "repo-metadata"),
-            (".GIT/hooks/pre-commit", "repo-metadata"),
-            ("git~1/config", "repo-metadata"),
-            ("sub/file.txt:ads", "path-traversal"),
-            ("CON.txt", "path-traversal"),
+            (".git/config", "path-traversal"),
+            (".GIT/hooks/pre-commit", "path-traversal"),
+            ("git~1/config", "path-traversal"),
+            ("C:/file.txt", "path-traversal"),
         ] {
             let mut buf = Cursor::new(Vec::new());
             {
@@ -887,7 +953,7 @@ mod tests {
             )
             .unwrap()
             .unwrap();
-        assert_eq!(dup_res, json!({ "ok": false, "reason": "duplicate-entry" }));
+        assert_eq!(dup_res, json!({ "ok": false, "reason": "malformed-zip" }));
 
         // Trailing garbage after base64 padding is rejected.
         assert!(decode_base64("YWJj=garbage").is_none());
@@ -939,11 +1005,13 @@ mod tests {
     }
 
     fn reject_reason(zip: &[u8]) -> Option<&'static str> {
-        unpack_zip_bundle(zip).err()
+        unpack_zip_bundle(zip, false)
+            .err()
+            .map(BundleReason::as_str)
     }
 
     fn unpacked_names(zip: &[u8]) -> Vec<String> {
-        let unpacked = unpack_zip_bundle(zip).unwrap_or_else(|reason| panic!("{reason}"));
+        let unpacked = unpack_zip_bundle(zip, false).unwrap_or_else(|reason| panic!("{reason:?}"));
         unpacked.files.into_iter().map(|(name, _)| name).collect()
     }
 
@@ -1112,14 +1180,14 @@ mod tests {
             .map(|(name, content)| (name.to_string(), content.to_vec()))
             .collect();
         let fresh = pack_zip_bundle(&files, Some("src/índice.ts"), Some("typescript"))
-            .unwrap_or_else(|reason| panic!("{reason}"));
+            .unwrap_or_else(|reason| panic!("{reason:?}"));
         for (label, zip) in [
             ("electron", ELECTRON_EXPORT),
             ("rust", RUST_EXPORT),
             ("fresh", &fresh),
         ] {
-            let mut unpacked =
-                unpack_zip_bundle(zip).unwrap_or_else(|reason| panic!("{label}: {reason}"));
+            let mut unpacked = unpack_zip_bundle(zip, false)
+                .unwrap_or_else(|reason| panic!("{label}: {reason:?}"));
             unpacked.files.sort();
             assert_eq!(unpacked.files, files, "failed for {label}");
             assert_eq!(unpacked.entry_file.as_deref(), Some("src/índice.ts"));
@@ -1248,15 +1316,15 @@ mod tests {
     fn refuses_paths_that_would_overwrite_each_other() {
         for (names, reason) in [
             (&["src/", "src/", "a.txt", "a.txt"][..], "malformed-zip"),
-            (&["src", "src/a.txt"], "duplicate-entry"),
-            (&["src/a.txt", "src-b.txt", "SRC"], "duplicate-entry"),
-            (&["src", "src/"], "duplicate-entry"),
-            (&["\u{e9}.txt", "e\u{301}.txt"], "duplicate-entry"),
-            (&["\u{c9}.txt", "e\u{301}.txt"], "duplicate-entry"),
-            (&["a.txt", "./a.txt"], "duplicate-entry"),
+            (&["src", "src/a.txt"], "malformed-zip"),
+            (&["src/a.txt", "src-b.txt", "SRC"], "malformed-zip"),
+            (&["src", "src/"], "malformed-zip"),
+            (&["\u{e9}.txt", "e\u{301}.txt"], "malformed-zip"),
+            (&["\u{c9}.txt", "e\u{301}.txt"], "malformed-zip"),
+            (&["a.txt", "./a.txt"], "malformed-zip"),
             (
                 &["lingua-bundle.json", "./Lingua-Bundle.json"],
-                "duplicate-entry",
+                "malformed-zip",
             ),
         ] {
             assert_eq!(reject_reason(&raw_zip_of(names)), Some(reason), "{names:?}");
@@ -1366,7 +1434,7 @@ mod tests {
         assert_eq!(unpacked_names(&zip), ["src/a.txt", "b.txt"]);
         assert_eq!(
             reject_reason(&raw_zip_of(&["./.git/config"])),
-            Some("repo-metadata")
+            Some("path-traversal")
         );
         // Like Electron, only the exact name is the manifest.
         let manifest = raw_zip_of(&["./lingua-bundle.json"]);
@@ -1386,5 +1454,111 @@ mod tests {
             assert!(reject_reason(&zip).is_some(), "{name:?}");
         }
         assert!(!contains_repository_metadata(".github/workflows/test.yml"));
+    }
+
+    fn shared_fixture(path: &str) -> Value {
+        let folder = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/fixtures/project-bundle/"
+        );
+        let text = fs::read_to_string(format!("{folder}{path}")).expect("shared fixture");
+        serde_json::from_str(&text).expect("fixture JSON")
+    }
+
+    fn shared_names(list: &str) -> Vec<String> {
+        let names: Vec<String> =
+            serde_json::from_value(shared_fixture("entry-names.json")[list].clone())
+                .expect("name list");
+        assert!(!names.is_empty());
+        names
+    }
+
+    #[test]
+    fn applies_the_windows_name_rules_only_to_a_windows_target() {
+        for (list, off_windows, on_windows) in [
+            ("refused", false, false),
+            ("refusedOnWindows", true, false),
+            ("accepted", true, true),
+        ] {
+            for name in shared_names(list) {
+                for (windows_target, accepted) in [(false, off_windows), (true, on_windows)] {
+                    let unpacked = unpack_zip_bundle(&raw_zip_of(&[&name]), windows_target);
+                    let expected = if accepted {
+                        Ok(vec![name.clone()])
+                    } else {
+                        Err("path-traversal")
+                    };
+                    let names = unpacked
+                        .map(|bundle| bundle.files.into_iter().map(|(name, _)| name).collect())
+                        .map_err(BundleReason::as_str);
+                    assert_eq!(names, expected, "{name:?} on Windows: {windows_target}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn exports_only_names_that_it_can_import() {
+        let pack = |name: String| pack_zip_bundle(&[(name, b"x".to_vec())], None, None);
+        for list in ["refusedOnWindows", "accepted"] {
+            for name in shared_names(list) {
+                let zip = pack(name.clone()).unwrap_or_else(|reason| panic!("{reason:?}: {name}"));
+                assert_eq!(unpacked_names(&zip), [name]);
+            }
+        }
+        for name in shared_names("refused") {
+            assert_eq!(
+                pack(name.clone()).err(),
+                Some(BundleReason::WriteFailed),
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn returns_only_reasons_the_renderer_can_explain() {
+        let source = include_str!("../../../src/shared/projectBundle.ts");
+        let (_, list) = source
+            .split_once("export const BUNDLE_REJECT_REASONS = [")
+            .expect("shared list");
+        let (list, _) = list.split_once(']').expect("end of the shared list");
+        let shared: Vec<&str> = list.split('\'').skip(1).step_by(2).collect();
+        // The renderer handles these outcomes by name; they do not reject an archive.
+        let outcomes = ["non-empty-dir", "read-failed", "write-failed"];
+        let runtime = include_str!("../../../src/renderer/hooks/projectBundleRuntime.ts");
+        for outcome in outcomes {
+            assert!(runtime.contains(&format!("'{outcome}'")), "{outcome}");
+        }
+        for reason in BundleReason::ALL {
+            let reason = reason.as_str();
+            assert!(
+                shared.contains(&reason) || outcomes.contains(&reason),
+                "{reason} has no text in the renderer"
+            );
+        }
+    }
+
+    #[test]
+    fn reads_the_shared_archives_like_electron() {
+        let expected = shared_fixture("archives/expected.json");
+        for (archive, expected) in expected.as_object().expect("archives") {
+            let zip = fs::read(format!(
+                "{}/../../tests/fixtures/project-bundle/archives/{archive}",
+                env!("CARGO_MANIFEST_DIR")
+            ))
+            .expect("archive");
+            let actual = match unpack_zip_bundle(&zip, false) {
+                Ok(bundle) => {
+                    let sizes: serde_json::Map<String, Value> = bundle
+                        .files
+                        .into_iter()
+                        .map(|(name, content)| (name, json!(content.len())))
+                        .collect();
+                    json!({ "files": sizes })
+                }
+                Err(reason) => json!({ "reason": reason.as_str() }),
+            };
+            assert_eq!(&actual, expected, "{archive}");
+        }
     }
 }
