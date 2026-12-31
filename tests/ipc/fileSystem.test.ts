@@ -14,6 +14,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   chmod,
   mkdtemp,
+  readdir,
   mkdir,
   readFile,
   rm,
@@ -28,6 +29,7 @@ import {
   packBundle,
   unpackBundle,
 } from '../../src/shared/projectBundle';
+import { MAX_BUNDLE_FOLDER_DEPTH } from '../../src/shared/projectBundleLimits';
 
 const {
   handlers,
@@ -1303,7 +1305,6 @@ describe('fs:applyReplaceInFile (atomic write)', () => {
       {}
     );
     // Should be exactly the original file, no .tmp-* siblings left behind.
-    const { readdir } = await import('node:fs/promises');
     const entries = await readdir(tmpRoot);
     expect(entries).toEqual(['a.ts']);
   });
@@ -1509,6 +1510,16 @@ describe('fs:exportBundle', () => {
     expect(showSaveDialog).not.toHaveBeenCalled();
   });
 
+  it('refuses to export a project with folders that are too deep to import', async () => {
+    const folder = path.join(tmpRoot, ...Array(MAX_BUNDLE_FOLDER_DEPTH + 1).fill('a'));
+    await mkdir(folder, { recursive: true });
+    await writeFile(path.join(folder, 'f.txt'), 'x');
+    const { rootId } = mintFor(tmpRoot);
+
+    expect(await invoke('fs:exportBundle', rootId)).toEqual({ ok: false, reason: 'too-large' });
+    expect(showSaveDialog).not.toHaveBeenCalled();
+  });
+
   it('fails closed instead of omitting a project file at the reserved path', async () => {
     await writeFile(path.join(tmpRoot, 'lingua-bundle.json'), '{"project":true}');
     const { rootId } = mintFor(tmpRoot);
@@ -1586,6 +1597,55 @@ describe('fs:importBundle', () => {
     await expect(
       readFile(path.join(tmpRoot, 'escape.js'), 'utf-8')
     ).rejects.toThrow();
+  });
+
+  /** Imports into a new folder that already has a `.DS_Store`. */
+  async function importNextToMetadata(names: string[]): Promise<{
+    result: unknown;
+    found: string[];
+  }> {
+    const target = await mkdtemp(path.join(tmpRoot, 'import-'));
+    await writeFile(path.join(target, '.DS_Store'), 'mine');
+    showOpenDialog.mockResolvedValue({ canceled: false, filePaths: [target] });
+    const zip = zipSync(Object.fromEntries(names.map(name => [name, strToU8(name)])));
+    const result = await invoke('fs:importBundle', zip);
+    expect(await readFile(path.join(target, '.DS_Store'), 'utf-8')).toBe('mine');
+    const found = await readdir(target, { recursive: true });
+    return {
+      result,
+      found: found.map(name => name.replaceAll(path.sep, '/')).sort(),
+    };
+  }
+
+  it('removes only what it created when a file cannot be written', async () => {
+    const names = ['src/lib/a.txt', 'b.txt', 'x'.repeat(300)];
+    expect(await importNextToMetadata(names)).toEqual({
+      result: { ok: false, reason: 'write-failed' },
+      found: ['.DS_Store'],
+    });
+  });
+
+  it('keeps the metadata files that the folder already has', async () => {
+    const { result, found } = await importNextToMetadata(['.DS_Store', '..notes.txt']);
+    expect(result).toMatchObject({ ok: true, fileCount: 1 });
+    expect(found).toEqual(['..notes.txt', '.DS_Store']);
+  });
+
+  // Which names are the same depends on the volume, so both results are valid;
+  // losing one of the files is not.
+  it.each([
+    [['stra\u00dfe.txt', 'strasse.txt']],
+    [['\ufb01le.txt', 'file.txt']],
+    [['LICENSE', 'license/index.ts']],
+    [['license/index.ts', 'LICENSE']],
+  ])('never replaces a file with another from the same bundle: %j', async names => {
+    const { result, found } = await importNextToMetadata(names);
+    if ((result as { ok: boolean }).ok) {
+      expect(found).toEqual(expect.arrayContaining(names));
+    } else {
+      expect(result).toEqual({ ok: false, reason: 'write-failed' });
+      expect(found).toEqual(['.DS_Store']);
+    }
   });
 
   it('refuses to import into a non-empty directory', async () => {

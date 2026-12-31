@@ -11,6 +11,7 @@ mod ipc;
 mod license_ops;
 mod local_mcp;
 mod lsp_ops;
+mod new_files;
 mod project_test_reports;
 mod project_tests;
 mod protocol;
@@ -24,6 +25,7 @@ mod sql_ops;
 mod terminal_ops;
 mod utf8_stream;
 mod utility_popout;
+mod zip_directory;
 
 use std::borrow::Cow;
 use std::collections::HashMap;

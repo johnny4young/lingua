@@ -88,6 +88,7 @@ release ships yet.
 | --- | --- |
 | `ed25519-dalek` | BSD-3-Clause |
 | `fancy-regex` | MIT |
+| `flate2` | MIT OR Apache-2.0 |
 | `getrandom` | MIT OR Apache-2.0 |
 | `icu_normalizer` | Unicode-3.0 |
 | `keyring` | MIT OR Apache-2.0 |
@@ -106,6 +107,7 @@ release ships yet.
 | `ureq` | MIT OR Apache-2.0 |
 | `url` | MIT OR Apache-2.0 |
 | `webpki-roots` | CDLA-Permissive-2.0 |
+| `winapi-util` | Unlicense OR MIT |
 | `wry` | Apache-2.0 OR MIT |
 | `zip` | MIT |
 

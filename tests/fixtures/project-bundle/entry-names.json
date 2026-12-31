@@ -1,0 +1,44 @@
+{
+  "refused": [
+    "../a.txt",
+    "src/../../a.txt",
+    "/a.txt",
+    "//server/share.txt",
+    "C:/a.txt",
+    "a:b.txt",
+    "a\\b.txt",
+    "..\\a.txt",
+    "src/.git/config"
+  ],
+  "refusedOnWindows": [
+    "aux.ts",
+    "AUX",
+    "con .txt",
+    "sub/nul.txt",
+    "sub/com1.tar.gz",
+    "lpt\u00b2.txt",
+    "CONOUT$",
+    "notes.",
+    "x /y.txt",
+    "sub/a:b.txt",
+    "notes:draft.md",
+    "what?.md",
+    "a*b.txt",
+    "\"a\".txt",
+    "a<b.txt",
+    "a>b.txt",
+    "a|b.txt",
+    "a\tb.txt"
+  ],
+  "accepted": [
+    "auxiliary.ts",
+    "com10.txt",
+    "console/log.ts",
+    "sub/.env",
+    "a..b.txt",
+    "git~notes.txt",
+    ".gitignore",
+    "..notes.txt",
+    "__proto__"
+  ]
+}

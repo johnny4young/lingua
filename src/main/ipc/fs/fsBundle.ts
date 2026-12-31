@@ -1,8 +1,8 @@
 import { dialog, BrowserWindow } from 'electron';
 import {
-  mkdir as mkdirFs,
   readFile,
   readdir,
+  realpath,
   stat,
   writeFile,
 } from 'node:fs/promises';
@@ -28,6 +28,7 @@ import {
   shouldHide,
 } from './fsShared';
 import { fsArgs } from './fsArgs';
+import { writeNewFiles } from './newFiles';
 
 /**
  * Project bundle export/import handlers, extracted VERBATIM
@@ -218,8 +219,9 @@ export function registerBundleHandlers(
 
       // Empty-dir safety — refuse to scatter files into a populated
       // folder so an import never clobbers existing work.
+      let existing: string[];
       try {
-        const existing = await readdir(targetDir);
+        existing = await readdir(targetDir);
         const meaningful = existing.filter((name) => !EMPTY_DIR_IGNORE.has(name));
         if (meaningful.length > 0) return { ok: false, reason: 'non-empty-dir' };
       } catch {
@@ -228,16 +230,20 @@ export function registerBundleHandlers(
 
       const targetRootPath = path.normalize(targetDir);
       const targetReal = path.resolve(targetRootPath);
-      try {
-        for (const file of unpacked.files) {
-          const safe = validateBundleEntryPath(file.path, pathOptions);
-          if (safe === null) continue; // already filtered, belt + braces
-          const absolute = path.resolve(targetReal, safe);
-          const rel = path.relative(targetReal, absolute);
-          if (rel.startsWith('..') || path.isAbsolute(rel)) continue; // escape guard
-          await mkdirFs(path.dirname(absolute), { recursive: true });
-          await writeFile(absolute, Buffer.from(file.bytes));
+      const newFiles: ProjectBundleFile[] = [];
+      for (const file of unpacked.files) {
+        const safe = validateBundleEntryPath(file.path, pathOptions);
+        if (safe === null) continue; // already filtered, belt + braces
+        const rel = path.relative(targetReal, path.resolve(targetReal, safe));
+        if (rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) {
+          continue; // escape guard
         }
+        // The folder can already have OS metadata such as `.DS_Store`; keep it.
+        if (existing.includes(safe)) continue;
+        newFiles.push({ path: safe, bytes: file.bytes });
+      }
+      try {
+        await writeNewFiles(await realpath(targetReal), newFiles);
       } catch {
         return { ok: false, reason: 'write-failed' };
       }
@@ -251,7 +257,7 @@ export function registerBundleHandlers(
       return {
         ok: true,
         rootPath: targetRootPath,
-        fileCount: unpacked.files.length,
+        fileCount: newFiles.length,
         ...(entryFile ? { entryFile } : {}),
       };
     }

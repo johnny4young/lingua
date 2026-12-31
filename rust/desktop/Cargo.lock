@@ -1931,6 +1931,7 @@ version = "2.8.0"
 dependencies = [
  "ed25519-dalek",
  "fancy-regex",
+ "flate2",
  "getrandom 0.2.17",
  "icu_normalizer",
  "keyring",
@@ -1949,6 +1950,7 @@ dependencies = [
  "ureq",
  "url",
  "webpki-roots",
+ "winapi-util",
  "wry",
  "zip",
 ]
