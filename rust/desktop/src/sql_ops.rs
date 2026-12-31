@@ -1187,11 +1187,11 @@ impl SqlService {
             target
                 .get("schema")
                 .and_then(Value::as_str)
-                .filter(|s| !s.is_empty() && s.len() <= 256),
+                .filter(|s| !s.is_empty() && utf16_len(s) <= 256),
             target
                 .get("name")
                 .and_then(Value::as_str)
-                .filter(|s| !s.is_empty() && s.len() <= 256),
+                .filter(|s| !s.is_empty() && utf16_len(s) <= 256),
         ) else {
             return json!({ "ok": false, "reason": "invalid" });
         };
@@ -1201,7 +1201,7 @@ impl SqlService {
         let confirm_name = args
             .get(3)
             .and_then(Value::as_str)
-            .filter(|s| s.len() <= 200);
+            .filter(|s| utf16_len(s) <= 200);
 
         let guarded = GuardedConnection::from_record(&conn);
         if let Some(refused) = edit_guard(&guarded, confirm_name) {
@@ -1434,8 +1434,18 @@ const MAX_NAME_LEN: usize = 80;
 const MAX_GROUP_LEN: usize = 60;
 
 /// Length as the renderer counts it.
-fn utf16_len(s: &str) -> usize {
+pub(crate) fn utf16_len(s: &str) -> usize {
     s.encode_utf16().count()
+}
+
+/// The start of `s` within `max` units, as `slice(0, max)` cuts it.
+pub(crate) fn utf16_prefix(s: &str, max: usize) -> &str {
+    let mut units = 0;
+    let end = s.char_indices().find_map(|(at, ch)| {
+        units += ch.len_utf16();
+        (units > max).then_some(at)
+    });
+    &s[..end.unwrap_or(s.len())]
 }
 
 fn is_valid_file_path(s: &str) -> bool {
@@ -1565,14 +1575,7 @@ pub(crate) fn sanitize_connection_draft(draft: &Map<String, Value>) -> Option<Ma
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .unwrap_or("Connection");
-    let mut units = 0;
-    let name: String = name
-        .chars()
-        .take_while(|ch| {
-            units += ch.len_utf16();
-            units <= MAX_NAME_LEN
-        })
-        .collect();
+    let name = utf16_prefix(name, MAX_NAME_LEN);
 
     let read_only = match draft.get("readOnly") {
         None | Some(Value::Null) => true,
@@ -1613,7 +1616,7 @@ pub(crate) fn sanitize_connection_draft(draft: &Map<String, Value>) -> Option<Ma
 
     let mut out = Map::new();
     out.insert("engine".to_string(), Value::String(engine.to_string()));
-    out.insert("name".to_string(), Value::String(name));
+    out.insert("name".to_string(), json!(name));
     out.insert("readOnly".to_string(), Value::Bool(read_only));
     if let Some(e) = env_val {
         out.insert("env".to_string(), Value::String(e));
@@ -3503,6 +3506,47 @@ Match host other
         assert_eq!(res["found"].as_array().unwrap().len(), 1, "{res}");
         assert_eq!(svc.pick_file(&[json!("sqlite")])["canceled"], false);
 
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_long_non_latin_name_can_confirm_a_row_edit() {
+        let root = env::temp_dir().join(format!("lingua-wide-name-{}", generate_uuid_v4()));
+        let user_data = root.join("userdata");
+        fs::create_dir_all(&user_data).unwrap();
+        let svc = free_service(&user_data);
+        let (name, table) = ("\u{6f22}".repeat(80), "\u{8868}".repeat(200));
+        let db = root.join("app.sqlite");
+        rusqlite::Connection::open(&db)
+            .unwrap()
+            .execute_batch(&format!(
+                "CREATE TABLE \"{table}\" (id INTEGER PRIMARY KEY)"
+            ))
+            .unwrap();
+        let saved = svc
+            .handle_invoke(
+                "sql-db:save",
+                &[json!({
+                    "engine": "sqlite", "name": name, "path": db, "confirmWrites": true,
+                    "readOnly": false, "passwordMode": "none"
+                })],
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(saved["ok"], true, "{saved}");
+        let edited = svc
+            .handle_invoke(
+                "sql-db:apply-edits",
+                &[
+                    saved["connection"]["id"].clone(),
+                    json!({ "schema": "main", "name": table }),
+                    json!({ "updates": [], "deletes": [], "inserts": [{ "values": { "id": "1" } }] }),
+                    json!(name),
+                ],
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(edited["ok"], true, "{edited}");
         let _ = fs::remove_dir_all(&root);
     }
 

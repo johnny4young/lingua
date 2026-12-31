@@ -12,7 +12,7 @@ use serde_json::{Map, Value, json};
 use url::Url;
 
 use crate::protocol::from_hex;
-use crate::sql_ops::sanitize_connection_draft;
+use crate::sql_ops::{sanitize_connection_draft, utf16_len, utf16_prefix};
 
 pub const MAX_IMPORT_BYTES: usize = 4 * 1024 * 1024;
 pub const MAX_ENV_BYTES: usize = 256 * 1024;
@@ -29,6 +29,8 @@ pub const ENV_FILES: &[&str] = &[
     ".env.test",
 ];
 
+const MAX_NAME_UNITS: usize = 80;
+const MAX_GROUP_UNITS: usize = 60;
 const MAX_ENV_LINE: usize = 4_096;
 const MAX_ENV_KEY: usize = 128;
 
@@ -818,7 +820,7 @@ pub fn env_candidates(text: &str, file: &str) -> (Vec<ImportCandidate>, usize) {
     // JavaScript's trim drops the byte order mark; Rust's keeps it.
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     for line in text.split('\n') {
-        if line.len() > MAX_ENV_LINE {
+        if utf16_len(line) > MAX_ENV_LINE {
             continue;
         }
         let Some(eq) = line.find('=') else { continue };
@@ -860,8 +862,7 @@ pub fn env_candidates(text: &str, file: &str) -> (Vec<ImportCandidate>, usize) {
                 .and_then(Value::as_str)
                 .unwrap_or("");
             let full = format!("{label} ({key})");
-            let clipped = &full[..full.floor_char_boundary(full.len().min(80))];
-            draft.insert("name".into(), json!(clipped));
+            draft.insert("name".into(), json!(utf16_prefix(&full, MAX_NAME_UNITS)));
         }
         if let Some(e) = env {
             draft.insert("env".into(), json!(e));
@@ -912,13 +913,25 @@ fn non_var_str(val: Option<&Value>) -> Option<String> {
     }
 }
 
+/// The number a decimal text names, so `5432.0` counts as it does in JavaScript.
+fn decimal_number(text: &str) -> Option<f64> {
+    let text = text.trim();
+    text.bytes()
+        .all(|b| b.is_ascii_digit() || matches!(b, b'+' | b'-' | b'.' | b'e' | b'E'))
+        .then(|| text.parse().ok())?
+}
+
+fn port_from_number(n: f64) -> Option<u16> {
+    (n.fract() == 0.0 && (1.0..=65_535.0).contains(&n)).then_some(n as u16)
+}
+
 fn port_from_json(val: Option<&Value>) -> Option<u16> {
     let n = match val? {
-        Value::Number(num) => num.as_u64()?,
-        Value::String(s) => s.trim().parse::<u64>().ok()?,
+        Value::Number(num) => num.as_f64()?,
+        Value::String(s) => decimal_number(s)?,
         _ => return None,
     };
-    (1..=65_535).contains(&n).then_some(n as u16)
+    port_from_number(n)
 }
 
 fn dbeaver_engine(conn: &Map<String, Value>) -> Option<&'static str> {
@@ -1017,9 +1030,14 @@ fn dbeaver_ssl(cfg: &Map<String, Value>, engine: &str) -> Value {
         return json!({ "mode": "prefer" });
     };
     let mode = if engine == "postgres" {
-        non_var_str(props.get("sslMode"))
-            .and_then(|s| map_ssl_param(&s))
-            .unwrap_or("require")
+        let raw = non_var_str(props.get("sslMode")).map(|s| s.to_ascii_lowercase());
+        match raw.as_deref() {
+            Some("disable") => "disable",
+            Some("allow" | "prefer") => "prefer",
+            Some("verify-ca") => "verify-ca",
+            Some("verify-full") => "verify-full",
+            _ => "require",
+        }
     } else if props.get("ssl.verify.server") == Some(&Value::Bool(true))
         || props.get("ssl.verify.server").and_then(Value::as_str) == Some("true")
     {
@@ -1064,13 +1082,13 @@ pub fn dbeaver_candidates(text: &str) -> Option<(Vec<ImportCandidate>, usize)> {
             continue;
         };
         let name = non_var_str(obj.get("name")).unwrap_or_default();
-        let name = &name[..name.floor_char_boundary(name.len().min(80))];
+        let name = utf16_prefix(&name, MAX_NAME_UNITS);
         if name.is_empty() || found.len() >= MAX_IMPORT_CONNECTIONS {
             skipped += 1;
             continue;
         }
-        let group = non_var_str(obj.get("folder"))
-            .map(|g| g[..g.floor_char_boundary(g.len().min(60))].to_string());
+        let group =
+            non_var_str(obj.get("folder")).map(|g| utf16_prefix(&g, MAX_GROUP_UNITS).to_string());
         let env =
             non_var_str(cfg.get("type")).and_then(|t| match t.to_ascii_lowercase().as_str() {
                 "dev" => Some("dev"),
@@ -1290,6 +1308,48 @@ fn extract_data_sources(xml: &str) -> Vec<(HashMap<String, String>, String)> {
     out
 }
 
+/// What dataSources.local.xml adds to one source.
+struct DataGripLocal {
+    tunnelled: bool,
+    user: Option<String>,
+    ssl: Value,
+}
+
+impl DataGripLocal {
+    fn read(body: &str, expand: &dyn Fn(&str) -> String) -> Self {
+        let block = xml_between(body, "ssl-config")
+            .filter(|ssl| clean_xml_text(xml_between(ssl, "enabled")).as_deref() == Some("true"));
+        let mut ssl = Map::new();
+        let mode = match block
+            .map(|ssl| clean_xml_text(xml_between(ssl, "mode")))
+            .as_ref()
+            .map(Option::as_deref)
+        {
+            None | Some(Some("PREFER")) => "prefer",
+            Some(Some("DISABLE")) => "disable",
+            Some(Some("VERIFY_CA")) => "verify-ca",
+            Some(Some("VERIFY_FULL")) => "verify-full",
+            Some(_) => "require",
+        };
+        ssl.insert("mode".into(), json!(mode));
+        for (tag, field) in [
+            ("ca-cert", "caPath"),
+            ("client-cert", "certPath"),
+            ("client-key", "keyPath"),
+        ] {
+            if let Some(path) = block.and_then(|ssl| clean_xml_text(xml_between(ssl, tag))) {
+                ssl.insert(field.into(), json!(expand(&path)));
+            }
+        }
+        Self {
+            tunnelled: xml_between(body, "ssh-properties")
+                .is_some_and(|s| s.contains("<enabled>true</enabled>")),
+            user: clean_xml_text(xml_between(body, "user-name")),
+            ssl: Value::Object(ssl),
+        }
+    }
+}
+
 pub fn datagrip_candidates(
     xml: &str,
     local: Option<&str>,
@@ -1299,81 +1359,50 @@ pub fn datagrip_candidates(
     if !xml.contains("<component") || !xml.contains("name=\"DataSourceManagerImpl\"") {
         return None;
     }
-    let locals: HashMap<String, String> = local
-        .map(extract_data_sources)
-        .unwrap_or_default()
-        .into_iter()
-        .map(|(attrs, body)| (attrs.get("uuid").cloned().unwrap_or_default(), body))
-        .collect();
     let expand = |v: &str| {
         let pdir = project_dir.unwrap_or("$PROJECT_DIR$");
         v.replace("$PROJECT_DIR$", pdir)
             .replace("$ProjectFileDir$", pdir)
             .replace("$USER_HOME$", home)
     };
+    // Read once here: many sources can name the same large local entry.
+    let locals: HashMap<String, DataGripLocal> = local
+        .map(extract_data_sources)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(attrs, body)| {
+            let uuid = attrs.get("uuid").cloned().unwrap_or_default();
+            (uuid, DataGripLocal::read(&body, &expand))
+        })
+        .collect();
+    let no_local = DataGripLocal::read("", &expand);
     let mut found = Vec::new();
     let mut skipped = 0usize;
     for (attrs, body) in extract_data_sources(xml) {
         let uuid = attrs.get("uuid").map(String::as_str).unwrap_or("");
-        let extra = locals.get(uuid).map(String::as_str).unwrap_or("");
+        let extra = locals.get(uuid).unwrap_or(&no_local);
         let url = clean_xml_text(xml_between(&body, "jdbc-url"));
         let from_url = url.as_deref().and_then(|u| draft_from_jdbc_url(&expand(u)));
-        let tunnelled = xml_between(extra, "ssh-properties")
-            .is_some_and(|s| s.contains("<enabled>true</enabled>"));
         let name = clean_xml_text(attrs.get("name").map(String::as_str))
-            .map(|n| n[..n.floor_char_boundary(n.len().min(80))].to_string());
+            .map(|n| utf16_prefix(&n, MAX_NAME_UNITS).to_string());
         let (Some(mut draft), Some(name_str)) = (from_url, name) else {
             skipped += 1;
             continue;
         };
-        if tunnelled || found.len() >= MAX_IMPORT_CONNECTIONS {
+        if extra.tunnelled || found.len() >= MAX_IMPORT_CONNECTIONS {
             skipped += 1;
             continue;
         }
         draft.insert("name".into(), json!(name_str));
         if let Some(group) = clean_xml_text(attrs.get("group").map(String::as_str)) {
-            let clipped = &group[..group.floor_char_boundary(group.len().min(60))];
-            draft.insert("group".into(), json!(clipped));
+            draft.insert("group".into(), json!(utf16_prefix(&group, MAX_GROUP_UNITS)));
         }
         let engine = draft.get("engine").and_then(Value::as_str).unwrap_or("");
         if !matches!(engine, "sqlite" | "duckdb") {
-            if let Some(user) = clean_xml_text(xml_between(extra, "user-name")) {
+            if let Some(user) = &extra.user {
                 draft.insert("user".into(), json!(user));
             }
-            let ssl_block = xml_between(extra, "ssl-config");
-            let enabled = ssl_block
-                .and_then(|s| clean_xml_text(xml_between(s, "enabled")))
-                .as_deref()
-                == Some("true");
-            let mode = if enabled {
-                match ssl_block
-                    .and_then(|s| clean_xml_text(xml_between(s, "mode")))
-                    .as_deref()
-                {
-                    Some("REQUIRE") => "require",
-                    Some("VERIFY_CA") => "verify-ca",
-                    Some("VERIFY_FULL") => "verify-full",
-                    Some("PREFER") => "prefer",
-                    Some("DISABLE") => "disable",
-                    _ => "require",
-                }
-            } else {
-                "prefer"
-            };
-            let mut ssl = Map::new();
-            ssl.insert("mode".into(), json!(mode));
-            if enabled && let Some(sb) = ssl_block {
-                for (tag, field) in [
-                    ("ca-cert", "caPath"),
-                    ("client-cert", "certPath"),
-                    ("client-key", "keyPath"),
-                ] {
-                    if let Some(v) = clean_xml_text(xml_between(sb, tag)) {
-                        ssl.insert(field.into(), json!(expand(&v)));
-                    }
-                }
-            }
-            draft.insert("ssl".into(), Value::Object(ssl));
+            draft.insert("ssl".into(), extra.ssl.clone());
         }
         found.push(ImportCandidate {
             draft,
@@ -1434,8 +1463,7 @@ pub fn parse_plist(data: &[u8]) -> Option<Rc<PlistValue>> {
             None
         };
     }
-    let text = std::str::from_utf8(data).ok()?;
-    parse_xml_plist(text)
+    parse_xml_plist(&String::from_utf8_lossy(data))
 }
 
 #[derive(Debug)]
@@ -1889,13 +1917,15 @@ fn tableplus_ssh(
     else {
         return Err(());
     };
-    let port = entry
+    // A port that is not one leaves the connection out: 22 could be another server.
+    let port = match entry
         .get("ServerPort")
         .map(Rc::as_ref)
         .and_then(PlistValue::as_str_trimmed)
-        .and_then(|s| s.parse::<u16>().ok())
-        .filter(|&p| p > 0)
-        .unwrap_or(22);
+    {
+        None => 22,
+        Some(raw) => decimal_number(&raw).and_then(port_from_number).ok_or(())?,
+    };
 
     if entry
         .get("isUsePrivateKey")
@@ -2001,7 +2031,7 @@ pub fn tableplus_candidates(
             skipped += 1;
             continue;
         }
-        let name = &name_raw[..name_raw.floor_char_boundary(name_raw.len().min(80))];
+        let name = utf16_prefix(&name_raw, MAX_NAME_UNITS);
         let env = entry
             .get("Enviroment")
             .map(Rc::as_ref)
@@ -2017,7 +2047,7 @@ pub fn tableplus_candidates(
             .map(Rc::as_ref)
             .and_then(PlistValue::as_str_trimmed)
             .and_then(|gid| group_names.get(&gid))
-            .map(|g| g[..g.floor_char_boundary(g.len().min(60))].to_string());
+            .map(|g| utf16_prefix(g, MAX_GROUP_UNITS).to_string());
 
         let mut draft = Map::new();
         draft.insert("name".into(), json!(name));
@@ -2055,13 +2085,20 @@ pub fn tableplus_candidates(
                 skipped += 1;
                 continue;
             };
-            let port = entry
+            let number = entry
                 .get("DatabasePort")
                 .map(Rc::as_ref)
                 .and_then(PlistValue::as_str_trimmed)
-                .and_then(|s| s.parse::<u16>().ok())
-                .filter(|&p| p > 0)
-                .unwrap_or_else(|| client_default_port(engine));
+                .and_then(|raw| decimal_number(&raw))
+                .filter(|n| n.fract() == 0.0 && *n > 0.0);
+            let port = match number.map(port_from_number) {
+                None => client_default_port(engine),
+                Some(Some(port)) => port,
+                Some(None) => {
+                    skipped += 1;
+                    continue;
+                }
+            };
             draft.insert("host".into(), json!(host));
             draft.insert("port".into(), json!(port));
             if let Some(db) = entry
@@ -2263,6 +2300,155 @@ DB_BROKEN_URL=http://not-a-db.example.com
         assert_eq!(tf[0].draft["engine"], "mysql");
         assert_eq!(tf[0].draft["group"], "E-Commerce");
         assert_eq!(tf[0].draft["env"], "staging");
+    }
+
+    fn tableplus_entry(fields: &str) -> String {
+        format!(
+            "<plist><array><dict><key>ConnectionName</key><string>Db</string>\
+             <key>Driver</key><string>MySQL</string><key>DatabaseHost</key>\
+             <string>db.example.com</string>{fields}</dict></array></plist>"
+        )
+    }
+
+    #[test]
+    fn a_tableplus_port_out_of_range_leaves_the_connection_out() {
+        let import = |fields: &str| {
+            let xml = tableplus_entry(fields);
+            tableplus_candidates(xml.as_bytes(), None, Path::new("/Users/dev")).unwrap()
+        };
+        let db = |port: &str| import(&format!("<key>DatabasePort</key><string>{port}</string>"));
+        for (port, expected) in [
+            ("3307", 3307),
+            ("3307.0", 3307),
+            ("", 3306),
+            ("x", 3306),
+            ("0", 3306),
+        ] {
+            assert_eq!(db(port).0[0].draft["port"], expected, "{port:?}");
+        }
+        let (found, skipped) = db("70000");
+        assert_eq!((found.len(), skipped), (0, 1));
+
+        let ssh = |port: &str| {
+            import(&format!(
+                "<key>isOverSSH</key><true/><key>ServerAddress</key><string>bastion.example.com</string>\
+                 <key>ServerUser</key><string>ops</string><key>ServerPort</key><string>{port}</string>"
+            ))
+        };
+        assert_eq!(ssh("").0[0].draft["ssh"]["port"], 22);
+        assert_eq!(ssh("2222").0[0].draft["ssh"]["port"], 2222);
+        for port in ["70000", "0", "x"] {
+            let (found, skipped) = ssh(port);
+            assert_eq!((found.len(), skipped), (0, 1), "{port:?}");
+        }
+    }
+
+    #[test]
+    fn tableplus_xml_with_a_stray_byte_is_still_read() {
+        let mut data = tableplus_entry("<key>GroupID</key><string>g</string>").into_bytes();
+        data.extend(b"<!-- \xff -->");
+        let groups = b"<plist><array><dict><key>ID</key><string>g</string>\
+            <key>Name</key><string>Caf\xe9</string></dict></array></plist>";
+        let (found, _) =
+            tableplus_candidates(&data, Some(groups), Path::new("/Users/dev")).unwrap();
+        assert_eq!(found[0].draft["group"], "Caf\u{fffd}");
+    }
+
+    #[test]
+    fn imported_names_and_groups_keep_as_many_characters_as_the_renderer_allows() {
+        let name = "\u{6f22}".repeat(90);
+        let (name_cut, group_cut) = ("\u{6f22}".repeat(80), "\u{6f22}".repeat(60));
+
+        let dbeaver = json!({ "connections": { "a": {
+            "provider": "postgresql", "name": name, "folder": name,
+            "configuration": { "host": "db.example.com" }
+        } } });
+        let (found, _) = dbeaver_candidates(&dbeaver.to_string()).unwrap();
+        assert_eq!(found[0].draft["name"], json!(name_cut));
+        assert_eq!(found[0].draft["group"], json!(group_cut));
+
+        let datagrip = format!(
+            "<component name=\"DataSourceManagerImpl\"><data-source name=\"{name}\" group=\"{name}\">\
+             <jdbc-url>jdbc:postgresql://db.example.com/app</jdbc-url></data-source></component>"
+        );
+        let (found, _) = datagrip_candidates(&datagrip, None, None, "/Users/dev").unwrap();
+        assert_eq!(found[0].draft["name"], json!(name_cut));
+        assert_eq!(found[0].draft["group"], json!(group_cut));
+
+        let tableplus = tableplus_entry("<key>GroupID</key><string>g</string>")
+            .replace("<string>Db</string>", &format!("<string>{name}</string>"));
+        let groups = format!(
+            "<plist><array><dict><key>ID</key><string>g</string>\
+             <key>Name</key><string>{name}</string></dict></array></plist>"
+        );
+        let (found, _) = tableplus_candidates(
+            tableplus.as_bytes(),
+            Some(groups.as_bytes()),
+            Path::new("/Users/dev"),
+        )
+        .unwrap();
+        assert_eq!(found[0].draft["name"], json!(name_cut));
+        assert_eq!(found[0].draft["group"], json!(group_cut));
+
+        let long = "\u{6f22}".repeat(1_500);
+        let env = format!("DATABASE_URL=postgres://db.example.com/{long}");
+        let (found, _) = env_candidates(&env, ".env");
+        assert_eq!(found[0].draft["name"], json!(name_cut));
+    }
+
+    #[test]
+    fn dbeaver_ports_and_ssl_modes_match_the_electron_importer() {
+        let import = |port: Value, mode: &str| {
+            let file = json!({ "connections": { "a": {
+                "provider": "postgresql", "name": "Db",
+                "configuration": {
+                    "host": "db.example.com", "port": port,
+                    "handlers": { "postgre_ssl": {
+                        "enabled": true, "properties": { "sslMode": mode }
+                    } }
+                }
+            } } });
+            let draft = dbeaver_candidates(&file.to_string()).unwrap().0[0]
+                .draft
+                .clone();
+            (draft["port"].clone(), draft["ssl"]["mode"].clone())
+        };
+        for (port, expected) in [
+            (json!("5433"), 5433),
+            (json!("5433.0"), 5433),
+            (json!(5433.0), 5433),
+            (json!(70_000), 5432),
+            (json!("inf"), 5432),
+        ] {
+            assert_eq!(import(port.clone(), "require").0, expected, "{port}");
+        }
+        for (mode, expected) in [
+            ("allow", "prefer"),
+            ("VERIFY-CA", "verify-ca"),
+            ("disabled", "require"),
+            ("preferred", "require"),
+        ] {
+            assert_eq!(import(json!(5432), mode).1, expected, "{mode}");
+        }
+    }
+
+    #[test]
+    fn many_datagrip_sources_sharing_a_large_local_entry_import_quickly() {
+        let source = "<data-source name=\"Db\" uuid=\"u\">\
+             <jdbc-url>jdbc:postgresql://db.example.com/app</jdbc-url></data-source>";
+        let xml = format!(
+            "<component name=\"DataSourceManagerImpl\">{}</component>",
+            source.repeat(2_000)
+        );
+        let local = format!(
+            "<data-source uuid=\"u\">{}<user-name>app</user-name></data-source>",
+            "<ssh-propertie ".repeat(260_000)
+        );
+        let started = std::time::Instant::now();
+        let (found, skipped) = datagrip_candidates(&xml, Some(&local), None, "/Users/dev").unwrap();
+        assert_eq!((found.len(), skipped), (500, 1_500));
+        assert_eq!(found[0].draft["user"], "app");
+        assert!(started.elapsed().as_secs() < 5, "{:?}", started.elapsed());
     }
 
     #[test]
