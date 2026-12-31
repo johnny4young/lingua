@@ -576,6 +576,7 @@ interface IpcInvokeContract {
             | 'empty'
             | 'entry-too-large'
             | 'read-failed'
+            | 'reserved-name'
             | 'too-large'
             | 'too-many-files'
             | 'write-failed';

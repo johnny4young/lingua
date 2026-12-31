@@ -367,6 +367,7 @@ export const PROJECT_BUNDLE_REJECT_REASONS = new Set([
   'malformed-zip',
   'no-files',
   'path-traversal',
+  'reserved-name',
   'too-large',
   'too-many-files',
   'zip-bomb',

@@ -564,26 +564,70 @@ session-only. The complete threat model and promotion rules live in
 Project bundle export is binary-safe on both filesystem backends. Desktop reads
 raw bytes through main; web reads `File.arrayBuffer()` through the FSA adapter.
 Both collectors use the shared archive budget and fail the whole export when a
-file is unreadable, a file or project is oversized, or the file-count cap is
-crossed. Silent omission is not allowed because it would turn a successful
-backup-looking artifact into data loss.
+file is unreadable, a file or project is oversized, or the file-count cap or the
+limit of 32 nested folders is crossed. Silent omission is not allowed because it
+would turn a successful backup-looking artifact into data loss. For the same
+reason a project file named `lingua-bundle.json` in the root, the name of the
+manifest, fails the export as `reserved-name` in every app. Any case variant
+does too, because the import compares names without case.
 
 Import validates the compressed-byte cap before decoding, rejects unsafe or
 duplicate paths (compared case-insensitively, because macOS and Windows volumes
-would merge them), and streams input through `fflate` in bounded chunks. Honest
-ZIP headers are rejected before their entry starts; actual inflated bytes are
-also counted per entry and across the archive so a forged `originalSize` cannot
-bypass the 16 MiB per-file or 200 MiB aggregate ceilings. Main repeats the same
-validation before writing regular files into a user-chosen empty directory.
+would merge them), and feeds each entry to `fflate` in bounded chunks. Honest
+ZIP headers are rejected before their entry is inflated; actual inflated bytes
+are also counted per entry and across the archive so a forged `originalSize`
+cannot bypass the 16 MiB per-file or 200 MiB aggregate ceilings. An entry below
+more than 32 folders refuses the archive as `too-large`, because writing checks
+every folder above each file. Main repeats the same validation before writing
+regular files into a user-chosen empty directory.
 
-The Rust desktop shell reads the central directory, while the preview streams
-the local headers through `fflate`. It therefore refuses the whole archive when
-the two disagree on a name, method, size or checksum, when a local header is
-missing from the central directory, when a file name repeats or entries overlap,
-and when a name flagged as UTF-8 is not. A folder listed more than once is
-accepted. One difference remains: when an entry's sizes follow its content, the
-preview ends it at any ZIP signature inside, so a stored zip within such an
-archive shows extra files that the Rust import does not write.
+The volume decides which names are the same: APFS merges `straße.txt` with
+`strasse.txt`, and case-insensitive volumes merge `LICENSE` with
+`license/index.ts`, which is a valid project elsewhere. Electron and the Rust
+shell therefore create every file exclusively. A collision or any other error
+fails the import as `write-failed` and removes what this import created. Another
+program can change the folder meanwhile, so each write and each removal first
+checks that every folder up to the root is still the same one (device and inode,
+or file index on Windows), without following links, and that a file to remove is
+the one that was created. When in doubt it stays. A process that keeps swapping
+folders can still win between a check and the next call, which both take a path:
+a failed import can then delete files elsewhere that have the same names. OS
+metadata that the folder already had, such as `.DS_Store`, is kept, and the
+bundle's copy of it is not written.
+
+The central directory decides which entries exist and where their data starts
+and ends, in the preview and the Electron import (`src/shared/zipDirectory.ts`)
+and in the Rust desktop shell (`rust/desktop/src/zip_directory.rs`), which are
+the same algorithm. Both use the last end record that leads to a directory, and
+refuse the whole archive as `malformed-zip` when a local header disagrees with
+it on a name, method, size or checksum, when it does not list a local header,
+when a file name repeats or is also a folder with the same case, when entries
+overlap, when the content does not match its declared size or checksum, and when
+a name flagged as UTF-8 is not. A signature inside an entry's content means
+nothing, so a zip within a bundle is one file. A name without the UTF-8 flag is
+read as UTF-8 when it is valid, and as CP437 otherwise. A Unicode Path field with
+the checksum of the name replaces it, as in bsdtar and Python, and is checked
+like any other name. The archives in
+`tests/fixtures/project-bundle/archives` fix the result for both readers.
+
+Traversal, absolute paths, drive prefixes such as `a:b.txt`, `\`, NUL and
+repository metadata are refused on every platform, because a bundle travels
+between them. When the import runs on Windows, both apps also refuse reserved
+device names, trailing dots or spaces and the characters Windows forbids;
+`tests/fixtures/project-bundle/entry-names.json` fixes the result of each name
+for both. The preview takes the platform from the bridge and recognizes the Rust
+shell by its bootstrap object, so it shows what the app that imports will do with
+an unsafe path. These differences remain:
+
+- Rust refuses the whole archive for an unsafe path that Electron skips and
+  lists in the preview.
+- Rust also refuses the whole archive for an oversized entry, but the preview
+  lists it as skipped in both apps.
+- Rust also treats `.hg` and `.svn` as repository metadata, and refuses empty
+  path segments that Electron ignores.
+- Electron refuses compressed data that goes on for more than 128 KiB after its
+  stream ends, and Rust ignores it. Rust refuses a stored DEFLATE block whose
+  length check is wrong, and Electron relies on the checksum of the content.
 
 #### Playground URL imports
 

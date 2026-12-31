@@ -1,6 +1,6 @@
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { strToU8, zipSync } from 'fflate';
+import { deflateSync, strToU8, zipSync } from 'fflate';
 import {
   BUNDLE_REJECT_REASONS,
   BUNDLE_EXPORT_REJECT_REASONS,
@@ -14,6 +14,7 @@ import {
   validateBundleEntryPath,
   type ProjectBundleFile,
 } from '../../src/shared/projectBundle';
+import { MAX_BUNDLE_FOLDER_DEPTH } from '../../src/shared/projectBundleLimits';
 
 const CREATED_AT = '2026-05-30T00:00:00.000Z';
 
@@ -95,6 +96,19 @@ describe('packBundle', () => {
     expect(Array.from(result.files[0]!.bytes)).toEqual(Array.from(bytes));
   });
 
+  it('keeps a root file named like the object prototype', () => {
+    const zip = packBundle([file('__proto__'), file('src/__proto__'), file('a.ts')], {
+      createdAt: CREATED_AT,
+    });
+    const result = unpackBundle(zip);
+    expect(result.ok && result.manifest?.fileCount).toBe(3);
+    expect(result.ok && result.files).toEqual([
+      file('__proto__'),
+      file('src/__proto__'),
+      file('a.ts'),
+    ]);
+  });
+
   it('throws on an unsafe entry path instead of packing it', () => {
     expect(() =>
       packBundle([file('../escape.js')], { createdAt: CREATED_AT })
@@ -165,14 +179,6 @@ describe('packBundle', () => {
     ).toBe('too-many-files');
   });
 
-  it('fails instead of silently omitting a project file at the reserved path', () => {
-    expect(() =>
-      packBundle(
-        [file(PROJECT_BUNDLE_MANIFEST_NAME, '{"project":true}'), file('ok.js')],
-        { createdAt: CREATED_AT }
-      )
-    ).toThrow(/Reserved bundle entry path/u);
-  });
 });
 
 describe('unpackBundle guards', () => {
@@ -323,7 +329,7 @@ describe('BUNDLE_REJECT_REASONS', () => {
     expect(new Set(arr).size).toBe(arr.length);
   });
 
-  it('contains every export limit reason', () => {
+  it('contains every export reason', () => {
     expect(
       BUNDLE_EXPORT_REJECT_REASONS.every((reason) =>
         BUNDLE_REJECT_REASONS.includes(reason)
@@ -394,5 +400,226 @@ describe('colon paths', () => {
   it('still rejects drive-letter paths on every platform', () => {
     expect(validateBundleEntryPath('C:/Windows/evil.txt')).toBeNull();
     expect(validateBundleEntryPath('c:relative.txt')).toBeNull();
+  });
+});
+
+describe('folder depth', () => {
+  const nested = (folders: number) => file(`${'a/'.repeat(folders)}f.txt`);
+
+  it('exports a file at the limit that it can import', () => {
+    const deepest = nested(MAX_BUNDLE_FOLDER_DEPTH);
+    const result = unpackBundle(packBundle([deepest], { createdAt: CREATED_AT }));
+    expect(result.ok && result.files.map(entry => entry.path)).toEqual([deepest.path]);
+  });
+
+  it('refuses to export one folder deeper', () => {
+    expect(() =>
+      packBundle([nested(MAX_BUNDLE_FOLDER_DEPTH + 1)], { createdAt: CREATED_AT })
+    ).toThrow(expect.objectContaining({ reason: 'too-large' }));
+  });
+});
+
+describe('bundle messages', () => {
+  it.each(['en', 'es'])('names the folder limit and the reserved file in %s', locale => {
+    const copy = JSON.parse(
+      readFileSync(
+        new URL(`../../src/renderer/i18n/locales/${locale}/common.json`, import.meta.url),
+        'utf8'
+      )
+    ) as Record<string, string>;
+    for (const action of ['export', 'reject']) {
+      expect(copy[`projectBundle.${action}.too-large`]).toMatch(
+        new RegExp(`\\b${MAX_BUNDLE_FOLDER_DEPTH}\\b`, 'u')
+      );
+    }
+    expect(copy['projectBundle.export.reserved-name']).toContain(PROJECT_BUNDLE_MANIFEST_NAME);
+  });
+});
+
+describe('archives shared with the Rust desktop shell', () => {
+  const folder = new URL('../fixtures/project-bundle/archives/', import.meta.url);
+  const expected = JSON.parse(
+    readFileSync(new URL('expected.json', folder), 'utf8')
+  ) as Record<string, { files: Record<string, number> } | { reason: string }>;
+
+  it('has an expected result for every archive', () => {
+    const archives = readdirSync(folder).filter(name => name.endsWith('.zip'));
+    expect(archives.sort()).toEqual(Object.keys(expected).sort());
+  });
+
+  it.each(Object.entries(expected))('reads %s', (name, outcome) => {
+    const result = unpackBundle(new Uint8Array(readFileSync(new URL(name, folder))));
+    expect(
+      result.ok
+        ? { files: Object.fromEntries(result.files.map(f => [f.path, f.bytes.length])) }
+        : { reason: result.reason }
+    ).toEqual(outcome);
+    if (result.ok) expect(result.rejects).toEqual([]);
+  });
+});
+
+describe('entry names shared with the Rust desktop shell', () => {
+  const names = JSON.parse(
+    readFileSync(
+      new URL('../fixtures/project-bundle/entry-names.json', import.meta.url),
+      'utf8'
+    )
+  ) as Record<
+    'refused' | 'refusedOnWindows' | 'reservedOnExport' | 'accepted',
+    string[]
+  >;
+
+  it.each(names.refused)('refuses %j on every platform', name => {
+    expect(validateBundleEntryPath(name)).toBeNull();
+    expect(validateBundleEntryPath(name, { windowsTarget: true })).toBeNull();
+  });
+
+  it.each([...names.refusedOnWindows, ...names.accepted])(
+    'exports and imports %j outside Windows',
+    name => {
+      const result = unpackBundle(packBundle([file(name)], { createdAt: CREATED_AT }));
+      expect(result.ok && result.files.map(entry => entry.path)).toEqual([name]);
+    }
+  );
+
+  it.each(names.reservedOnExport)('refuses to export %j in the root', name => {
+    expect(() => packBundle([file('ok.js'), file(name)], { createdAt: CREATED_AT })).toThrow(
+      expect.objectContaining({ reason: 'reserved-name' })
+    );
+  });
+
+  /** What each app does with an unsafe `name` that comes with a safe file. */
+  function importBoth(name: string, windowsTarget: boolean) {
+    const zip = zipSync({ 'safe.js': strToU8('42'), [name]: strToU8('x') });
+    const outcome = (refuseUnsafePaths: boolean) => {
+      const result = unpackBundle(zip, { windowsTarget, refuseUnsafePaths });
+      return result.ok
+        ? {
+            files: result.files.map(entry => entry.path),
+            skipped: result.rejects.map(entry => entry.path),
+          }
+        : result.reason;
+    };
+    return { electron: outcome(false), rust: outcome(true) };
+  }
+
+  it.each(names.refusedOnWindows)('refuses %j only on Windows', name => {
+    expect(importBoth(name, true)).toEqual({
+      electron: { files: ['safe.js'], skipped: [name] },
+      rust: 'path-traversal',
+    });
+    const kept = { files: ['safe.js', name], skipped: [] };
+    expect(importBoth(name, false)).toEqual({ electron: kept, rust: kept });
+  });
+
+  it.each(names.refusedOnWindows)('refuses a folder entry %j/ only on Windows', name => {
+    const files = { files: ['safe.js'], skipped: [] };
+    expect(importBoth(`${name}/`, true)).toEqual({ electron: files, rust: 'path-traversal' });
+    expect(importBoth(`${name}/`, false)).toEqual({ electron: files, rust: files });
+  });
+
+  it.each(names.accepted)('imports %j on Windows', name => {
+    const kept = { files: ['safe.js', name], skipped: [] };
+    // `zipSync` loses `__proto__`, so the path check covers that name.
+    if (name !== '__proto__') {
+      expect(importBoth(name, true)).toEqual({ electron: kept, rust: kept });
+    }
+    expect(validateBundleEntryPath(name, { windowsTarget: true })).toBe(name);
+  });
+
+  it.each(['./', './src/', '/', './/', '/./'])('has nothing to refuse in %j', name => {
+    expect(importBoth(name, true).rust).toEqual({ files: ['safe.js'], skipped: [] });
+  });
+
+  it.each(['../', './../', '/etc/'])('refuses the folder entry %j', name => {
+    expect(importBoth(name, false).rust).toBe('path-traversal');
+  });
+});
+
+describe('crafted archives', () => {
+  const LOCAL_CRC = 14;
+  const CENTRAL_CRC = 16;
+
+  /** Rewrites one 32-bit field in both headers of a single-entry archive. */
+  function patchField(zip: Uint8Array, offsetFromCrc: number, value: number): void {
+    const view = new DataView(zip.buffer, zip.byteOffset, zip.byteLength);
+    const central = view.getUint32(zip.byteLength - 6, true);
+    view.setUint32(LOCAL_CRC + offsetFromCrc, value, true);
+    view.setUint32(central + CENTRAL_CRC + offsetFromCrc, value, true);
+  }
+
+  it('stops at more content than the headers declare', () => {
+    const zip = zipSync({ 'a.txt': strToU8('x'.repeat(4096)) });
+    expect(unpackBundle(patchDeclaredUncompressedSize(zip, 16))).toEqual({
+      ok: false,
+      reason: 'malformed-zip',
+    });
+  });
+
+  it('refuses compressed data that continues long after its stream ends', () => {
+    // The inflater copies the unused input on every step, so reading it all
+    // would take time proportional to the square of its size.
+    const stream = deflateSync(strToU8('content'));
+    const padded = new Uint8Array(1024 * 1024);
+    padded.set(stream);
+    const zip = zipSync({ 'a.txt': [padded, { level: 0 }] });
+    const view = new DataView(zip.buffer, zip.byteOffset, zip.byteLength);
+    const central = view.getUint32(zip.byteLength - 6, true);
+    view.setUint16(8, 8, true);
+    view.setUint16(central + 10, 8, true);
+    patchField(zip, 8, 'content'.length);
+    expect(unpackBundle(zip)).toEqual({ ok: false, reason: 'malformed-zip' });
+  });
+
+  it('bounds the entries of an archive that holds only folders', () => {
+    const folders = Object.fromEntries(
+      Array.from({ length: 133 }, (_, index) => [`${index}/`, new Uint8Array(0)])
+    );
+    expect(unpackBundle(zipSync(folders), { maxFiles: 2 })).toEqual({
+      ok: false,
+      reason: 'too-many-files',
+    });
+  });
+
+  it('refuses a file that is also a folder', () => {
+    for (const names of [
+      ['src', 'src/'],
+      ['src/a.txt', 'src-b.txt', 'src'],
+      ['\u00e9/a.txt', 'e\u0301'],
+    ]) {
+      const zip = zipSync(Object.fromEntries(names.map(name => [name, new Uint8Array(0)])));
+      expect(unpackBundle(zip)).toEqual({ ok: false, reason: 'malformed-zip' });
+    }
+  });
+
+  it('checks the Unicode path field like any other name', () => {
+    const name = strToU8('safe.txt');
+    const read = (path: string) => {
+      const [checksum] = new Uint32Array(
+        zipSync({ x: [name, { level: 0 }] }).slice(LOCAL_CRC, LOCAL_CRC + 4).buffer
+      );
+      const field = new Uint8Array(5 + strToU8(path).length);
+      field[0] = 1;
+      new DataView(field.buffer).setUint32(1, checksum!, true);
+      field.set(strToU8(path), 5);
+      return unpackBundle(zipSync({ 'safe.txt': [name, { extra: { 0x7075: field } }] }));
+    };
+    expect(read('other.txt')).toMatchObject({ files: [{ path: 'other.txt' }] });
+    expect(read('.git/config')).toEqual({ ok: false, reason: 'path-traversal' });
+    expect(read('../other.txt')).toEqual({ ok: false, reason: 'no-files' });
+  });
+
+  it.each([
+    // A `$` regex took about 30 seconds.
+    ['trailing spaces', 4, `${' '.repeat(65_000)}x`],
+    // Normalizing sorts a run of marks by class, one insertion at a time.
+    ['combining marks', 16, `${'\u0301'.repeat(16_000)}${'\u0327'.repeat(16_000)}x`],
+  ])('reads a very long name with many %s in linear time', (_, count, name) => {
+    const names = Array.from({ length: count }, (_unused, index) => `${name}${index}`);
+    const zip = zipSync(Object.fromEntries(names.map(entry => [entry, strToU8('x')])));
+    const start = performance.now();
+    const result = unpackBundle(zip);
+    expect(performance.now() - start).toBeLessThan(5_000);
+    expect(result.ok && result.files.map(entry => entry.path)).toEqual(names);
   });
 });

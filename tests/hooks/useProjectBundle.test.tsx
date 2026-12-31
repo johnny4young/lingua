@@ -154,6 +154,32 @@ describe('useProjectBundle', () => {
     });
   });
 
+  it('names the reserved file when a web project has one', async () => {
+    installWebExport(
+      vi.fn().mockResolvedValue([{ relativePath: 'lingua-bundle.json' }]),
+      vi.fn().mockResolvedValue(new TextEncoder().encode('{}'))
+    );
+    useProjectStore.setState({
+      currentProject: {
+        id: 'web-demo',
+        name: 'demo',
+        rootId: 'web-root',
+        rootPath: '/demo',
+        openedAt: 1,
+      },
+    });
+
+    const { result } = renderHook(() => useProjectBundle());
+    await act(async () => {
+      await result.current.exportProjectBundle();
+    });
+
+    expect(useUIStore.getState().statusNotice).toMatchObject({
+      tone: 'error',
+      messageKey: 'projectBundle.export.reserved-name',
+    });
+  });
+
   it('rejects an oversized web file before reading its bytes', async () => {
     const listAllFiles = vi
       .fn()
