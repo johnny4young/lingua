@@ -913,12 +913,29 @@ fn non_var_str(val: Option<&Value>) -> Option<String> {
     }
 }
 
-/// The number a decimal text names, so `5432.0` counts as it does in JavaScript.
-fn decimal_number(text: &str) -> Option<f64> {
+/// Reads a text as JavaScript's `Number` does, so `5432.0` and `0x1539` count.
+/// Blank and non-finite texts give `None`.
+fn js_number(text: &str) -> Option<f64> {
     let text = text.trim();
-    text.bytes()
-        .all(|b| b.is_ascii_digit() || matches!(b, b'+' | b'-' | b'.' | b'e' | b'E'))
-        .then(|| text.parse().ok())?
+    let radix = match text.get(..2) {
+        Some("0x" | "0X") => 16,
+        Some("0o" | "0O") => 8,
+        Some("0b" | "0B") => 2,
+        _ => 10,
+    };
+    let number = if radix == 10 {
+        text.bytes()
+            .all(|b| b.is_ascii_digit() || matches!(b, b'+' | b'-' | b'.' | b'e' | b'E'))
+            .then(|| text.parse().ok())?
+    } else {
+        Some(&text[2..])
+            .filter(|digits| !digits.is_empty())?
+            .chars()
+            .try_fold(0.0, |n, c| {
+                Some(n * f64::from(radix) + f64::from(c.to_digit(radix)?))
+            })
+    };
+    number.filter(|n: &f64| n.is_finite())
 }
 
 fn port_from_number(n: f64) -> Option<u16> {
@@ -928,7 +945,7 @@ fn port_from_number(n: f64) -> Option<u16> {
 fn port_from_json(val: Option<&Value>) -> Option<u16> {
     let n = match val? {
         Value::Number(num) => num.as_f64()?,
-        Value::String(s) => decimal_number(s)?,
+        Value::String(s) => js_number(s)?,
         _ => return None,
     };
     port_from_number(n)
@@ -1924,7 +1941,7 @@ fn tableplus_ssh(
         .and_then(PlistValue::as_str_trimmed)
     {
         None => 22,
-        Some(raw) => decimal_number(&raw).and_then(port_from_number).ok_or(())?,
+        Some(raw) => js_number(&raw).and_then(port_from_number).ok_or(())?,
     };
 
     if entry
@@ -2089,7 +2106,7 @@ pub fn tableplus_candidates(
                 .get("DatabasePort")
                 .map(Rc::as_ref)
                 .and_then(PlistValue::as_str_trimmed)
-                .and_then(|raw| decimal_number(&raw))
+                .and_then(|raw| js_number(&raw))
                 .filter(|n| n.fract() == 0.0 && *n > 0.0);
             let port = match number.map(port_from_number) {
                 None => client_default_port(engine),
@@ -2320,6 +2337,7 @@ DB_BROKEN_URL=http://not-a-db.example.com
         for (port, expected) in [
             ("3307", 3307),
             ("3307.0", 3307),
+            ("0xCEB", 3307),
             ("", 3306),
             ("x", 3306),
             ("0", 3306),
@@ -2416,6 +2434,10 @@ DB_BROKEN_URL=http://not-a-db.example.com
         for (port, expected) in [
             (json!("5433"), 5433),
             (json!("5433.0"), 5433),
+            (json!("0x1539"), 5433),
+            (json!("0B1010100111001"), 5433),
+            (json!("0x"), 5432),
+            (json!("0x15G9"), 5432),
             (json!(5433.0), 5433),
             (json!(70_000), 5432),
             (json!("inf"), 5432),
