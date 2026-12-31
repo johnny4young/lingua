@@ -58,6 +58,12 @@ function sslOptions(config: HostSessionConfig): ConnectionOptions['ssl'] {
   return { ...files, rejectUnauthorized: true, verifyIdentity: ssl.mode === 'verify-full' };
 }
 
+/**
+ * mysql2 names no server for an IP host, so Node checks the certificate against the socket's `_host`,
+ * and against `localhost` when that is unset: on a tunnel channel, and for any IP in Electron's Node.
+ */
+const checkedAs = <T extends Duplex>(socket: T, host: string): T => Object.assign(socket, { _host: host });
+
 function options(config: HostSessionConfig, ssl: ConnectionOptions['ssl'], socket?: () => Duplex): ConnectionOptions {
   const port = config.port ?? 3306;
   const host = config.servername ?? config.address ?? 'localhost';
@@ -65,7 +71,7 @@ function options(config: HostSessionConfig, ssl: ConnectionOptions['ssl'], socke
     // The hostname drives SNI and the identity check; the socket goes to the pinned address, or is a tunnel channel.
     host,
     port,
-    ...(socket ? { stream: socket } : config.address ? { stream: () => net.connect({ host: config.address!, port }) } : {}),
+    stream: () => checkedAs(socket ? socket() : net.connect({ host: config.address ?? host, port }), host),
     ...(config.database ? { database: config.database } : {}),
     ...(config.user ? { user: config.user } : {}),
     ...(config.password !== undefined ? { password: config.password } : {}),
@@ -82,7 +88,12 @@ function options(config: HostSessionConfig, ssl: ConnectionOptions['ssl'], socke
 function connect(opts: ConnectionOptions): Promise<Connection> {
   return new Promise((resolve, reject) => {
     const connection = mysql.createConnection(opts);
-    connection.connect((err) => (err ? reject(err) : resolve(connection)));
+    let failure: (Error & { code?: string }) | undefined;
+    // Over a tunnel, a refused certificate is emitted just after the lost connection it causes; unheard, it would end the host.
+    connection.on('error', (err) => {
+      if (!failure || failure.code === 'PROTOCOL_CONNECTION_LOST') failure = err;
+    });
+    connection.connect((err) => (err ? setImmediate(() => reject(failure ?? err)) : resolve(connection)));
   });
 }
 
