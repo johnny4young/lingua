@@ -18,6 +18,7 @@ export const MAX_BUNDLE_FOLDER_DEPTH = 32;
 
 export const BUNDLE_EXPORT_REJECT_REASONS = [
   'entry-too-large',
+  'reserved-name',
   'too-large',
   'too-many-files',
 ] as const;
@@ -25,7 +26,7 @@ export const BUNDLE_EXPORT_REJECT_REASONS = [
 export type BundleExportRejectReason =
   (typeof BUNDLE_EXPORT_REJECT_REASONS)[number];
 
-/** Typed limit failure shared by web and desktop export choreography. */
+/** Typed failure shared by web and desktop export choreography. */
 export class ProjectBundleExportError extends RangeError {
   readonly reason: BundleExportRejectReason;
 

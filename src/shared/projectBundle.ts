@@ -75,12 +75,17 @@ export const BUNDLE_REJECT_REASONS = [
   'malformed-zip',
   'no-files',
   'path-traversal',
+  'reserved-name',
   'too-large',
   'too-many-files',
   'zip-bomb',
 ] as const;
 
-export type BundleRejectReason = (typeof BUNDLE_REJECT_REASONS)[number];
+/** Only an export fails for a reserved name. */
+export type BundleRejectReason = Exclude<
+  (typeof BUNDLE_REJECT_REASONS)[number],
+  'reserved-name'
+>;
 
 /**
  * The `lingua-bundle.json` manifest. `createdAt` is supplied by
@@ -241,8 +246,8 @@ export function validateBundleEntryPath(
 /**
  * Pack a set of files into a `.zip` byte array with a
  * `lingua-bundle.json` manifest at the root. Unsafe paths throw a plain
- * `RangeError`; size/count failures throw `ProjectBundleExportError` with
- * a stable reason. Export is all-or-nothing — no silent file omission.
+ * `RangeError`; limits and the reserved manifest name throw
+ * `ProjectBundleExportError` with a stable reason. Export is all-or-nothing — no silent file omission.
  */
 export function packBundle(
   files: ProjectBundleFile[],
@@ -259,8 +264,10 @@ export function packBundle(
     if (safe === null) {
       throw new RangeError(`Unsafe bundle entry path: ${file.path}`);
     }
-    if (safe === PROJECT_BUNDLE_MANIFEST_NAME) {
-      throw new RangeError(
+    // The import compares names without case, so a variant would clash too.
+    if (safe.toLowerCase() === PROJECT_BUNDLE_MANIFEST_NAME) {
+      throw new ProjectBundleExportError(
+        'reserved-name',
         `Reserved bundle entry path cannot be exported: ${safe}`
       );
     }

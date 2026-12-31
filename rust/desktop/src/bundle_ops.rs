@@ -87,6 +87,7 @@ bundle_reasons! {
     NonEmptyDir => "non-empty-dir",
     PathTraversal => "path-traversal",
     ReadFailed => "read-failed",
+    ReservedName => "reserved-name",
     TooLarge => "too-large",
     TooManyFiles => "too-many-files",
     WriteFailed => "write-failed",
@@ -348,8 +349,12 @@ fn pack_zip_bundle(
 
         for (rel_path, bytes) in files {
             // Electron also fails the export: skipping the file would lose it.
-            if rel_path == MANIFEST_ENTRY_NAME || !is_valid_bundle_entry_path(rel_path, false) {
+            if !is_valid_bundle_entry_path(rel_path, false) {
                 return Err(BundleReason::WriteFailed);
+            }
+            // The import compares names without case, so a variant would clash too.
+            if rel_path.to_lowercase() == MANIFEST_ENTRY_NAME {
+                return Err(BundleReason::ReservedName);
             }
             if is_too_deep(rel_path, false) {
                 return Err(BundleReason::TooLarge);
@@ -1477,8 +1482,15 @@ mod tests {
 
         assert_eq!(export()["fileCount"], 1);
         fs::remove_file(&saved).expect("saved zip");
-        fs::write(project.join(MANIFEST_ENTRY_NAME), "{}").expect("reserved");
-        assert_eq!(export(), json!({ "ok": false, "reason": "write-failed" }));
+        for name in shared_names("reservedOnExport") {
+            fs::write(project.join(&name), "{}").expect("reserved");
+            assert_eq!(
+                export(),
+                json!({ "ok": false, "reason": "reserved-name" }),
+                "{name}"
+            );
+            fs::remove_file(project.join(&name)).expect("reserved");
+        }
         assert!(!saved.exists());
         let _ = fs::remove_dir_all(&base);
     }

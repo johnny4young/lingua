@@ -36,6 +36,11 @@
     "a|b.txt",
     "a\tb.txt"
   ],
+  "reservedOnExport": [
+    "lingua-bundle.json",
+    "Lingua-Bundle.json",
+    "LINGUA-BUNDLE.JSON"
+  ],
   "accepted": [
     "auxiliary.ts",
     "com10.txt",
@@ -45,6 +50,8 @@
     "console/log.ts",
     "sub/.env",
     "sub/lingua-bundle.json",
+    "sub/Lingua-Bundle.json",
+    "lingua-bundle.json.bak",
     "a..b.txt",
     "git~notes.txt",
     ".gitignore",

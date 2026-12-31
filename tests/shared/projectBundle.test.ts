@@ -179,14 +179,6 @@ describe('packBundle', () => {
     ).toBe('too-many-files');
   });
 
-  it('fails instead of silently omitting a project file at the reserved path', () => {
-    expect(() =>
-      packBundle(
-        [file(PROJECT_BUNDLE_MANIFEST_NAME, '{"project":true}'), file('ok.js')],
-        { createdAt: CREATED_AT }
-      )
-    ).toThrow(/Reserved bundle entry path/u);
-  });
 });
 
 describe('unpackBundle guards', () => {
@@ -337,7 +329,7 @@ describe('BUNDLE_REJECT_REASONS', () => {
     expect(new Set(arr).size).toBe(arr.length);
   });
 
-  it('contains every export limit reason', () => {
+  it('contains every export reason', () => {
     expect(
       BUNDLE_EXPORT_REJECT_REASONS.every((reason) =>
         BUNDLE_REJECT_REASONS.includes(reason)
@@ -427,8 +419,8 @@ describe('folder depth', () => {
   });
 });
 
-describe('text for too-large', () => {
-  it.each(['en', 'es'])('names the folder limit in %s', locale => {
+describe('bundle messages', () => {
+  it.each(['en', 'es'])('names the folder limit and the reserved file in %s', locale => {
     const copy = JSON.parse(
       readFileSync(
         new URL(`../../src/renderer/i18n/locales/${locale}/common.json`, import.meta.url),
@@ -440,6 +432,7 @@ describe('text for too-large', () => {
         new RegExp(`\\b${MAX_BUNDLE_FOLDER_DEPTH}\\b`, 'u')
       );
     }
+    expect(copy['projectBundle.export.reserved-name']).toContain(PROJECT_BUNDLE_MANIFEST_NAME);
   });
 });
 
@@ -471,7 +464,10 @@ describe('entry names shared with the Rust desktop shell', () => {
       new URL('../fixtures/project-bundle/entry-names.json', import.meta.url),
       'utf8'
     )
-  ) as Record<'refused' | 'refusedOnWindows' | 'accepted', string[]>;
+  ) as Record<
+    'refused' | 'refusedOnWindows' | 'reservedOnExport' | 'accepted',
+    string[]
+  >;
 
   it.each(names.refused)('refuses %j on every platform', name => {
     expect(validateBundleEntryPath(name)).toBeNull();
@@ -485,6 +481,12 @@ describe('entry names shared with the Rust desktop shell', () => {
       expect(result.ok && result.files.map(entry => entry.path)).toEqual([name]);
     }
   );
+
+  it.each(names.reservedOnExport)('refuses to export %j in the root', name => {
+    expect(() => packBundle([file('ok.js'), file(name)], { createdAt: CREATED_AT })).toThrow(
+      expect.objectContaining({ reason: 'reserved-name' })
+    );
+  });
 
   /** What each app does with an unsafe `name` that comes with a safe file. */
   function importBoth(name: string, windowsTarget: boolean) {

@@ -568,7 +568,8 @@ file is unreadable, a file or project is oversized, or the file-count cap or the
 limit of 32 nested folders is crossed. Silent omission is not allowed because it
 would turn a successful backup-looking artifact into data loss. For the same
 reason a project file named `lingua-bundle.json` in the root, the name of the
-manifest, fails the export as `write-failed` in Electron and in the Rust shell.
+manifest, fails the export as `reserved-name` in every app. Any case variant
+does too, because the import compares names without case.
 
 Import validates the compressed-byte cap before decoding, rejects unsafe or
 duplicate paths (compared case-insensitively, because macOS and Windows volumes

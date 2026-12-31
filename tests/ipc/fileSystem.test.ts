@@ -1521,13 +1521,15 @@ describe('fs:exportBundle', () => {
   });
 
   it('fails closed instead of omitting a project file at the reserved path', async () => {
-    await writeFile(path.join(tmpRoot, 'lingua-bundle.json'), '{"project":true}');
     const { rootId } = mintFor(tmpRoot);
-
-    expect(await invoke('fs:exportBundle', rootId)).toEqual({
-      ok: false,
-      reason: 'write-failed',
-    });
+    for (const name of ['lingua-bundle.json', 'Lingua-Bundle.json']) {
+      await writeFile(path.join(tmpRoot, name), '{"project":true}');
+      expect(await invoke('fs:exportBundle', rootId)).toEqual({
+        ok: false,
+        reason: 'reserved-name',
+      });
+      await rm(path.join(tmpRoot, name));
+    }
     expect(showSaveDialog).not.toHaveBeenCalled();
   });
 });
