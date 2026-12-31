@@ -1409,6 +1409,17 @@ impl SqlService {
             return Value::Null;
         }
         if is_socket_sql_engine(engine) {
+            let editor_ctx = match engine {
+                "postgres" => self.pg_sessions.editor_name_context(conn_id),
+                "mysql" => self.mysql_sessions.editor_name_context(conn_id),
+                "sqlserver" => self.mssql_sessions.editor_name_context(conn_id),
+                _ => None,
+            };
+            let expected_ctx = match editor_ctx {
+                Some(Err(_)) => return Value::Null,
+                Some(Ok(ctx)) => Some(ctx),
+                None => None,
+            };
             let Ok(prepared) =
                 self.prepare_socket_config(&conn, None, true, Duration::from_secs(15))
             else {
@@ -1418,6 +1429,15 @@ impl SqlService {
                 return Value::Null;
             };
             client.set_io_timeout(Some(Duration::from_secs(10)));
+            if let Some(ed_ctx) = expected_ctx {
+                match client.name_context() {
+                    Ok(est_ctx) if est_ctx == ed_ctx => {}
+                    _ => {
+                        client.close();
+                        return Value::Null;
+                    }
+                }
+            }
             let est = client.estimate_rows(sql);
             client.close();
             return match est {
@@ -2668,6 +2688,14 @@ impl SocketSqlClient {
         }
     }
 
+    fn name_context(&mut self) -> Result<String, SqlDriverError> {
+        match self {
+            Self::Pg(c) => c.name_context(),
+            Self::Mysql(c) => c.name_context(),
+            Self::Mssql(c) => c.name_context(),
+        }
+    }
+
     fn estimate_rows(&mut self, sql: &str) -> Result<Option<u64>, SqlDriverError> {
         match self {
             Self::Pg(c) => c.estimate_rows(sql),
@@ -2736,6 +2764,7 @@ struct PreparedSocketConfig {
     first_addr: SocketAddr,
     resolve_ms: u64,
     is_private: bool,
+    allow_private_host: bool,
     ssl_mode: String,
 }
 
@@ -2779,6 +2808,7 @@ impl PreparedSocketConfig {
             ssl: self.ssl.clone(),
             read_only: self.read_only,
             connect_timeout: self.connect_timeout,
+            allow_private_host: self.allow_private_host,
         }
     }
 }
@@ -2882,6 +2912,7 @@ fn build_socket_config(
         first_addr,
         resolve_ms,
         is_private,
+        allow_private_host: allow_private,
         ssl_mode,
     })
 }
@@ -3073,7 +3104,7 @@ fn connect_any(addrs: &[SocketAddr], budget: Duration) -> std::io::Result<TcpStr
     last
 }
 
-fn resolve_host_with_timeout(
+pub(crate) fn resolve_host_with_timeout(
     host: &str,
     port: u16,
     timeout: Duration,
@@ -6369,6 +6400,149 @@ Match host other
         );
 
         svc.stop_all();
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn estimate_returns_null_when_mysql_editor_context_diverges() {
+        use std::io::{Read, Write};
+        let root = env::temp_dir().join(format!("lingua-sql-ctx-{}", generate_uuid_v4()));
+        let user_data = root.join("userdata");
+        fs::create_dir_all(&user_data).unwrap();
+        let svc = free_service(&user_data);
+
+        // Minimal MySQL server reporting db = "shop" on the first session (editor)
+        // and db = "prod" on the fresh estimate connection.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let srv = thread::spawn(move || {
+            let mut handles = Vec::new();
+            for (idx, db_name) in ["shop", "prod"].into_iter().enumerate() {
+                let (mut s, _) = listener.accept().unwrap();
+                handles.push(thread::spawn(move || {
+                    let mut hs = vec![10u8];
+                    hs.extend_from_slice(b"8.0.36\0");
+                    hs.extend_from_slice(&((idx + 1) as u32).to_le_bytes());
+                    hs.extend_from_slice(b"12345678\0");
+                    let caps: u32 = 0x0108_a201;
+                    hs.extend_from_slice(&(caps as u16).to_le_bytes());
+                    hs.push(45);
+                    hs.extend_from_slice(&2_u16.to_le_bytes());
+                    hs.extend_from_slice(&((caps >> 16) as u16).to_le_bytes());
+                    hs.push(21);
+                    hs.extend_from_slice(&[0u8; 10]);
+                    hs.extend_from_slice(b"123456789012\0mysql_native_password\0");
+                    let write_pkt = |sock: &mut std::net::TcpStream, seq: u8, payload: &[u8]| {
+                        let len = payload.len();
+                        sock.write_all(&[
+                            (len & 0xff) as u8,
+                            ((len >> 8) & 0xff) as u8,
+                            ((len >> 16) & 0xff) as u8,
+                            seq,
+                        ])
+                        .unwrap();
+                        sock.write_all(payload).unwrap();
+                        sock.flush().unwrap();
+                    };
+                    let read_pkt = |sock: &mut std::net::TcpStream| -> Option<Vec<u8>> {
+                        let mut hdr = [0u8; 4];
+                        sock.read_exact(&mut hdr).ok()?;
+                        let len = usize::from(hdr[0])
+                            | (usize::from(hdr[1]) << 8)
+                            | (usize::from(hdr[2]) << 16);
+                        let mut buf = vec![0u8; len];
+                        if len > 0 {
+                            sock.read_exact(&mut buf).ok()?;
+                        }
+                        Some(buf)
+                    };
+                    write_pkt(&mut s, 0, &hs);
+                    let _ = read_pkt(&mut s); // HandshakeResponse41
+                    write_pkt(&mut s, 2, &[0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00]);
+                    if idx == 0 {
+                        // Editor runs CREATE TEMPORARY TABLE
+                        let _ = read_pkt(&mut s);
+                        write_pkt(&mut s, 1, &[0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00]);
+                    } else {
+                        // Estimate session connects read-only and sets transaction read-only first.
+                        let _ = read_pkt(&mut s);
+                        write_pkt(&mut s, 1, &[0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00]);
+                    }
+                    // Both sessions answer SELECT DATABASE() AS db
+                    let Some(cmd) = read_pkt(&mut s) else {
+                        return;
+                    };
+                    assert!(
+                        String::from_utf8_lossy(&cmd[1..])
+                            .to_ascii_uppercase()
+                            .contains("DATABASE()"),
+                        "unexpected query on conn {idx}: {}",
+                        String::from_utf8_lossy(&cmd[1..])
+                    );
+                    write_pkt(&mut s, 1, &[1]);
+                    let mut col = Vec::new();
+                    for part in [b"def".as_slice(), b"db", b"t", b"t", b"db", b"db"] {
+                        col.push(part.len() as u8);
+                        col.extend_from_slice(part);
+                    }
+                    col.extend_from_slice(&[0x0c, 45, 0, 64, 0, 0, 0, 0xfd, 0, 0, 0, 0, 0]);
+                    write_pkt(&mut s, 2, &col);
+                    let mut row = vec![db_name.len() as u8];
+                    row.extend_from_slice(db_name.as_bytes());
+                    write_pkt(&mut s, 3, &row);
+                    write_pkt(&mut s, 4, &[0xfe, 0, 0, 2, 0, 0, 0]);
+                    let _ = read_pkt(&mut s); // COM_QUIT on close/stop
+                }));
+            }
+            for h in handles {
+                h.join().unwrap();
+            }
+        });
+
+        let saved = svc
+            .handle_invoke(
+                "sql-db:save",
+                &[json!({
+                    "engine": "mysql",
+                    "name": "Ctx MySQL",
+                    "host": "127.0.0.1",
+                    "port": addr.port(),
+                    "database": "prod",
+                    "user": "app",
+                    "ssl": { "mode": "disable" },
+                    "readOnly": false,
+                    "allowPrivateHost": true,
+                    "passwordMode": "none"
+                })],
+            )
+            .unwrap()
+            .unwrap();
+        let id = saved["connection"]["id"].clone();
+
+        let exec_res = svc
+            .handle_invoke(
+                "sql-db:execute",
+                &[
+                    json!("ctx-1"),
+                    id.clone(),
+                    json!("CREATE TEMPORARY TABLE tmp_x (id INT)"),
+                    json!({ "timeoutMs": 5000 }),
+                ],
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(exec_res["status"], "success", "{exec_res}");
+        let est = svc
+            .handle_invoke(
+                "sql-db:estimate",
+                &[id.clone(), json!("DELETE FROM orders")],
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(est, Value::Null, "diverged nameContext must return null");
+
+        svc.stop_all();
+        srv.join().unwrap();
         let _ = fs::remove_dir_all(&root);
     }
 }

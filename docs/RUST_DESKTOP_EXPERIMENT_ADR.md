@@ -97,24 +97,27 @@ migration.
   `verify-ca`, `verify-full`, plus custom CA and mTLS client PEMs, including IP
   SAN identity verification), persistent sessions per connection, execution
   (`sql-db:execute`/`sql-db:fetch`/`sql-db:cancel`, streaming rows on
-  PostgreSQL and MySQL and buffering batch results up to 64 MiB on SQL Server),
-  write estimates (`sql-db:estimate`), full catalog introspection
-  (`sql-db:introspect`), and transactional row edits (`sql-db:apply-edits`) with
-  lock/statement timeouts and optimistic conflict detection:
+  PostgreSQL, MySQL, and SQL Server), write estimates (`sql-db:estimate`,
+  comparing editor `nameContext` before returning a row estimate), full catalog
+  introspection (`sql-db:introspect`), and transactional row edits
+  (`sql-db:apply-edits`) with lock/statement timeouts and optimistic conflict
+  detection; idle pooled sockets are probed before reuse and reconnected when
+  closed by the server:
   - PostgreSQL v3.0: Cleartext/MD5/SCRAM-SHA-256 auth, server-side portal
     streaming, out-of-band `CancelRequest`, `EXPLAIN (FORMAT JSON)`, and shared
     `pg_catalog` introspection.
   - MySQL / MariaDB Protocol 10: `mysql_native_password`,
     `caching_sha2_password`, and `mysql_clear_password` auth, streaming text
-    rows, `KILL QUERY` cancel, `EXPLAIN` estimates, `information_schema`
-    introspection, and server-side prepared statements in `STRICT_ALL_TABLES`
-    mode for row edits.
-  - SQL Server TDS 7.4: TDS-wrapped `PRELOGIN` TLS handshake, `LOGIN7` auth,
-    transaction descriptor tracking, `SQL_BATCH`, parameterized `sp_executesql`
-    RPCs, `ATTENTION` cancel on plain connections (closing the socket on TLS
-    connections), `SET SHOWPLAN_ALL` (`EXPLAIN` and write estimates),
-    `sys`/`INFORMATION_SCHEMA` introspection, and `@@ROWCOUNT` transactional row
-    edits.
+    rows (`KILL QUERY` and drain on early close to keep the session alive),
+    `EXPLAIN` estimates, `information_schema` introspection, and server-side
+    prepared statements in `STRICT_ALL_TABLES` mode for row edits.
+  - SQL Server TDS 7.4: TDS-wrapped `PRELOGIN` TLS handshake, `LOGIN7` auth
+    (including `ENVCHANGE` `ROUTING_CHANGE` redirects under `allowPrivateHost`
+    policy), transaction descriptor tracking, incremental packet/row streaming
+    for `SQL_BATCH`, parameterized `sp_executesql` RPCs, `ATTENTION` cancel on
+    plain connections (closing the socket on TLS connections),
+    `SET SHOWPLAN_ALL` (`EXPLAIN` and write estimates), `sys`/`INFORMATION_SCHEMA`
+    introspection, and `@@ROWCOUNT` transactional row edits.
 
 Known gaps against the Electron app:
 

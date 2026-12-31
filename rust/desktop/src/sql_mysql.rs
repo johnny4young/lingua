@@ -24,7 +24,7 @@ use crate::sql_engine::{
 };
 use crate::sql_http::{HttpQueryResult, HttpRows, SslConfig, row_object};
 use crate::sql_http_tls::{self, PinnedTls};
-use crate::sql_postgres::{connect_pinned_tcp, hex_lower, parse_host_for_tls};
+use crate::sql_postgres::{connect_pinned_tcp, hex_lower, parse_host_for_tls, tcp_is_alive};
 
 const MAX_MYSQL_PACKET_BYTES: usize = 64 * 1024 * 1024;
 const MAX_MYSQL_COLUMNS: u64 = 65_535;
@@ -179,6 +179,7 @@ pub struct MysqlClient {
     capabilities: u32,
     encrypted: bool,
     healthy: bool,
+    made_temporary: bool,
 }
 
 impl MysqlClient {
@@ -258,6 +259,7 @@ impl MysqlClient {
             capabilities: client_caps,
             encrypted,
             healthy: true,
+            made_temporary: false,
         };
 
         // 3. Send HandshakeResponse41 and complete auth exchange.
@@ -275,6 +277,37 @@ impl MysqlClient {
 
     pub fn is_healthy(&self) -> bool {
         self.healthy
+    }
+
+    pub fn is_idle_alive(&self) -> bool {
+        self.healthy
+            && self
+                .raw_sock
+                .as_ref()
+                .is_none_or(|s| tcp_is_alive(s, self.encrypted, false))
+    }
+
+    pub fn name_context(&mut self) -> Result<String, SqlDriverError> {
+        let (_, rows, _) = self.query_all("SELECT DATABASE() AS db")?;
+        let db = rows
+            .first()
+            .and_then(|r| r.get("db"))
+            .cloned()
+            .unwrap_or(Value::Null);
+        Ok(json!([db, self.made_temporary]).to_string())
+    }
+
+    fn drain_remaining_text_rows(&mut self, deadline: Instant) -> Result<(), SqlDriverError> {
+        loop {
+            if Instant::now() > deadline {
+                self.healthy = false;
+                return Err(SqlDriverError::timed_out());
+            }
+            let (pkt, _) = self.read_pkt()?;
+            if pkt.is_empty() || (pkt[0] == 0xfe && pkt.len() < 0x0100_0000) || pkt[0] == 0xff {
+                return Ok(());
+            }
+        }
     }
 
     pub fn connection_id(&self) -> u32 {
@@ -934,6 +967,7 @@ impl Drop for MysqlSessionLease {
 
 struct MysqlStreamRows {
     lease: MysqlSessionLease,
+    kill_config: MysqlConnectConfig,
     defs: Vec<MysqlColumnDef>,
     names: Vec<String>,
     done: bool,
@@ -987,9 +1021,34 @@ impl Iterator for MysqlStreamRows {
 impl Drop for MysqlStreamRows {
     fn drop(&mut self) {
         if !self.done {
-            // An abandoned MySQL resultset still has unread packets on the wire; drop the socket cleanly.
-            self.lease.alive = false;
             self.done = true;
+            if !self.lease.client_mut().is_healthy() {
+                self.lease.alive = false;
+                return;
+            }
+            // Kill synchronously before the lease drops so the side-connect never hits a later query.
+            let conn_id = self.lease.client_mut().connection_id();
+            if conn_id != 0 {
+                send_kill_query(&self.kill_config, conn_id);
+            }
+            self.lease
+                .client_mut()
+                .set_io_timeout(Some(Duration::from_secs(3)));
+            let drained = self
+                .lease
+                .client_mut()
+                .drain_remaining_text_rows(Instant::now() + Duration::from_secs(3));
+            self.lease.client_mut().set_io_timeout(None);
+            if drained.is_err()
+                || (self.guarded_ro
+                    && self
+                        .lease
+                        .client_mut()
+                        .exec_query_discard("ROLLBACK")
+                        .is_err())
+            {
+                self.lease.alive = false;
+            }
         }
     }
 }
@@ -1037,6 +1096,49 @@ impl MysqlSessionPool {
         }
     }
 
+    pub fn editor_name_context(&self, conn_id: &str) -> Option<Result<String, SqlDriverError>> {
+        let slot = {
+            let slots = self.slots.lock().expect("mysql session pool mutex");
+            slots.get(conn_id).cloned()?
+        };
+        let mut client = {
+            let mut state = slot.state.lock().expect("mysql slot mutex");
+            let deadline = Instant::now() + Duration::from_millis(200);
+            while state.busy {
+                let rem = deadline.saturating_duration_since(Instant::now());
+                if rem.is_zero() {
+                    return Some(Err(SqlDriverError::sql("Editor session busy.")));
+                }
+                let (next, _) = slot
+                    .ready
+                    .wait_timeout(state, rem.min(SESSION_WAIT_POLL))
+                    .expect("mysql slot condvar");
+                state = next;
+            }
+            let c = state.client.take()?;
+            if !c.is_idle_alive() {
+                c.quit();
+                return None;
+            }
+            state.busy = true;
+            c
+        };
+        client.set_io_timeout(Some(Duration::from_secs(3)));
+        let res = client.name_context();
+        client.set_io_timeout(None);
+        {
+            let mut state = slot.state.lock().expect("mysql slot mutex");
+            if client.is_healthy() {
+                state.client = Some(client);
+            } else {
+                client.quit();
+            }
+            state.busy = false;
+            slot.ready.notify_all();
+        }
+        Some(res)
+    }
+
     fn acquire(
         &self,
         session_id: &str,
@@ -1057,7 +1159,11 @@ impl MysqlSessionPool {
             }
             control.check()?;
             state.busy = true;
-            if state.fingerprint == fp && state.client.as_ref().is_some_and(MysqlClient::is_healthy)
+            if state.fingerprint == fp
+                && state
+                    .client
+                    .as_ref()
+                    .is_some_and(MysqlClient::is_idle_alive)
             {
                 state.client.take()
             } else {
@@ -1103,6 +1209,9 @@ impl MysqlSessionPool {
         control: &RunControl,
     ) -> Result<HttpQueryResult, SqlDriverError> {
         let mut lease = self.acquire(session_id, config, control)?;
+        if crate::sql_engine::may_create_mysql_temporary_table(sql) {
+            lease.client_mut().made_temporary = true;
+        }
         let hook_active = Arc::clone(&lease.hook_active);
         hook_active.store(true, Ordering::SeqCst);
         let fallback_sock = lease.client_mut().raw_socket_clone();
@@ -1239,6 +1348,7 @@ impl MysqlSessionPool {
                 hook_active.store(false, Ordering::SeqCst);
                 let iter: HttpRows = Box::new(MysqlStreamRows {
                     lease,
+                    kill_config: config.clone(),
                     defs,
                     names,
                     done: false,
@@ -2960,6 +3070,123 @@ pub(crate) mod tests {
         assert!(kill_rx.recv_timeout(Duration::from_millis(120)).is_err());
         pool.stop_all();
         shutdown_mock_mysql(addr, &stop);
+        srv.join().unwrap();
+    }
+
+    #[test]
+    fn mysql_early_drop_kills_and_drains_keeping_session_and_tracks_temp_and_idle_close() {
+        let caps = CLIENT_LONG_PASSWORD
+            | CLIENT_PROTOCOL_41
+            | CLIENT_SECURE_CONNECTION
+            | CLIENT_PLUGIN_AUTH
+            | CLIENT_DEPRECATE_EOF;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (kill_tx, kill_rx) = mpsc::channel();
+        let srv = thread::spawn(move || {
+            // Connection 1: serves 20 rows, receives KILL QUERY on side conn while draining,
+            // then stays alive for a second query and name_context!
+            let (mut s1, _) = listener.accept().unwrap();
+            write_mysql_packet(
+                &mut s1,
+                0,
+                &mock_handshake_v10(caps, "mysql_native_password"),
+            )
+            .unwrap();
+            let mut r1 = BufReader::new(s1.try_clone().unwrap());
+            let _ = read_mysql_packet(&mut r1).unwrap();
+            write_mysql_packet(&mut s1, 2, &[0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00]).unwrap();
+
+            // Query 1: send 20 text rows + OK-EOF (client drops after reading 1 row).
+            let _ = read_mysql_packet(&mut r1).unwrap();
+            write_mysql_packet(&mut s1, 1, &[1]).unwrap();
+            write_mysql_packet(&mut s1, 2, &mock_col_def("n", 0xfd)).unwrap();
+            let mut seq = 3u8;
+            for i in 0..20 {
+                let mut row = Vec::new();
+                write_lenenc_str_test(&mut row, i.to_string().as_bytes());
+                write_mysql_packet(&mut s1, seq, &row).unwrap();
+                seq = seq.wrapping_add(1);
+            }
+            write_mysql_packet(&mut s1, seq, &mock_ok_eof_with_info("done")).unwrap();
+
+            // Side connection receives KILL QUERY 99.
+            let (mut ks, _) = listener.accept().unwrap();
+            write_mysql_packet(
+                &mut ks,
+                0,
+                &mock_handshake_v10(caps, "mysql_native_password"),
+            )
+            .unwrap();
+            let mut kr = BufReader::new(ks.try_clone().unwrap());
+            let _ = read_mysql_packet(&mut kr).unwrap();
+            write_mysql_packet(&mut ks, 2, &[0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00]).unwrap();
+            let (kill_pkt, _) = read_mysql_packet(&mut kr).unwrap();
+            let kill_sql = String::from_utf8_lossy(&kill_pkt[1..]).into_owned();
+            kill_tx.send(kill_sql).unwrap();
+            write_mysql_packet(&mut ks, 1, &[0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00]).unwrap();
+            let _ = read_mysql_packet(&mut kr); // COM_QUIT
+
+            // Same Connection 1 serves CREATE TEMPORARY TABLE + name_context (SELECT DATABASE()).
+            let _ = read_mysql_packet(&mut r1).unwrap();
+            write_mysql_packet(&mut s1, 1, &[0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00]).unwrap();
+            let _ = read_mysql_packet(&mut r1).unwrap();
+            write_mysql_packet(&mut s1, 1, &[1]).unwrap();
+            write_mysql_packet(&mut s1, 2, &mock_col_def("db", 0xfd)).unwrap();
+            let mut db_row = Vec::new();
+            write_lenenc_str_test(&mut db_row, b"shop");
+            write_mysql_packet(&mut s1, 3, &db_row).unwrap();
+            write_mysql_packet(&mut s1, 4, &mock_ok_eof_with_info("ok")).unwrap();
+            let _ = s1.shutdown(Shutdown::Both);
+            drop(s1);
+
+            // Connection 2: transparent reconnect after Connection 1 closed idle.
+            let (mut s2, _) = listener.accept().unwrap();
+            write_mysql_packet(
+                &mut s2,
+                0,
+                &mock_handshake_v10(caps, "mysql_native_password"),
+            )
+            .unwrap();
+            let mut r2 = BufReader::new(s2.try_clone().unwrap());
+            let _ = read_mysql_packet(&mut r2).unwrap();
+            write_mysql_packet(&mut s2, 2, &[0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00]).unwrap();
+            let _ = read_mysql_packet(&mut r2).unwrap();
+            write_mysql_packet(&mut s2, 1, &[0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00]).unwrap();
+            let _ = read_mysql_packet(&mut r2); // COM_QUIT
+        });
+
+        let pool = MysqlSessionPool::default();
+        let c = cfg(addr, "", "disable");
+        let ctl = RunControl::new("my-drain");
+        let mut res = pool
+            .run_query("my-drain", &c, "SELECT n FROM big", false, &ctl)
+            .unwrap();
+        assert_eq!(res.rows.next().unwrap().unwrap()["n"], "0");
+        drop(res); // Early drop sends KILL QUERY and drains remaining 19 rows cleanly.
+        assert_eq!(
+            kill_rx.recv_timeout(Duration::from_secs(2)).unwrap(),
+            "KILL QUERY 99"
+        );
+
+        // Same session handles CREATE TEMPORARY TABLE and records made_temporary = true.
+        let ctl2 = RunControl::new("my-drain");
+        pool.run_query(
+            "my-drain",
+            &c,
+            "CREATE TEMPORARY TABLE tmp_x (id INT)",
+            false,
+            &ctl2,
+        )
+        .unwrap();
+        let ctx = pool.editor_name_context("my-drain").unwrap().unwrap();
+        assert_eq!(ctx, r#"["shop",true]"#);
+
+        // Wait for server to close idle Connection 1, then reconnect transparently on Connection 2.
+        thread::sleep(Duration::from_millis(40));
+        let ctl3 = RunControl::new("my-drain");
+        assert!(pool.run_query("my-drain", &c, "DO 1", false, &ctl3).is_ok());
+        pool.stop_all();
         srv.join().unwrap();
     }
 }

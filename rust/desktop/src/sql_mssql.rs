@@ -24,7 +24,7 @@ use crate::sql_engine::{
 };
 use crate::sql_http::{HttpQueryResult, HttpRows, SslConfig, row_object};
 use crate::sql_http_tls::{self, PinnedTls};
-use crate::sql_postgres::{connect_pinned_tcp, hex_lower, parse_host_for_tls};
+use crate::sql_postgres::{connect_pinned_tcp, hex_lower, parse_host_for_tls, tcp_is_alive};
 
 const TDS_PACKET_SIZE: usize = 4096;
 const MAX_TDS_MESSAGE_BYTES: usize = 64 * 1024 * 1024;
@@ -76,6 +76,7 @@ pub struct MssqlConnectConfig {
     pub ssl: SslConfig,
     pub read_only: bool,
     pub connect_timeout: Duration,
+    pub allow_private_host: bool,
 }
 
 impl MssqlConnectConfig {
@@ -245,6 +246,7 @@ impl MssqlServerError {
 enum EnvChange {
     TxDescriptor(u64),
     PacketSize(usize),
+    Routing { host: String, port: u16 },
 }
 
 pub struct MssqlClient {
@@ -259,6 +261,13 @@ pub struct MssqlClient {
 
 impl MssqlClient {
     pub fn connect(config: &MssqlConnectConfig) -> Result<Self, SqlDriverError> {
+        Self::connect_with_redirects(config, 0)
+    }
+
+    fn connect_with_redirects(
+        config: &MssqlConnectConfig,
+        redirects: u8,
+    ) -> Result<Self, SqlDriverError> {
         sql_http_tls::check_settings(&config.ssl)?;
         let pinned_tls = if config.ssl.mode != "disable" {
             let parsed_host = parse_host_for_tls(&config.host)?;
@@ -393,7 +402,50 @@ impl MssqlClient {
             }
         }
         let (_, body) = client.read_msg()?;
-        client.parse_login_response(&body)?;
+        if let Some((alt_host, alt_port)) = client.parse_login_response(&body)? {
+            client.close();
+            if redirects >= 2 || alt_host.trim().is_empty() || alt_port == 0 {
+                return Err(SqlDriverError::connect(
+                    "server",
+                    "unknown",
+                    "Invalid SQL Server routing redirect.",
+                ));
+            }
+            if !config.allow_private_host && crate::http_ops::is_blocked_hostname(&alt_host) {
+                return Err(SqlDriverError::connect(
+                    "policy",
+                    "blocked-host",
+                    "Redirected host blocked by policy.",
+                ));
+            }
+            let addrs = crate::sql_ops::resolve_host_with_timeout(
+                &alt_host,
+                alt_port,
+                config.connect_timeout,
+            )
+            .map_err(|msg| SqlDriverError::connect("resolve", "dns", msg))?;
+            if addrs.is_empty() {
+                return Err(SqlDriverError::connect(
+                    "resolve",
+                    "dns",
+                    "No addresses returned for redirected host.",
+                ));
+            }
+            if !config.allow_private_host
+                && addrs.iter().any(|a| crate::http_ops::is_private_ip(a.ip()))
+            {
+                return Err(SqlDriverError::connect(
+                    "policy",
+                    "blocked-host",
+                    "Redirected host resolves to a private or loopback IP blocked by policy.",
+                ));
+            }
+            let mut next = config.clone();
+            next.host = alt_host;
+            next.port = alt_port;
+            next.addrs = addrs;
+            return Self::connect_with_redirects(&next, redirects + 1);
+        }
         client.set_io_timeout(None);
         Ok(client)
     }
@@ -404,6 +456,19 @@ impl MssqlClient {
 
     pub fn is_healthy(&self) -> bool {
         self.healthy
+    }
+
+    pub fn is_idle_alive(&self) -> bool {
+        self.healthy
+            && self
+                .raw_sock
+                .as_ref()
+                .is_none_or(|s| tcp_is_alive(s, self.encrypted, false))
+    }
+
+    pub fn name_context(&mut self) -> Result<String, SqlDriverError> {
+        let (_, rows, _) = self.exec_batch("SELECT DB_NAME() AS db, USER_NAME() AS usr")?;
+        Ok(rows.first().cloned().unwrap_or(Value::Null).to_string())
     }
 
     pub fn raw_socket_clone(&self) -> Option<TcpStream> {
@@ -573,16 +638,21 @@ impl MssqlClient {
 
     // --------------------------------------------------- Protocol internals
 
-    fn parse_login_response(&mut self, body: &[u8]) -> Result<(), SqlDriverError> {
+    fn parse_login_response(
+        &mut self,
+        body: &[u8],
+    ) -> Result<Option<(String, u16)>, SqlDriverError> {
         let mut cur = TokenCursor::new(body);
         let mut login_ack = false;
         let mut missing_db: Option<MssqlServerError> = None;
         let mut first_err: Option<MssqlServerError> = None;
+        let mut routing: Option<(String, u16)> = None;
         while let Some(tok) = cur.next_u8() {
             match tok {
                 TOK_ENVCHANGE => match cur.parse_envchange()? {
                     Some(EnvChange::TxDescriptor(tx)) => self.tx_descriptor = tx,
                     Some(EnvChange::PacketSize(sz)) => self.max_packet_size = sz,
+                    Some(EnvChange::Routing { host, port }) => routing = Some((host, port)),
                     None => {}
                 },
                 TOK_INFO => {
@@ -629,7 +699,7 @@ impl MssqlClient {
                 "SQL Server did not acknowledge login.",
             ));
         }
-        Ok(())
+        Ok(routing)
     }
 
     fn exec_batch(&mut self, sql: &str) -> Result<MssqlQueryOutput, SqlDriverError> {
@@ -692,6 +762,180 @@ impl MssqlClient {
         self.parse_query_tokens(&body)
     }
 
+    fn start_batch_stream(&mut self, sql: &str) -> Result<MssqlBatchStart, SqlDriverError> {
+        let mut payload = build_all_headers(self.tx_descriptor);
+        payload.extend_from_slice(&encode_utf16le(sql));
+        self.write_msg(PKT_SQL_BATCH, &payload)?;
+
+        let mut state = MssqlStreamState::default();
+        loop {
+            let mut cur = TokenCursor {
+                src: PacketSource {
+                    stream: &mut self.stream,
+                    buf: &mut state.buf,
+                    pos: &mut state.pos,
+                    eom: &mut state.eom,
+                    healthy: &mut self.healthy,
+                },
+            };
+            let Some(tok) = cur.next_u8_res()? else {
+                break;
+            };
+            match tok {
+                TOK_COLMETADATA => {
+                    let cols = cur.parse_colmetadata()?;
+                    if !cols.is_empty() {
+                        state.result_sets += 1;
+                        state.active_cols = cols;
+                        if state.result_sets == 1 {
+                            state.first_cols = state.active_cols.clone();
+                            state.names = state.first_cols.iter().map(|c| c.name.clone()).collect();
+                            let columns: Vec<Value> = state
+                                .first_cols
+                                .iter()
+                                .map(|c| json!({ "name": c.name, "type": c.grid_type }))
+                                .collect();
+                            return Ok(MssqlBatchStart::Rows { columns, state });
+                        }
+                    } else {
+                        state.active_cols.clear();
+                    }
+                }
+                TOK_DONE | TOK_DONEPROC | TOK_DONEINPROC => {
+                    let status = cur.read_u16_le()?;
+                    let _cur_cmd = cur.read_u16_le()?;
+                    let count = cur.read_u64_le()?;
+                    if (status & 0x0010) != 0 && state.first_cols.is_empty() {
+                        state.affected_rows = Some(count);
+                    }
+                }
+                TOK_ENVCHANGE => match cur.parse_envchange()? {
+                    Some(EnvChange::TxDescriptor(tx)) => self.tx_descriptor = tx,
+                    Some(EnvChange::PacketSize(sz)) => self.max_packet_size = sz,
+                    Some(EnvChange::Routing { .. }) | None => {}
+                },
+                TOK_INFO => {
+                    let _ = cur.parse_error_or_info()?;
+                }
+                TOK_ERROR => {
+                    let err = cur.parse_error_or_info()?;
+                    if state.first_err.is_none() {
+                        state.first_err = Some(err);
+                    }
+                }
+                TOK_ORDER | TOK_TABNAME | TOK_COLINFO => {
+                    let len = cur.read_u16_le()? as usize;
+                    cur.skip(len)?;
+                }
+                TOK_RETURNSTATUS => {
+                    cur.skip(4)?;
+                }
+                TOK_RETURNVALUE => {
+                    cur.skip_return_value()?;
+                }
+                other => {
+                    self.healthy = false;
+                    return Err(SqlDriverError::sql(format!(
+                        "Unsupported TDS response token 0x{other:02x}."
+                    )));
+                }
+            }
+        }
+        if let Some(err) = state.first_err {
+            return Err(err.into_query_error());
+        }
+        Ok(MssqlBatchStart::Finished {
+            affected_rows: state.affected_rows,
+        })
+    }
+
+    fn read_next_stream_row(
+        &mut self,
+        state: &mut MssqlStreamState,
+    ) -> Result<Option<Value>, SqlDriverError> {
+        loop {
+            let mut cur = TokenCursor {
+                src: PacketSource {
+                    stream: &mut self.stream,
+                    buf: &mut state.buf,
+                    pos: &mut state.pos,
+                    eom: &mut state.eom,
+                    healthy: &mut self.healthy,
+                },
+            };
+            let Some(tok) = cur.next_u8_res()? else {
+                if let Some(err) = state.first_err.take() {
+                    return Err(err.into_query_error());
+                }
+                return Ok(None);
+            };
+            match tok {
+                TOK_ROW | TOK_NBCROW => {
+                    let row = match cur.parse_row(&state.active_cols, tok == TOK_NBCROW) {
+                        Ok(r) => r,
+                        Err(e) => {
+                            self.healthy = false;
+                            return Err(e);
+                        }
+                    };
+                    if state.result_sets == 1 {
+                        return Ok(Some(row_object(&state.names, row)));
+                    }
+                }
+                TOK_COLMETADATA => {
+                    let cols = match cur.parse_colmetadata() {
+                        Ok(c) => c,
+                        Err(e) => {
+                            self.healthy = false;
+                            return Err(e);
+                        }
+                    };
+                    if !cols.is_empty() {
+                        state.result_sets += 1;
+                        state.active_cols = cols;
+                    } else {
+                        state.active_cols.clear();
+                    }
+                }
+                TOK_DONE | TOK_DONEPROC | TOK_DONEINPROC => {
+                    let _status = cur.read_u16_le()?;
+                    let _cur_cmd = cur.read_u16_le()?;
+                    let _count = cur.read_u64_le()?;
+                }
+                TOK_ENVCHANGE => match cur.parse_envchange()? {
+                    Some(EnvChange::TxDescriptor(tx)) => self.tx_descriptor = tx,
+                    Some(EnvChange::PacketSize(sz)) => self.max_packet_size = sz,
+                    Some(EnvChange::Routing { .. }) | None => {}
+                },
+                TOK_INFO => {
+                    let _ = cur.parse_error_or_info()?;
+                }
+                TOK_ERROR => {
+                    let err = cur.parse_error_or_info()?;
+                    if state.first_err.is_none() {
+                        state.first_err = Some(err);
+                    }
+                }
+                TOK_ORDER | TOK_TABNAME | TOK_COLINFO => {
+                    let len = cur.read_u16_le()? as usize;
+                    cur.skip(len)?;
+                }
+                TOK_RETURNSTATUS => {
+                    cur.skip(4)?;
+                }
+                TOK_RETURNVALUE => {
+                    cur.skip_return_value()?;
+                }
+                other => {
+                    self.healthy = false;
+                    return Err(SqlDriverError::sql(format!(
+                        "Unsupported TDS response token 0x{other:02x}."
+                    )));
+                }
+            }
+        }
+    }
+
     fn parse_query_tokens(&mut self, body: &[u8]) -> Result<MssqlQueryOutput, MssqlExecError> {
         let mut cur = TokenCursor::new(body);
         let mut first_cols: Vec<MssqlColMeta> = Vec::new();
@@ -744,7 +988,7 @@ impl MssqlClient {
                 TOK_ENVCHANGE => match cur.parse_envchange().map_err(MssqlExecError::Driver)? {
                     Some(EnvChange::TxDescriptor(tx)) => self.tx_descriptor = tx,
                     Some(EnvChange::PacketSize(sz)) => self.max_packet_size = sz,
-                    None => {}
+                    Some(EnvChange::Routing { .. }) | None => {}
                 },
                 TOK_INFO => {
                     let _ = cur.parse_error_or_info().map_err(MssqlExecError::Driver)?;
@@ -815,6 +1059,90 @@ type MssqlQueryOutput = (Vec<Value>, Vec<Value>, Option<u64>);
 enum MssqlExecError {
     Server(MssqlServerError),
     Driver(SqlDriverError),
+}
+
+#[derive(Default)]
+struct MssqlStreamState {
+    buf: Vec<u8>,
+    pos: usize,
+    eom: bool,
+    result_sets: usize,
+    active_cols: Vec<MssqlColMeta>,
+    first_cols: Vec<MssqlColMeta>,
+    names: Vec<String>,
+    affected_rows: Option<u64>,
+    first_err: Option<MssqlServerError>,
+}
+
+enum MssqlBatchStart {
+    Finished {
+        affected_rows: Option<u64>,
+    },
+    Rows {
+        columns: Vec<Value>,
+        state: MssqlStreamState,
+    },
+}
+
+struct MssqlStreamRows {
+    lease: MssqlSessionLease,
+    state: MssqlStreamState,
+    done: bool,
+    guarded: bool,
+}
+
+impl Iterator for MssqlStreamRows {
+    type Item = Result<Value, SqlDriverError>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.done {
+            return None;
+        }
+        match self
+            .lease
+            .client_mut()
+            .read_next_stream_row(&mut self.state)
+        {
+            Ok(Some(row)) => Some(Ok(row)),
+            Ok(None) => {
+                self.done = true;
+                if self.guarded
+                    && self
+                        .lease
+                        .client_mut()
+                        .exec_batch("IF @@TRANCOUNT > 0 ROLLBACK")
+                        .is_err()
+                {
+                    self.lease.alive = false;
+                }
+                None
+            }
+            Err(err) => {
+                self.done = true;
+                if !self.lease.client_mut().is_healthy()
+                    || (self.guarded
+                        && self
+                            .lease
+                            .client_mut()
+                            .exec_batch("IF @@TRANCOUNT > 0 ROLLBACK")
+                            .is_err())
+                {
+                    self.lease.alive = false;
+                }
+                Some(Err(err))
+            }
+        }
+    }
+}
+
+impl Drop for MssqlStreamRows {
+    fn drop(&mut self) {
+        if !self.done {
+            // An unexhausted TDS response still has unread packets on the wire; close cleanly.
+            self.lease.alive = false;
+            self.done = true;
+        }
+    }
 }
 
 // ------------------------------------------------------ Persistent sessions
@@ -910,6 +1238,49 @@ impl MssqlSessionPool {
         }
     }
 
+    pub fn editor_name_context(&self, conn_id: &str) -> Option<Result<String, SqlDriverError>> {
+        let slot = {
+            let slots = self.slots.lock().expect("mssql session pool mutex");
+            slots.get(conn_id).cloned()?
+        };
+        let mut client = {
+            let mut state = slot.state.lock().expect("mssql slot mutex");
+            let deadline = Instant::now() + Duration::from_millis(200);
+            while state.busy {
+                let rem = deadline.saturating_duration_since(Instant::now());
+                if rem.is_zero() {
+                    return Some(Err(SqlDriverError::sql("Editor session busy.")));
+                }
+                let (next, _) = slot
+                    .ready
+                    .wait_timeout(state, rem.min(SESSION_WAIT_POLL))
+                    .expect("mssql slot condvar");
+                state = next;
+            }
+            let c = state.client.take()?;
+            if c.tx_descriptor == 0 && !c.is_idle_alive() {
+                c.close();
+                return None;
+            }
+            state.busy = true;
+            c
+        };
+        client.set_io_timeout(Some(Duration::from_secs(3)));
+        let res = client.name_context();
+        client.set_io_timeout(None);
+        {
+            let mut state = slot.state.lock().expect("mssql slot mutex");
+            if client.is_healthy() {
+                state.client = Some(client);
+            } else {
+                client.close();
+            }
+            state.busy = false;
+            slot.ready.notify_all();
+        }
+        Some(res)
+    }
+
     fn acquire(
         &self,
         session_id: &str,
@@ -930,7 +1301,11 @@ impl MssqlSessionPool {
             }
             control.check()?;
             state.busy = true;
-            if state.fingerprint == fp && state.client.as_ref().is_some_and(MssqlClient::is_healthy)
+            if state.fingerprint == fp
+                && state
+                    .client
+                    .as_ref()
+                    .is_some_and(|c| c.is_healthy() && (c.tx_descriptor != 0 || c.is_idle_alive()))
             {
                 state.client.take()
             } else {
@@ -1050,41 +1425,66 @@ impl MssqlSessionPool {
             }
             return Err(err);
         }
-        let outcome = lease.client_mut().exec_batch(sql);
+        let outcome = lease.client_mut().start_batch_stream(sql);
         control.clear_cancel_hook();
         hook_active.store(false, Ordering::SeqCst);
-        let cancelled = control.check().is_err();
-        if cancelled {
-            // A cancelled TDS connection may still have an unread DONE(ATTN) packet on the wire.
-            lease.alive = false;
-        } else if guarded
-            && lease.client_mut().is_healthy()
-            && lease
-                .client_mut()
-                .exec_batch("IF @@TRANCOUNT > 0 ROLLBACK")
-                .is_err()
-        {
-            lease.client_mut().healthy = false;
-        }
-        let (columns, rows, affected_rows) = match outcome {
-            Ok(v) => v,
+        let start = match outcome {
+            Ok(s) => s,
             Err(err) => {
                 if let Err(stop_err) = control.check() {
                     lease.alive = false;
                     return Err(stop_err);
                 }
+                if guarded
+                    && lease.client_mut().is_healthy()
+                    && lease
+                        .client_mut()
+                        .exec_batch("IF @@TRANCOUNT > 0 ROLLBACK")
+                        .is_err()
+                {
+                    lease.client_mut().healthy = false;
+                }
                 return Err(err);
             }
         };
         let execute_ms = started.elapsed().as_secs_f64() * 1000.0;
-        let iter: HttpRows = Box::new(rows.into_iter().map(Ok));
-        Ok(HttpQueryResult {
-            columns,
-            rows: iter,
-            streamed: false,
-            affected_rows,
-            execute_ms,
-        })
+        match start {
+            MssqlBatchStart::Finished { affected_rows } => {
+                if control.check().is_err() {
+                    lease.alive = false;
+                } else if guarded
+                    && lease.client_mut().is_healthy()
+                    && lease
+                        .client_mut()
+                        .exec_batch("IF @@TRANCOUNT > 0 ROLLBACK")
+                        .is_err()
+                {
+                    lease.client_mut().healthy = false;
+                }
+                Ok(HttpQueryResult {
+                    columns: Vec::new(),
+                    rows: Box::new(std::iter::empty()),
+                    streamed: false,
+                    affected_rows,
+                    execute_ms,
+                })
+            }
+            MssqlBatchStart::Rows { columns, state } => {
+                let iter: HttpRows = Box::new(MssqlStreamRows {
+                    lease,
+                    state,
+                    done: false,
+                    guarded,
+                });
+                Ok(HttpQueryResult {
+                    columns,
+                    rows: iter,
+                    streamed: true,
+                    affected_rows: None,
+                    execute_ms,
+                })
+            }
+        }
     }
 }
 
@@ -1761,62 +2161,177 @@ fn append_rpc_nvarchar_param(buf: &mut Vec<u8>, name: &str, value: Option<&str>)
 
 // ------------------------------------------------ TDS token stream decoding
 
-struct TokenCursor<'a> {
+trait TdsReadSource {
+    fn ensure(&mut self, n: usize) -> Result<bool, SqlDriverError>;
+    fn peek(&self) -> &[u8];
+    fn consume(&mut self, n: usize);
+}
+
+struct SliceSource<'a> {
     data: &'a [u8],
     pos: usize,
 }
 
-impl<'a> TokenCursor<'a> {
+impl TdsReadSource for SliceSource<'_> {
+    fn ensure(&mut self, n: usize) -> Result<bool, SqlDriverError> {
+        Ok(self
+            .pos
+            .checked_add(n)
+            .is_some_and(|e| e <= self.data.len()))
+    }
+
+    fn peek(&self) -> &[u8] {
+        &self.data[self.pos..]
+    }
+
+    fn consume(&mut self, n: usize) {
+        self.pos += n;
+    }
+}
+
+struct PacketSource<'a> {
+    stream: &'a mut MssqlStream,
+    buf: &'a mut Vec<u8>,
+    pos: &'a mut usize,
+    eom: &'a mut bool,
+    healthy: &'a mut bool,
+}
+
+impl TdsReadSource for PacketSource<'_> {
+    fn ensure(&mut self, n: usize) -> Result<bool, SqlDriverError> {
+        while self.buf.len().saturating_sub(*self.pos) < n {
+            if *self.eom {
+                return Ok(false);
+            }
+            if *self.pos >= TDS_PACKET_SIZE {
+                self.buf.drain(..*self.pos);
+                *self.pos = 0;
+            }
+            let mut hdr = [0u8; 8];
+            if let Err(e) = self.stream.read_exact(&mut hdr) {
+                *self.healthy = false;
+                return Err(classify_io_error(&e));
+            }
+            let status = hdr[1];
+            let len = u16::from_be_bytes([hdr[2], hdr[3]]) as usize;
+            if len < 8 {
+                *self.healthy = false;
+                return Err(SqlDriverError::connect(
+                    "server",
+                    "unknown",
+                    format!("Invalid TDS packet length ({len})."),
+                ));
+            }
+            let body_len = len - 8;
+            let unconsumed = self.buf.len().saturating_sub(*self.pos);
+            if unconsumed.saturating_add(body_len) > MAX_TDS_MESSAGE_BYTES {
+                *self.healthy = false;
+                return Err(SqlDriverError::sql(format!(
+                    "A SQL Server response exceeded the {} MB limit.",
+                    MAX_TDS_MESSAGE_BYTES / (1024 * 1024)
+                )));
+            }
+            let start = self.buf.len();
+            self.buf.resize(start + body_len, 0);
+            if body_len > 0
+                && let Err(e) = self.stream.read_exact(&mut self.buf[start..])
+            {
+                *self.healthy = false;
+                return Err(classify_io_error(&e));
+            }
+            if (status & 0x01) != 0 {
+                *self.eom = true;
+            }
+        }
+        Ok(true)
+    }
+
+    fn peek(&self) -> &[u8] {
+        &self.buf[*self.pos..]
+    }
+
+    fn consume(&mut self, n: usize) {
+        *self.pos += n;
+    }
+}
+
+struct TokenCursor<S> {
+    src: S,
+}
+
+impl<'a> TokenCursor<SliceSource<'a>> {
     fn new(data: &'a [u8]) -> Self {
-        Self { data, pos: 0 }
+        Self {
+            src: SliceSource { data, pos: 0 },
+        }
+    }
+
+    fn read_rest(&mut self) -> Vec<u8> {
+        let rest = self.src.peek().to_vec();
+        self.src.consume(rest.len());
+        rest
+    }
+}
+
+impl<S: TdsReadSource> TokenCursor<S> {
+    fn next_u8_res(&mut self) -> Result<Option<u8>, SqlDriverError> {
+        if !self.src.ensure(1)? {
+            return Ok(None);
+        }
+        let b = self.src.peek()[0];
+        self.src.consume(1);
+        Ok(Some(b))
     }
 
     fn next_u8(&mut self) -> Option<u8> {
-        let b = *self.data.get(self.pos)?;
-        self.pos += 1;
-        Some(b)
+        self.next_u8_res().ok().flatten()
     }
 
     fn read_u8(&mut self) -> Result<u8, SqlDriverError> {
-        self.next_u8()
+        self.next_u8_res()?
             .ok_or_else(|| SqlDriverError::sql("Unexpected end of TDS stream."))
     }
 
+    fn read_fixed<const N: usize>(&mut self) -> Result<[u8; N], SqlDriverError> {
+        if !self.src.ensure(N)? {
+            return Err(SqlDriverError::sql("Truncated TDS token payload."));
+        }
+        let mut out = [0u8; N];
+        out.copy_from_slice(&self.src.peek()[..N]);
+        self.src.consume(N);
+        Ok(out)
+    }
+
     fn read_u16_le(&mut self) -> Result<u16, SqlDriverError> {
-        let s = self.read_slice(2)?;
-        Ok(u16::from_le_bytes([s[0], s[1]]))
+        Ok(u16::from_le_bytes(self.read_fixed::<2>()?))
     }
 
     fn read_i32_le(&mut self) -> Result<i32, SqlDriverError> {
-        let s = self.read_slice(4)?;
-        Ok(i32::from_le_bytes([s[0], s[1], s[2], s[3]]))
+        Ok(i32::from_le_bytes(self.read_fixed::<4>()?))
     }
 
     fn read_u32_le(&mut self) -> Result<u32, SqlDriverError> {
-        let s = self.read_slice(4)?;
-        Ok(u32::from_le_bytes([s[0], s[1], s[2], s[3]]))
+        Ok(u32::from_le_bytes(self.read_fixed::<4>()?))
     }
 
     fn read_u64_le(&mut self) -> Result<u64, SqlDriverError> {
-        let s = self.read_slice(8)?;
-        Ok(u64::from_le_bytes([
-            s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7],
-        ]))
+        Ok(u64::from_le_bytes(self.read_fixed::<8>()?))
     }
 
-    fn read_slice(&mut self, n: usize) -> Result<&'a [u8], SqlDriverError> {
-        let end = self
-            .pos
-            .checked_add(n)
-            .filter(|&e| e <= self.data.len())
-            .ok_or_else(|| SqlDriverError::sql("Truncated TDS token payload."))?;
-        let slice = &self.data[self.pos..end];
-        self.pos = end;
-        Ok(slice)
+    fn read_slice(&mut self, n: usize) -> Result<Vec<u8>, SqlDriverError> {
+        if !self.src.ensure(n)? {
+            return Err(SqlDriverError::sql("Truncated TDS token payload."));
+        }
+        let out = self.src.peek()[..n].to_vec();
+        self.src.consume(n);
+        Ok(out)
     }
 
     fn skip(&mut self, n: usize) -> Result<(), SqlDriverError> {
-        let _ = self.read_slice(n)?;
+        if !self.src.ensure(n)? {
+            return Err(SqlDriverError::sql("Truncated TDS token payload."));
+        }
+        self.src.consume(n);
         Ok(())
     }
 
@@ -1869,6 +2384,31 @@ impl<'a> TokenCursor<'a> {
             // TXN_ENDED: clears active transaction descriptor.
             return Ok(Some(EnvChange::TxDescriptor(0)));
         }
+        if kind == 20 {
+            // ROUTING_CHANGE (MS-TDS §2.2.7.9): u16 len, u8 protocol (0=TCP), u16 port, B_VARCHAR host.
+            if payload.len() >= 3 {
+                let new_len = u16::from_le_bytes([payload[1], payload[2]]) as usize;
+                if new_len >= 5 && 3 + new_len <= payload.len() {
+                    let r = &payload[3..3 + new_len];
+                    if r[0] == 0 {
+                        let port = u16::from_le_bytes([r[1], r[2]]);
+                        let chars = u16::from_le_bytes([r[3], r[4]]) as usize;
+                        let byte_len = chars * 2;
+                        if 5 + byte_len <= r.len() {
+                            let units: Vec<u16> = r[5..5 + byte_len]
+                                .as_chunks::<2>()
+                                .0
+                                .iter()
+                                .map(|c| u16::from_le_bytes(*c))
+                                .collect();
+                            let host = String::from_utf16_lossy(&units);
+                            return Ok(Some(EnvChange::Routing { host, port }));
+                        }
+                    }
+                }
+            }
+            return Ok(None);
+        }
         if matches!(kind, 8..=11) {
             let new_len = *payload.get(1).unwrap_or(&0) as usize;
             if new_len == 8 && payload.len() >= 10 {
@@ -1886,7 +2426,7 @@ impl<'a> TokenCursor<'a> {
     fn parse_error_or_info(&mut self) -> Result<MssqlServerError, SqlDriverError> {
         let len = self.read_u16_le()? as usize;
         let payload = self.read_slice(len)?;
-        let mut sub = TokenCursor::new(payload);
+        let mut sub = TokenCursor::new(&payload);
         let number = sub.read_i32_le()?;
         let _state = sub.read_u8()?;
         let _class = sub.read_u8()?;
@@ -1933,8 +2473,8 @@ impl<'a> TokenCursor<'a> {
             // 2-byte length char types + 5-byte collation
             0xA7 | 0xAF | 0xE7 | 0xEF => {
                 max_len = u32::from(self.read_u16_le()?);
-                let col_bytes = self.read_slice(5)?;
-                collation.copy_from_slice(col_bytes);
+                let col_bytes = self.read_fixed::<5>()?;
+                collation.copy_from_slice(&col_bytes);
             }
             // XML (schema flag byte)
             0xF1 => {
@@ -1950,8 +2490,8 @@ impl<'a> TokenCursor<'a> {
             0x22 | 0x23 | 0x63 => {
                 max_len = self.read_u32_le()?;
                 if type_id != 0x22 {
-                    let col_bytes = self.read_slice(5)?;
-                    collation.copy_from_slice(col_bytes);
+                    let col_bytes = self.read_fixed::<5>()?;
+                    collation.copy_from_slice(&col_bytes);
                 }
                 let num_parts = self.read_u8()?;
                 for _ in 0..num_parts {
@@ -2050,7 +2590,7 @@ impl<'a> TokenCursor<'a> {
             if chunk_len == 0 {
                 break;
             }
-            out.extend_from_slice(self.read_slice(chunk_len)?);
+            out.extend_from_slice(&self.read_slice(chunk_len)?);
         }
         Ok(Some(out))
     }
@@ -2226,7 +2766,7 @@ impl<'a> TokenCursor<'a> {
                         g[8], g[9], g[10], g[11], g[12], g[13], g[14], g[15]
                     )))
                 } else {
-                    Ok(Value::String(base64_encode(g)))
+                    Ok(Value::String(base64_encode(&g)))
                 }
             }
             // Date / Time / DateTime2 / DateTimeOffset
@@ -2251,7 +2791,7 @@ impl<'a> TokenCursor<'a> {
                     return Ok(Value::Null);
                 }
                 let b = self.read_slice(len)?;
-                Ok(Value::String(format_tds_time(b, col.scale)))
+                Ok(Value::String(format_tds_time(&b, col.scale)))
             }
             0x2A => {
                 let len = self.read_u8()? as usize;
@@ -2369,7 +2909,7 @@ impl<'a> TokenCursor<'a> {
                 let data_len = self.read_u32_le()? as usize;
                 let raw = self.read_slice(data_len)?;
                 if col.type_id == 0x22 {
-                    Ok(Value::String(base64_encode(raw)))
+                    Ok(Value::String(base64_encode(&raw)))
                 } else if col.type_id == 0x63 {
                     let units: Vec<u16> = raw
                         .as_chunks::<2>()
@@ -2379,7 +2919,7 @@ impl<'a> TokenCursor<'a> {
                         .collect();
                     Ok(Value::String(String::from_utf16_lossy(&units)))
                 } else {
-                    Ok(Value::String(decode_tds_varchar(raw, &col.collation)))
+                    Ok(Value::String(decode_tds_varchar(&raw, &col.collation)))
                 }
             }
             other => Err(SqlDriverError::sql(format!(
@@ -2394,11 +2934,11 @@ impl<'a> TokenCursor<'a> {
             return Ok(Value::Null);
         }
         let body = self.read_slice(total_len)?;
-        let mut sub = TokenCursor::new(body);
+        let mut sub = TokenCursor::new(&body);
         let base_type = sub.read_u8()?;
         let prop_bytes = sub.read_u8()? as usize;
         let props = sub.read_slice(prop_bytes)?;
-        let value_bytes = sub.read_slice(sub.data.len() - sub.pos)?;
+        let value_bytes = sub.read_rest();
 
         let mut collation = DEFAULT_COLLATION;
         let mut scale = 0u8;
@@ -2488,13 +3028,13 @@ impl<'a> TokenCursor<'a> {
                 if props.len() >= 5 {
                     collation.copy_from_slice(&props[..5]);
                 }
-                Ok(Value::String(decode_tds_varchar(value_bytes, &collation)))
+                Ok(Value::String(decode_tds_varchar(&value_bytes, &collation)))
             }
-            0xA5 | 0xAD => Ok(Value::String(base64_encode(value_bytes))),
+            0xA5 | 0xAD => Ok(Value::String(base64_encode(&value_bytes))),
             _ => {
                 let mut wrapped = Vec::with_capacity(1 + value_bytes.len());
                 wrapped.push(value_bytes.len().min(255) as u8);
-                wrapped.extend_from_slice(value_bytes);
+                wrapped.extend_from_slice(&value_bytes);
                 let mut inner = TokenCursor::new(&wrapped);
                 let meta = MssqlColMeta {
                     name: String::new(),
@@ -2506,7 +3046,7 @@ impl<'a> TokenCursor<'a> {
                 };
                 inner
                     .read_cell(&meta)
-                    .or_else(|_| Ok(Value::String(base64_encode(value_bytes))))
+                    .or_else(|_| Ok(Value::String(base64_encode(&value_bytes))))
             }
         }
     }
@@ -3063,6 +3603,7 @@ pub(crate) mod tests {
             },
             read_only: false,
             connect_timeout: Duration::from_secs(5),
+            allow_private_host: true,
         }
     }
 
@@ -3388,6 +3929,7 @@ pub(crate) mod tests {
                 },
                 read_only: false,
                 connect_timeout: Duration::from_secs(5),
+                allow_private_host: true,
             };
             let mut client = MssqlClient::connect(&c).unwrap_or_else(|e| panic!("{label}: {e:?}"));
             assert!(client.is_encrypted(), "{label}");
@@ -3869,5 +4411,193 @@ pub(crate) mod tests {
         pool.stop_all();
         shutdown_mock_mssql(addr);
         srv.join().unwrap();
+    }
+
+    #[test]
+    fn mssql_streams_multi_packet_rows_handles_routing_and_reconnects_idle() {
+        // 1. Multi-packet incremental streaming (EOM=0 across packets, EOM=1 on final).
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let srv = thread::spawn(move || {
+            let (mut s, _) = listener.accept().unwrap();
+            let mut pid = 1u8;
+            let _ = read_tds_message_raw(&mut s).unwrap();
+            write_tds_message(
+                &mut s,
+                PKT_TABULAR_RESULT,
+                &build_prelogin_packet(ENCRYPT_NOT_SUP),
+                &mut pid,
+                TDS_PACKET_SIZE,
+            )
+            .unwrap();
+            let _ = read_tds_message_raw(&mut s).unwrap();
+            let mut ack = tok_loginack();
+            ack.extend_from_slice(&tok_done(0x0000, 0));
+            write_tds_message(&mut s, PKT_TABULAR_RESULT, &ack, &mut pid, TDS_PACKET_SIZE).unwrap();
+
+            // Send 150 rows split across 512-byte TDS packets (multiple EOM=0 frames).
+            let _ = read_tds_message_raw(&mut s).unwrap();
+            let mut resp = tok_colmeta_nvarchar(&["id", "val"]);
+            for i in 0..150 {
+                let id_s = i.to_string();
+                let val_s = format!("row-{i}-padding-0123456789abcdef");
+                resp.extend_from_slice(&tok_row_nvarchar(&[Some(&id_s), Some(&val_s)]));
+            }
+            resp.extend_from_slice(&tok_done(0x0010, 150));
+            assert!(resp.len() > 2048);
+            write_tds_message(&mut s, PKT_TABULAR_RESULT, &resp, &mut pid, 512).unwrap();
+
+            // Early-drop query: send 50 rows across packets; client drops after row 0.
+            let (mut s2, _) = listener.accept().unwrap();
+            let mut pid2 = 1u8;
+            let _ = read_tds_message_raw(&mut s2).unwrap();
+            write_tds_message(
+                &mut s2,
+                PKT_TABULAR_RESULT,
+                &build_prelogin_packet(ENCRYPT_NOT_SUP),
+                &mut pid2,
+                TDS_PACKET_SIZE,
+            )
+            .unwrap();
+            let _ = read_tds_message_raw(&mut s2).unwrap();
+            write_tds_message(
+                &mut s2,
+                PKT_TABULAR_RESULT,
+                &ack,
+                &mut pid2,
+                TDS_PACKET_SIZE,
+            )
+            .unwrap();
+            let _ = read_tds_message_raw(&mut s2).unwrap();
+            let mut resp2 = tok_colmeta_nvarchar(&["id"]);
+            for i in 0..50 {
+                resp2.extend_from_slice(&tok_row_nvarchar(&[Some(&i.to_string())]));
+            }
+            resp2.extend_from_slice(&tok_done(0x0010, 50));
+            let _ = write_tds_message(&mut s2, PKT_TABULAR_RESULT, &resp2, &mut pid2, 512);
+        });
+        let pool = MssqlSessionPool::default();
+        let c = cfg(addr, "pw", "disable");
+        let ctl = RunControl::new("ms-stream");
+        let res = pool
+            .run_query("ms-stream", &c, "SELECT id, val FROM big", false, &ctl)
+            .unwrap();
+        assert!(res.streamed);
+        let rows: Vec<Value> = res.rows.collect::<Result<Vec<_>, _>>().unwrap();
+        assert_eq!(rows.len(), 150);
+        assert_eq!(rows[0]["id"], "0");
+        assert_eq!(rows[149]["id"], "149");
+
+        // Early drop after reading 1 row releases slot cleanly; server already closed s1 so s2 runs.
+        pool.stop_all();
+        let ctl2 = RunControl::new("ms-stream-2");
+        let mut res2 = pool
+            .run_query("ms-stream-2", &c, "SELECT id FROM big", false, &ctl2)
+            .unwrap();
+        assert!(res2.streamed);
+        assert_eq!(res2.rows.next().unwrap().unwrap()["id"], "0");
+        drop(res2);
+        pool.stop_all();
+        srv.join().unwrap();
+
+        // 2. ENVCHANGE type 20 ROUTING_CHANGE redirect succeeds when allowed and is blocked when allow_private_host = false.
+        let (target_addr, target_srv) = spawn_mock_mssql("pw");
+        let redir_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let redir_addr = redir_listener.local_addr().unwrap();
+        let redir_srv = thread::spawn(move || {
+            for _ in 0..2 {
+                let (mut s, _) = redir_listener.accept().unwrap();
+                let mut pid = 1u8;
+                let _ = read_tds_message_raw(&mut s).unwrap();
+                write_tds_message(
+                    &mut s,
+                    PKT_TABULAR_RESULT,
+                    &build_prelogin_packet(ENCRYPT_NOT_SUP),
+                    &mut pid,
+                    TDS_PACKET_SIZE,
+                )
+                .unwrap();
+                let _ = read_tds_message_raw(&mut s).unwrap();
+                let host_u16 = encode_utf16le("127.0.0.1");
+                let mut route = vec![0u8]; // TCP
+                route.extend_from_slice(&target_addr.port().to_le_bytes());
+                route.extend_from_slice(&((host_u16.len() / 2) as u16).to_le_bytes());
+                route.extend_from_slice(&host_u16);
+                let mut env20 = vec![20u8];
+                env20.extend_from_slice(&(route.len() as u16).to_le_bytes());
+                env20.extend_from_slice(&route);
+                env20.extend_from_slice(&[0u8, 0u8]); // old value len = 0
+                let mut ack = tok_loginack();
+                ack.push(TOK_ENVCHANGE);
+                ack.extend_from_slice(&(env20.len() as u16).to_le_bytes());
+                ack.extend_from_slice(&env20);
+                ack.extend_from_slice(&tok_done(0x0000, 0));
+                write_tds_message(&mut s, PKT_TABULAR_RESULT, &ack, &mut pid, TDS_PACKET_SIZE)
+                    .unwrap();
+            }
+        });
+        let mut allowed_client = MssqlClient::connect(&cfg(redir_addr, "pw", "disable")).unwrap();
+        assert_eq!(allowed_client.version().unwrap(), "SQL Server 16.0.4150.1");
+        allowed_client.close();
+
+        let mut blocked_cfg = cfg(redir_addr, "pw", "disable");
+        blocked_cfg.allow_private_host = false;
+        let blocked_err = MssqlClient::connect(&blocked_cfg).err().unwrap();
+        assert_eq!(blocked_err.step, Some("policy"));
+        assert_eq!(blocked_err.fix, Some("blocked-host"));
+
+        redir_srv.join().unwrap();
+        shutdown_mock_mssql(target_addr);
+        target_srv.join().unwrap();
+
+        // 3. Idle socket close triggers transparent reconnect in MssqlSessionPool.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let idle_addr = listener.local_addr().unwrap();
+        let idle_srv = thread::spawn(move || {
+            for _ in 0..2 {
+                let (mut s, _) = listener.accept().unwrap();
+                let mut pid = 1u8;
+                let _ = read_tds_message_raw(&mut s).unwrap();
+                write_tds_message(
+                    &mut s,
+                    PKT_TABULAR_RESULT,
+                    &build_prelogin_packet(ENCRYPT_NOT_SUP),
+                    &mut pid,
+                    TDS_PACKET_SIZE,
+                )
+                .unwrap();
+                let _ = read_tds_message_raw(&mut s).unwrap();
+                let mut ack = tok_loginack();
+                ack.extend_from_slice(&tok_done(0x0000, 0));
+                write_tds_message(&mut s, PKT_TABULAR_RESULT, &ack, &mut pid, TDS_PACKET_SIZE)
+                    .unwrap();
+                let _ = read_tds_message_raw(&mut s).unwrap();
+                write_tds_message(
+                    &mut s,
+                    PKT_TABULAR_RESULT,
+                    &tok_done(0x0010, 1),
+                    &mut pid,
+                    TDS_PACKET_SIZE,
+                )
+                .unwrap();
+                let _ = s.shutdown(Shutdown::Both);
+                drop(s);
+            }
+        });
+        let idle_pool = MssqlSessionPool::default();
+        let ic = cfg(idle_addr, "pw", "disable");
+        let ictl1 = RunControl::new("ms-idle");
+        idle_pool
+            .run_query("ms-idle", &ic, "SELECT 1", false, &ictl1)
+            .unwrap();
+        thread::sleep(Duration::from_millis(40));
+        let ictl2 = RunControl::new("ms-idle");
+        assert!(
+            idle_pool
+                .run_query("ms-idle", &ic, "SELECT 2", false, &ictl2)
+                .is_ok()
+        );
+        idle_pool.stop_all();
+        idle_srv.join().unwrap();
     }
 }

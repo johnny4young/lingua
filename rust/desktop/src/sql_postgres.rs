@@ -124,6 +124,24 @@ impl Write for PgStream {
     }
 }
 
+/// Non-blocking liveness probe for an idle pooled TCP socket.
+/// Returns `false` on EOF, TLS close_notify alert, or unexpected bytes.
+pub(crate) fn tcp_is_alive(sock: &TcpStream, encrypted: bool, allow_async_pg: bool) -> bool {
+    if sock.set_nonblocking(true).is_err() {
+        return true;
+    }
+    let mut b = [0u8; 1];
+    let alive = match sock.peek(&mut b) {
+        Err(err) if err.kind() == io::ErrorKind::WouldBlock => true,
+        Ok(0) => false,
+        Ok(_) if encrypted => b[0] != 0x15,
+        Ok(_) if allow_async_pg => matches!(b[0], b'N' | b'S' | b'A'),
+        Ok(_) | Err(_) => false,
+    };
+    let _ = sock.set_nonblocking(false);
+    alive
+}
+
 pub(crate) fn connect_pinned_tcp(
     addrs: &[SocketAddr],
     timeout: Duration,
@@ -290,6 +308,24 @@ impl PgClient {
 
     pub fn is_healthy(&self) -> bool {
         self.healthy
+    }
+
+    pub fn is_idle_alive(&self) -> bool {
+        self.healthy
+            && self
+                .raw_sock
+                .as_ref()
+                .is_none_or(|s| tcp_is_alive(s, self.encrypted, true))
+    }
+
+    pub fn name_context(&mut self) -> Result<String, SqlDriverError> {
+        let (_, rows, _) = self.query_params(
+            "SELECT pg_catalog.current_setting('search_path') AS path, \
+             current_user::text AS role, \
+             EXISTS (SELECT 1 FROM pg_catalog.pg_class WHERE relnamespace = pg_catalog.pg_my_temp_schema()) AS temp",
+            &[],
+        )?;
+        Ok(rows.first().cloned().unwrap_or(Value::Null).to_string())
     }
 
     pub fn cancel_target(&self) -> Option<(SocketAddr, i32, i32)> {
@@ -1198,6 +1234,49 @@ impl PgSessionPool {
         }
     }
 
+    pub fn editor_name_context(&self, conn_id: &str) -> Option<Result<String, SqlDriverError>> {
+        let slot = {
+            let slots = self.slots.lock().expect("pg session pool mutex");
+            slots.get(conn_id).cloned()?
+        };
+        let mut client = {
+            let mut state = slot.state.lock().expect("pg slot mutex");
+            let deadline = Instant::now() + Duration::from_millis(200);
+            while state.busy {
+                let rem = deadline.saturating_duration_since(Instant::now());
+                if rem.is_zero() {
+                    return Some(Err(SqlDriverError::sql("Editor session busy.")));
+                }
+                let (next, _) = slot
+                    .ready
+                    .wait_timeout(state, rem.min(SESSION_WAIT_POLL))
+                    .expect("pg slot condvar");
+                state = next;
+            }
+            let c = state.client.take()?;
+            if c.tx_status == b'I' && !c.is_idle_alive() {
+                c.terminate();
+                return None;
+            }
+            state.busy = true;
+            c
+        };
+        client.set_io_timeout(Some(Duration::from_secs(3)));
+        let res = client.name_context();
+        client.set_io_timeout(None);
+        {
+            let mut state = slot.state.lock().expect("pg slot mutex");
+            if client.is_healthy() {
+                state.client = Some(client);
+            } else {
+                client.terminate();
+            }
+            state.busy = false;
+            slot.ready.notify_all();
+        }
+        Some(res)
+    }
+
     fn acquire(
         &self,
         session_id: &str,
@@ -1218,7 +1297,12 @@ impl PgSessionPool {
             }
             control.check()?;
             state.busy = true;
-            if state.fingerprint == fp && state.client.as_ref().is_some_and(PgClient::is_healthy) {
+            if state.fingerprint == fp
+                && state
+                    .client
+                    .as_ref()
+                    .is_some_and(|c| c.is_healthy() && (c.tx_status != b'I' || c.is_idle_alive()))
+            {
                 state.client.take()
             } else {
                 if let Some(old) = state.client.take() {
@@ -2997,5 +3081,82 @@ pub(crate) mod tests {
         stop.store(true, Ordering::SeqCst);
         let _ = TcpStream::connect(bh_addr);
         bh_srv.join().unwrap();
+    }
+
+    #[test]
+    fn pool_reconnects_after_idle_server_close_and_reports_editor_name_context() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let srv = thread::spawn(move || {
+            // Connection 1: serves one query, then closes idle socket.
+            let (mut s1, _) = listener.accept().unwrap();
+            read_pg_startup(&mut s1);
+            write_pg_frame(&mut s1, b'R', &0_i32.to_be_bytes());
+            write_pg_frame(&mut s1, b'K', &[0, 0, 0, 1, 0, 0, 0, 1]);
+            write_pg_frame(&mut s1, b'Z', b"I");
+            for _ in 0..5 {
+                let _ = read_pg_tagged(&mut s1);
+            }
+            write_pg_frame(&mut s1, b'C', b"SELECT 0\0");
+            let _ = read_pg_tagged(&mut s1); // Close
+            let _ = read_pg_tagged(&mut s1); // Sync
+            write_pg_frame(&mut s1, b'3', &[]);
+            write_pg_frame(&mut s1, b'Z', b"I");
+            let _ = s1.shutdown(Shutdown::Both);
+            drop(s1);
+
+            // Connection 2: transparent reconnect succeeds, then serves name_context.
+            let (mut s2, _) = listener.accept().unwrap();
+            read_pg_startup(&mut s2);
+            write_pg_frame(&mut s2, b'R', &0_i32.to_be_bytes());
+            write_pg_frame(&mut s2, b'K', &[0, 0, 0, 2, 0, 0, 0, 2]);
+            write_pg_frame(&mut s2, b'Z', b"I");
+            for _ in 0..5 {
+                let _ = read_pg_tagged(&mut s2);
+            }
+            write_pg_frame(&mut s2, b'C', b"SELECT 0\0");
+            let _ = read_pg_tagged(&mut s2);
+            let _ = read_pg_tagged(&mut s2);
+            write_pg_frame(&mut s2, b'3', &[]);
+            write_pg_frame(&mut s2, b'Z', b"I");
+
+            // name_context query_params (6 msgs)
+            for _ in 0..6 {
+                let _ = read_pg_tagged(&mut s2);
+            }
+            let mut desc = Vec::new();
+            desc.extend_from_slice(&1_i16.to_be_bytes());
+            push_cstr(&mut desc, "path");
+            desc.extend_from_slice(&[0; 18]);
+            write_pg_frame(&mut s2, b'T', &desc);
+            let mut row = Vec::new();
+            row.extend_from_slice(&1_i16.to_be_bytes());
+            row.extend_from_slice(&7_i32.to_be_bytes());
+            row.extend_from_slice(b"staging");
+            write_pg_frame(&mut s2, b'D', &row);
+            write_pg_frame(&mut s2, b'C', b"SELECT 1\0");
+            write_pg_frame(&mut s2, b'Z', b"I");
+            let _ = read_pg_tagged(&mut s2); // Terminate
+        });
+
+        let pool = PgSessionPool::default();
+        assert!(pool.editor_name_context("pg-idle").is_none());
+        let cfg = base_config(addr, None, "disable");
+        let ctl = RunControl::new("pg-idle");
+        let _ = pool
+            .run_query("pg-idle", &cfg, "SELECT 1", false, &ctl)
+            .unwrap();
+        // Give the server a moment to FIN the idle socket.
+        thread::sleep(Duration::from_millis(40));
+        let ctl2 = RunControl::new("pg-idle");
+        let res2 = pool
+            .run_query("pg-idle", &cfg, "SELECT 2", false, &ctl2)
+            .unwrap();
+        let _ = res2.rows.collect::<Result<Vec<_>, _>>().unwrap();
+
+        let ctx = pool.editor_name_context("pg-idle").unwrap().unwrap();
+        assert!(ctx.contains("staging"), "{ctx}");
+        pool.stop_all();
+        srv.join().unwrap();
     }
 }

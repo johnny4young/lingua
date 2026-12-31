@@ -425,6 +425,50 @@ pub fn is_write_sql_statement_on(engine: &str, sql: &str) -> bool {
     writes_as_read(engine, sql) || (read != sql && writes_as_read(engine, &read))
 }
 
+/// True for a MySQL statement that may create a session temporary table (or call/execute one).
+pub fn may_create_mysql_temporary_table(sql: &str) -> bool {
+    if sql.contains("/*!") || sql.contains("/*M!") {
+        return true;
+    }
+    let text = as_server_reads(sql, "mysql");
+    const MYSQL_DIALECTS: [Dialect; 3] = [
+        Dialect {
+            escapes: "'\"",
+            dash_needs_space: true,
+            clickhouse: false,
+        },
+        Dialect {
+            escapes: "'",
+            dash_needs_space: true,
+            clickhouse: false,
+        },
+        Dialect {
+            escapes: "",
+            dash_needs_space: true,
+            clickhouse: false,
+        },
+    ];
+    MYSQL_DIALECTS.iter().any(|dialect| {
+        let (code, _, unclosed) = dialect_scan(&text, dialect);
+        if unclosed {
+            return false;
+        }
+        let words = ascii_words(&code);
+        let Some(first) = words.first() else {
+            return false;
+        };
+        if matches!(
+            first.as_str(),
+            "select" | "with" | "insert" | "update" | "delete" | "replace"
+        ) {
+            return false;
+        }
+        words
+            .iter()
+            .any(|w| matches!(w.as_str(), "temporary" | "call" | "execute"))
+    })
+}
+
 /// True for a single query or DML statement EXPLAIN can plan without running it.
 /// Refuses MySQL executable comments anywhere and any leading comment before the keyword.
 pub fn is_estimable_sql_statement(engine: &str, sql: &str) -> bool {
@@ -4342,6 +4386,32 @@ mod tests {
             assert!(
                 is_estimable_sql_statement(engine, sql),
                 "expected estimable for {engine}: {sql:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn mysql_temporary_table_detector_matches_electron_rules() {
+        for sql in [
+            "CREATE TEMPORARY TABLE t (id INT)",
+            "CALL my_proc()",
+            "EXECUTE stmt",
+            "/*!80000 CREATE TEMPORARY TABLE t (id INT) */",
+        ] {
+            assert!(
+                may_create_mysql_temporary_table(sql),
+                "expected true for {sql:?}"
+            );
+        }
+        for sql in [
+            "SELECT 'temporary' AS label",
+            "DELETE FROM temporary_logs WHERE id = 1",
+            "INSERT INTO logs (msg) VALUES ('call me')",
+            "UPDATE logs SET msg = 'execute' WHERE id = 1",
+        ] {
+            assert!(
+                !may_create_mysql_temporary_table(sql),
+                "expected false for {sql:?}"
             );
         }
     }
