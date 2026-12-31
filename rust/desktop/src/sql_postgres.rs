@@ -71,7 +71,7 @@ impl PgConnectConfig {
     }
 }
 
-fn parse_host_for_tls(host: &str) -> Result<Host<String>, SqlDriverError> {
+pub(crate) fn parse_host_for_tls(host: &str) -> Result<Host<String>, SqlDriverError> {
     let bare = host.trim().trim_matches(['[', ']']);
     Host::parse(bare).map_err(|err| SqlDriverError::connect("tls", "tls-hostname", err.to_string()))
 }
@@ -117,7 +117,7 @@ impl Write for PgStream {
     }
 }
 
-fn connect_pinned_tcp(
+pub(crate) fn connect_pinned_tcp(
     addrs: &[SocketAddr],
     timeout: Duration,
 ) -> Result<(TcpStream, SocketAddr), SqlDriverError> {
@@ -1599,7 +1599,7 @@ fn base64_decode(input: &str) -> Option<Vec<u8>> {
     Some(out)
 }
 
-fn hex_lower(bytes: &[u8]) -> String {
+pub(crate) fn hex_lower(bytes: &[u8]) -> String {
     let mut out = String::with_capacity(bytes.len() * 2);
     for &b in bytes {
         use std::fmt::Write as _;

@@ -54,6 +54,25 @@ impl PinnedTls {
         conn.complete_io(&mut sock).map_err(classify_tls_io_error)?;
         Ok(StreamOwned::new(conn, sock))
     }
+
+    /// Completes a TLS handshake through a framing adapter (such as TDS PRELOGIN),
+    /// then wraps the underlying socket directly for subsequent application traffic.
+    pub fn wrap_after_handshake<A, S>(
+        &self,
+        adapter: &mut A,
+        sock: S,
+    ) -> Result<StreamOwned<ClientConnection, S>, SqlDriverError>
+    where
+        A: io::Read + io::Write,
+        S: io::Read + io::Write,
+    {
+        let mut conn = ClientConnection::new(Arc::clone(&self.config), self.name.clone())
+            .map_err(|err| classify_rustls_error(&err))?;
+        while conn.is_handshaking() {
+            conn.complete_io(adapter).map_err(classify_tls_io_error)?;
+        }
+        Ok(StreamOwned::new(conn, sock))
+    }
 }
 
 pub(crate) fn classify_rustls_error(tls: &rustls::Error) -> SqlDriverError {

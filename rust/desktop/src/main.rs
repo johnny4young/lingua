@@ -20,6 +20,8 @@ mod sql_engine;
 mod sql_http;
 mod sql_http_tls;
 mod sql_import;
+mod sql_mssql;
+mod sql_mysql;
 mod sql_ops;
 mod sql_postgres;
 mod terminal_ops;

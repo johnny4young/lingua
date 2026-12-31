@@ -36,6 +36,8 @@ use crate::sql_import::{
     default_port_for, env_candidates, import_candidates, is_absolute_local_path, is_client_file,
     read_small_file, sibling_file,
 };
+use crate::sql_mssql::{MssqlClient, MssqlConnectConfig, MssqlSessionPool};
+use crate::sql_mysql::{MysqlClient, MysqlConnectConfig, MysqlSessionPool};
 use crate::sql_postgres::{PgClient, PgConnectConfig, PgSessionPool};
 
 const CONNECTIONS_FILE: &str = "sql-connections.json";
@@ -93,6 +95,8 @@ pub struct SqlService {
     mutation_lock: Mutex<()>,
     runs: SqlRunManager,
     pg_sessions: Arc<PgSessionPool>,
+    mysql_sessions: Arc<MysqlSessionPool>,
+    mssql_sessions: Arc<MssqlSessionPool>,
 }
 
 /// A new keychain id for every password. The saved record names the one it uses, so writing that
@@ -133,6 +137,8 @@ impl SqlService {
             mutation_lock: Mutex::new(()),
             runs: SqlRunManager::default(),
             pg_sessions: Arc::new(PgSessionPool::default()),
+            mysql_sessions: Arc::new(MysqlSessionPool::default()),
+            mssql_sessions: Arc::new(MssqlSessionPool::default()),
         }
     }
 
@@ -144,6 +150,8 @@ impl SqlService {
     pub fn stop_all(&self) {
         self.runs.stop_all();
         self.pg_sessions.stop_all();
+        self.mysql_sessions.stop_all();
+        self.mssql_sessions.stop_all();
     }
 
     pub fn stop_for_root(&self, root_id: &str) {
@@ -466,6 +474,8 @@ impl SqlService {
         let _ = self.purge_unreferenced(&id, &previous, &val);
         self.runs.close_connection(&id);
         self.pg_sessions.drop_session(&id);
+        self.mysql_sessions.drop_session(&id);
+        self.mssql_sessions.drop_session(&id);
 
         {
             let mut secrets = self.session_secrets.lock().expect("sql secrets mutex");
@@ -602,6 +612,8 @@ impl SqlService {
 
         self.runs.close_connection(id);
         self.pg_sessions.drop_session(id);
+        self.mysql_sessions.drop_session(id);
+        self.mssql_sessions.drop_session(id);
         self.keep_on_success
             .lock()
             .expect("keep_on_success mutex")
@@ -934,13 +946,13 @@ impl SqlService {
             );
         }
 
-        if engine == "postgres" {
+        if is_socket_sql_engine(engine) {
             let explicit_pw = target
                 .get("password")
                 .and_then(Value::as_str)
                 .map(str::to_string);
             let is_saved_target = target.get("connectionId").is_some();
-            return self.test_postgres_connection(
+            return self.test_socket_connection(
                 &conn,
                 explicit_pw.as_deref(),
                 is_saved_target,
@@ -1203,7 +1215,7 @@ impl SqlService {
             };
         }
 
-        if engine == "postgres" {
+        if is_socket_sql_engine(engine) {
             if conn["ssh"].is_object() {
                 return failed_sql_run(
                     engine,
@@ -1230,26 +1242,48 @@ impl SqlService {
             let password = self.resolve_db_password(&conn, None);
             let used_pw = password.as_ref().ok().cloned().flatten();
             let (target, statement, read_only) = (conn.clone(), sql.to_string(), guarded.read_only);
+            let engine_owned = engine.to_string();
             let session_id = if options.force_read_only {
                 format!("{conn_id}#xro")
             } else {
                 conn_id.to_string()
             };
             let pg_sessions = Arc::clone(&self.pg_sessions);
+            let mysql_sessions = Arc::clone(&self.mysql_sessions);
+            let mssql_sessions = Arc::clone(&self.mssql_sessions);
             let run_outcome = self.runs.execute_http_run(
                 &run,
                 engine,
                 writes,
                 options.timeout_ms,
                 move |control| {
-                    let prepared = build_postgres_config(&target, password, read_only, timeout)?;
-                    pg_sessions.run_query(
-                        &session_id,
-                        &prepared.config,
-                        &statement,
-                        host_read_write,
-                        control,
-                    )
+                    let prepared = build_socket_config(&target, password, read_only, timeout)?;
+                    match engine_owned.as_str() {
+                        "postgres" => pg_sessions.run_query(
+                            &session_id,
+                            &prepared.to_pg(),
+                            &statement,
+                            host_read_write,
+                            control,
+                        ),
+                        "mysql" => mysql_sessions.run_query(
+                            &session_id,
+                            &prepared.to_mysql(),
+                            &statement,
+                            host_read_write,
+                            control,
+                        ),
+                        "sqlserver" => mssql_sessions.run_query(
+                            &session_id,
+                            &prepared.to_mssql(),
+                            &statement,
+                            host_read_write,
+                            control,
+                        ),
+                        other => Err(SqlDriverError::sql(format!(
+                            "Unsupported socket SQL engine: {other}"
+                        ))),
+                    }
                 },
             );
             return match run_outcome {
@@ -1352,7 +1386,11 @@ impl SqlService {
             return Value::Null;
         };
         let engine = conn["engine"].as_str().unwrap_or("");
-        if !matches!(engine, "neon" | "clickhouse" | "postgres") || conn["ssh"].is_object() {
+        if !matches!(
+            engine,
+            "neon" | "clickhouse" | "postgres" | "mysql" | "sqlserver"
+        ) || conn["ssh"].is_object()
+        {
             return Value::Null;
         }
         if let Some(obj) = conn.as_object()
@@ -1360,18 +1398,18 @@ impl SqlService {
         {
             return Value::Null;
         }
-        if engine == "postgres" {
+        if is_socket_sql_engine(engine) {
             let Ok(prepared) =
-                self.prepare_postgres_config(&conn, None, true, Duration::from_secs(15))
+                self.prepare_socket_config(&conn, None, true, Duration::from_secs(15))
             else {
                 return Value::Null;
             };
-            let Ok(mut client) = PgClient::connect(&prepared.config) else {
+            let Ok(mut client) = connect_socket_client(engine, &prepared) else {
                 return Value::Null;
             };
             client.set_io_timeout(Some(Duration::from_secs(10)));
             let est = client.estimate_rows(sql);
-            client.terminate();
+            client.close();
             return match est {
                 Ok(Some(rows)) => json!(rows),
                 _ => Value::Null,
@@ -1478,7 +1516,7 @@ impl SqlService {
                 }
             };
         }
-        if engine == "postgres" {
+        if is_socket_sql_engine(engine) {
             if conn["ssh"].is_object() {
                 return json!({
                     "errorMessage": "SSH tunnels are not supported in this shell.",
@@ -1493,8 +1531,7 @@ impl SqlService {
                     "fix": "blocked-path",
                 });
             }
-            let prepared = match self.prepare_postgres_config(&conn, None, true, INTROSPECT_BUDGET)
-            {
+            let prepared = match self.prepare_socket_config(&conn, None, true, INTROSPECT_BUDGET) {
                 Ok(p) => p,
                 Err(mut err) => {
                     self.forget_refused_password(&conn, &mut err);
@@ -1506,10 +1543,10 @@ impl SqlService {
                 }
             };
             let used_pw = prepared.password.clone();
-            let res = PgClient::connect(&prepared.config).and_then(|mut client| {
+            let res = connect_socket_client(engine, &prepared).and_then(|mut client| {
                 client.set_io_timeout(Some(INTROSPECT_BUDGET));
                 let out = client.introspect(&req);
-                client.terminate();
+                client.close();
                 out
             });
             return match res {
@@ -1739,7 +1776,7 @@ impl SqlService {
             };
         }
 
-        if guarded.engine == "postgres" {
+        if is_socket_sql_engine(&guarded.engine) {
             if conn["ssh"].is_object() {
                 return json!({
                     "ok": false,
@@ -1758,8 +1795,7 @@ impl SqlService {
                     "fix": "blocked-path",
                 });
             }
-            let prepared = match self.prepare_postgres_config(&conn, None, false, INTROSPECT_BUDGET)
-            {
+            let prepared = match self.prepare_socket_config(&conn, None, false, INTROSPECT_BUDGET) {
                 Ok(p) => p,
                 Err(mut err) => {
                     self.forget_refused_password(&conn, &mut err);
@@ -1775,7 +1811,7 @@ impl SqlService {
                 }
             };
             let used_pw = prepared.password.clone();
-            let mut client = match PgClient::connect(&prepared.config) {
+            let mut client = match connect_socket_client(&guarded.engine, &prepared) {
                 Ok(c) => c,
                 Err(mut err) => {
                     self.forget_refused_password(&conn, &mut err);
@@ -1800,7 +1836,7 @@ impl SqlService {
             let detail_val = match client.introspect(&detail_req) {
                 Ok(v) => v,
                 Err(mut err) => {
-                    client.terminate();
+                    client.close();
                     self.forget_refused_password(&conn, &mut err);
                     let mut out = json!({
                         "ok": false,
@@ -1813,20 +1849,23 @@ impl SqlService {
                     return out;
                 }
             };
-            let Some(table) =
-                row_edit_table_from_detail("postgres", schema, table_name, &detail_val["detail"])
-            else {
-                client.terminate();
+            let Some(table) = row_edit_table_from_detail(
+                &guarded.engine,
+                schema,
+                table_name,
+                &detail_val["detail"],
+            ) else {
+                client.close();
                 return json!({ "ok": false, "reason": "not-editable" });
             };
             if row_edit_problem(&table, &changes).is_some() {
-                client.terminate();
+                client.close();
                 return json!({ "ok": false, "reason": "invalid" });
             }
             let stmts = build_row_edit_statements(&table, &changes);
             let deadline = Instant::now() + Duration::from_millis(ROW_EDIT_BUDGET_MS);
             let apply_res = client.apply_edits(&stmts, deadline);
-            client.terminate();
+            client.close();
             return match apply_res {
                 Ok(applied) => {
                     self.keep_asked_password(&conn, used_pw.as_deref());
@@ -1870,8 +1909,8 @@ impl SqlService {
         explicit: Option<&str>,
     ) -> Result<Option<String>, SqlDriverError> {
         // A connection refused for its settings never opens the keychain.
-        if conn["engine"].as_str() == Some("postgres") {
-            postgres_endpoint_for(conn)?;
+        if conn["engine"].as_str().is_some_and(is_socket_sql_engine) {
+            socket_endpoint_for(conn)?;
         } else {
             http_endpoint_for(conn)?;
         }
@@ -2012,25 +2051,26 @@ impl SqlService {
         connect_http_engine(conn, password, read_only, timeout)
     }
 
-    fn prepare_postgres_config(
+    fn prepare_socket_config(
         &self,
         conn: &Value,
         explicit_password: Option<&str>,
         read_only: bool,
         timeout: Duration,
-    ) -> Result<PreparedPgConfig, SqlDriverError> {
+    ) -> Result<PreparedSocketConfig, SqlDriverError> {
         let password = self.resolve_db_password(conn, explicit_password);
-        build_postgres_config(conn, password, read_only, timeout)
+        build_socket_config(conn, password, read_only, timeout)
     }
 
-    fn test_postgres_connection(
+    fn test_socket_connection(
         &self,
         conn: &Value,
         explicit_password: Option<&str>,
         is_saved_target: bool,
         started: Instant,
     ) -> Value {
-        let prepared = match self.prepare_postgres_config(
+        let engine = conn["engine"].as_str().unwrap_or("");
+        let prepared = match self.prepare_socket_config(
             conn,
             explicit_password,
             conn["readOnly"].as_bool().unwrap_or(true),
@@ -2075,11 +2115,11 @@ impl SqlService {
         ];
 
         let conn_start = Instant::now();
-        let outcome = PgClient::connect(&prepared.config).and_then(|mut client| {
+        let outcome = connect_socket_client(engine, &prepared).and_then(|mut client| {
             client.set_io_timeout(Some(Duration::from_secs(15)));
             let encrypted = client.is_encrypted();
             let ver = client.version();
-            client.terminate();
+            client.close();
             ver.map(|v| (encrypted, v))
         });
         let conn_ms = conn_start.elapsed().as_millis() as u64;
@@ -2583,15 +2623,154 @@ fn is_http_sql_engine(engine: &str) -> bool {
     matches!(engine, "d1" | "libsql" | "neon" | "clickhouse")
 }
 
-struct PreparedPgConfig {
-    config: PgConnectConfig,
+fn is_socket_sql_engine(engine: &str) -> bool {
+    matches!(engine, "postgres" | "mysql" | "sqlserver")
+}
+
+enum SocketSqlClient {
+    Pg(PgClient),
+    Mysql(MysqlClient),
+    Mssql(MssqlClient),
+}
+
+impl SocketSqlClient {
+    fn is_encrypted(&self) -> bool {
+        match self {
+            Self::Pg(c) => c.is_encrypted(),
+            Self::Mysql(c) => c.is_encrypted(),
+            Self::Mssql(c) => c.is_encrypted(),
+        }
+    }
+
+    fn set_io_timeout(&self, timeout: Option<Duration>) {
+        match self {
+            Self::Pg(c) => c.set_io_timeout(timeout),
+            Self::Mysql(c) => c.set_io_timeout(timeout),
+            Self::Mssql(c) => c.set_io_timeout(timeout),
+        }
+    }
+
+    fn version(&mut self) -> Result<String, SqlDriverError> {
+        match self {
+            Self::Pg(c) => c.version(),
+            Self::Mysql(c) => c.version(),
+            Self::Mssql(c) => c.version(),
+        }
+    }
+
+    fn estimate_rows(&mut self, sql: &str) -> Result<Option<u64>, SqlDriverError> {
+        match self {
+            Self::Pg(c) => c.estimate_rows(sql),
+            Self::Mysql(c) => c.estimate_rows(sql),
+            Self::Mssql(c) => c.estimate_rows(sql),
+        }
+    }
+
+    fn introspect(&mut self, req: &SqlIntrospectRequest) -> Result<Value, SqlDriverError> {
+        match self {
+            Self::Pg(c) => c.introspect(req),
+            Self::Mysql(c) => c.introspect(req),
+            Self::Mssql(c) => c.introspect(req),
+        }
+    }
+
+    fn apply_edits(
+        &mut self,
+        stmts: &[crate::sql_engine::RowEditStatement],
+        deadline: Instant,
+    ) -> Result<usize, crate::sql_engine::SqlEditError> {
+        match self {
+            Self::Pg(c) => c.apply_edits(stmts, deadline),
+            Self::Mysql(c) => c.apply_edits(stmts, deadline),
+            Self::Mssql(c) => c.apply_edits(stmts, deadline),
+        }
+    }
+
+    fn close(self) {
+        match self {
+            Self::Pg(c) => c.terminate(),
+            Self::Mysql(c) => c.quit(),
+            Self::Mssql(c) => c.close(),
+        }
+    }
+}
+
+fn connect_socket_client(
+    engine: &str,
+    prepared: &PreparedSocketConfig,
+) -> Result<SocketSqlClient, SqlDriverError> {
+    match engine {
+        "postgres" => Ok(SocketSqlClient::Pg(PgClient::connect(&prepared.to_pg())?)),
+        "mysql" => Ok(SocketSqlClient::Mysql(MysqlClient::connect(
+            &prepared.to_mysql(),
+        )?)),
+        "sqlserver" => Ok(SocketSqlClient::Mssql(MssqlClient::connect(
+            &prepared.to_mssql(),
+        )?)),
+        other => Err(SqlDriverError::sql(format!(
+            "Unsupported socket SQL engine: {other}"
+        ))),
+    }
+}
+
+struct PreparedSocketConfig {
     host: String,
     port: u16,
+    addrs: Vec<SocketAddr>,
+    database: Option<String>,
+    user: Option<String>,
+    password: Option<String>,
+    ssl: SslConfig,
+    read_only: bool,
+    connect_timeout: Duration,
     first_addr: SocketAddr,
     resolve_ms: u64,
     is_private: bool,
     ssl_mode: String,
-    password: Option<String>,
+}
+
+impl PreparedSocketConfig {
+    fn to_pg(&self) -> PgConnectConfig {
+        PgConnectConfig {
+            host: self.host.clone(),
+            port: self.port,
+            addrs: self.addrs.clone(),
+            database: self.database.clone(),
+            user: self.user.clone(),
+            password: self.password.clone(),
+            ssl: self.ssl.clone(),
+            read_only: self.read_only,
+            connect_timeout: self.connect_timeout,
+        }
+    }
+
+    fn to_mysql(&self) -> MysqlConnectConfig {
+        MysqlConnectConfig {
+            host: self.host.clone(),
+            port: self.port,
+            addrs: self.addrs.clone(),
+            database: self.database.clone(),
+            user: self.user.clone(),
+            password: self.password.clone(),
+            ssl: self.ssl.clone(),
+            read_only: self.read_only,
+            connect_timeout: self.connect_timeout,
+        }
+    }
+
+    fn to_mssql(&self) -> MssqlConnectConfig {
+        MssqlConnectConfig {
+            host: self.host.clone(),
+            port: self.port,
+            addrs: self.addrs.clone(),
+            database: self.database.clone(),
+            user: self.user.clone(),
+            password: self.password.clone(),
+            ssl: self.ssl.clone(),
+            read_only: self.read_only,
+            connect_timeout: self.connect_timeout,
+        }
+    }
 }
 
 fn ssl_config_from_record(conn: &Value) -> SslConfig {
@@ -2616,13 +2795,19 @@ fn ssl_config_from_record(conn: &Value) -> SslConfig {
     }
 }
 
-fn postgres_endpoint_for(conn: &Value) -> Result<(String, u16, SslConfig), SqlDriverError> {
+fn socket_endpoint_for(conn: &Value) -> Result<(String, u16, SslConfig), SqlDriverError> {
+    let engine = conn["engine"].as_str().unwrap_or("");
+    let default_port = match engine {
+        "mysql" => 3306,
+        "sqlserver" => 1433,
+        _ => 5432,
+    };
     let host = conn["host"].as_str().unwrap_or("").trim().to_string();
     if host.is_empty() {
         return Err(SqlDriverError::connect("resolve", "dns", "Host is empty."));
     }
     let port = match conn.get("port") {
-        None | Some(Value::Null) => 5432,
+        None | Some(Value::Null) => default_port,
         Some(v) => v.as_u64().and_then(valid_port).ok_or_else(|| {
             SqlDriverError::connect("resolve", "dns", "Port must be between 1 and 65535.")
         })?,
@@ -2632,14 +2817,14 @@ fn postgres_endpoint_for(conn: &Value) -> Result<(String, u16, SslConfig), SqlDr
     Ok((host, port, ssl))
 }
 
-/// Resolves and checks the PostgreSQL host before reporting a missing password, matching Electron.
-fn build_postgres_config(
+/// Resolves and checks a socket SQL host before reporting a missing password, matching Electron.
+fn build_socket_config(
     conn: &Value,
     password: Result<Option<String>, SqlDriverError>,
     read_only: bool,
     timeout: Duration,
-) -> Result<PreparedPgConfig, SqlDriverError> {
-    let (host, port, ssl) = postgres_endpoint_for(conn)?;
+) -> Result<PreparedSocketConfig, SqlDriverError> {
+    let (host, port, ssl) = socket_endpoint_for(conn)?;
     let allow_private = conn["allowPrivateHost"].as_bool().unwrap_or(true);
     if !allow_private && is_blocked_hostname(&host) {
         return Err(SqlDriverError::connect(
@@ -2674,25 +2859,20 @@ fn build_postgres_config(
         .min(Duration::from_secs(10))
         .max(Duration::from_secs(1));
     let ssl_mode = ssl.mode.clone();
-    Ok(PreparedPgConfig {
-        config: PgConnectConfig {
-            host: host.clone(),
-            port,
-            addrs,
-            database: conn["database"].as_str().map(str::to_string),
-            user: conn["user"].as_str().map(str::to_string),
-            password: password.clone(),
-            ssl,
-            read_only,
-            connect_timeout: remaining,
-        },
+    Ok(PreparedSocketConfig {
         host,
         port,
+        addrs,
+        database: conn["database"].as_str().map(str::to_string),
+        user: conn["user"].as_str().map(str::to_string),
+        password,
+        ssl,
+        read_only,
+        connect_timeout: remaining,
         first_addr,
         resolve_ms,
         is_private,
         ssl_mode,
-        password,
     })
 }
 
@@ -4410,37 +4590,36 @@ Match host other
             Arc::new(SecretVault::session_only()),
         );
 
-        // Remote engines not yet wired still report engine-load-failed.
-        let mysql_saved = svc
+        // Engines not yet wired (file DuckDB) still report engine-load-failed.
+        let duck_path = db_dir.join("local.duckdb");
+        fs::write(&duck_path, b"").unwrap();
+        let duck_saved = svc
             .handle_invoke(
                 "sql-db:save",
                 &[json!({
-                    "engine": "mysql",
-                    "name": "Remote MySQL",
-                    "host": "db.example.com",
-                    "port": 3306,
-                    "database": "app",
-                    "user": "reader",
+                    "engine": "duckdb",
+                    "name": "Local DuckDB",
+                    "path": duck_path,
                     "readOnly": true,
                     "passwordMode": "none"
                 })],
             )
             .unwrap()
             .unwrap();
-        let mysql_run = svc
+        let duck_run = svc
             .handle_invoke(
                 "sql-db:execute",
                 &[
-                    json!("my1"),
-                    mysql_saved["connection"]["id"].clone(),
+                    json!("dk1"),
+                    duck_saved["connection"]["id"].clone(),
                     json!("SELECT 1"),
                     json!({ "timeoutMs": 5000 }),
                 ],
             )
             .unwrap()
             .unwrap();
-        assert_eq!(mysql_run["status"], "engine-load-failed");
-        assert_eq!(mysql_run["engine"], "mysql");
+        assert_eq!(duck_run["status"], "engine-load-failed");
+        assert_eq!(duck_run["engine"], "duckdb");
 
         // SQLite runs natively: test, execute, introspect, apply-edits, and blocked-path checks.
         let db_path = db_dir.join("app.sqlite");
@@ -5859,6 +6038,233 @@ Match host other
         drop(cancel_rx);
         crate::sql_postgres::tests::shutdown_mock_pg(addr);
         server.join().unwrap();
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn mysql_and_sqlserver_execute_test_introspect_estimate_edit_and_recover_passwords() {
+        let root = env::temp_dir().join(format!("lingua-sql-mys-ms-{}", generate_uuid_v4()));
+        let user_data = root.join("userdata");
+        fs::create_dir_all(&user_data).unwrap();
+        let svc = free_service(&user_data);
+
+        // --- MySQL end-to-end ---
+        let (my_addr, my_kill_rx, my_stop, my_srv) =
+            crate::sql_mysql::tests::spawn_mock_mysql("my-secret", "mysql_native_password");
+        let my_saved = svc
+            .handle_invoke(
+                "sql-db:save",
+                &[json!({
+                    "engine": "mysql",
+                    "name": "Local MySQL",
+                    "host": "127.0.0.1",
+                    "port": my_addr.port(),
+                    "database": "shop",
+                    "user": "root",
+                    "ssl": { "mode": "prefer" },
+                    "readOnly": false,
+                    "allowPrivateHost": true,
+                    "passwordMode": "session"
+                })],
+            )
+            .unwrap()
+            .unwrap();
+        let my_id = my_saved["connection"]["id"].clone();
+
+        svc.handle_invoke(
+            "sql-db:session-password",
+            &[my_id.clone(), json!("bad-pw"), json!("database")],
+        )
+        .unwrap()
+        .unwrap();
+        let my_bad = svc
+            .handle_invoke("sql-db:test", &[json!({ "connectionId": my_id })])
+            .unwrap()
+            .unwrap();
+        assert_eq!(my_bad["ok"], false, "{my_bad}");
+        assert_eq!(my_bad["steps"][2]["fix"], "password-needed", "{my_bad}");
+
+        svc.handle_invoke(
+            "sql-db:session-password",
+            &[my_id.clone(), json!("my-secret"), json!("database")],
+        )
+        .unwrap()
+        .unwrap();
+        let my_ok = svc
+            .handle_invoke("sql-db:test", &[json!({ "connectionId": my_id })])
+            .unwrap()
+            .unwrap();
+        assert_eq!(my_ok["ok"], true, "{my_ok}");
+        assert_eq!(my_ok["serverVersion"], "MySQL 8.4.3");
+
+        let my_run = svc
+            .handle_invoke(
+                "sql-db:execute",
+                &[
+                    json!("my-run-1"),
+                    my_id.clone(),
+                    json!("SELECT id, total, raw FROM orders"),
+                    json!({ "timeoutMs": 5000 }),
+                ],
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(my_run["status"], "success", "{my_run}");
+        assert_eq!(my_run["rows"][0]["id"], 7);
+        assert_eq!(my_run["rows"][0]["total"], "49.95");
+        assert_eq!(my_run["rows"][0]["raw"], "AQI=");
+
+        let my_est = svc
+            .handle_invoke(
+                "sql-db:estimate",
+                &[my_id.clone(), json!("DELETE FROM orders")],
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(my_est, json!(115));
+
+        let my_schemas = svc
+            .handle_invoke(
+                "sql-db:introspect",
+                &[my_id.clone(), json!({ "level": "schemas" })],
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(my_schemas["schemas"][0]["name"], "shop");
+
+        let my_edit = svc
+            .handle_invoke(
+                "sql-db:apply-edits",
+                &[
+                    my_id.clone(),
+                    json!({ "schema": "shop", "name": "orders" }),
+                    json!({
+                        "updates": [{
+                            "key": { "id": "7" },
+                            "values": { "status": "shipped" },
+                            "original": { "status": "pending" }
+                        }],
+                        "deletes": [],
+                        "inserts": []
+                    }),
+                ],
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(my_edit["ok"], true, "{my_edit}");
+        assert_eq!(my_edit["applied"], 1);
+
+        // --- SQL Server end-to-end ---
+        let (ms_addr, ms_srv) = crate::sql_mssql::tests::spawn_mock_mssql("SqlPass!9");
+        let ms_saved = svc
+            .handle_invoke(
+                "sql-db:save",
+                &[json!({
+                    "engine": "sqlserver",
+                    "name": "Local SQL Server",
+                    "host": "127.0.0.1",
+                    "port": ms_addr.port(),
+                    "database": "app",
+                    "user": "sa",
+                    "ssl": { "mode": "prefer" },
+                    "readOnly": false,
+                    "allowPrivateHost": true,
+                    "passwordMode": "session"
+                })],
+            )
+            .unwrap()
+            .unwrap();
+        let ms_id = ms_saved["connection"]["id"].clone();
+
+        svc.handle_invoke(
+            "sql-db:session-password",
+            &[ms_id.clone(), json!("nope"), json!("database")],
+        )
+        .unwrap()
+        .unwrap();
+        let ms_bad = svc
+            .handle_invoke("sql-db:test", &[json!({ "connectionId": ms_id })])
+            .unwrap()
+            .unwrap();
+        assert_eq!(ms_bad["ok"], false, "{ms_bad}");
+        assert_eq!(ms_bad["steps"][2]["fix"], "password-needed", "{ms_bad}");
+
+        svc.handle_invoke(
+            "sql-db:session-password",
+            &[ms_id.clone(), json!("SqlPass!9"), json!("database")],
+        )
+        .unwrap()
+        .unwrap();
+        let ms_ok = svc
+            .handle_invoke("sql-db:test", &[json!({ "connectionId": ms_id })])
+            .unwrap()
+            .unwrap();
+        assert_eq!(ms_ok["ok"], true, "{ms_ok}");
+        assert_eq!(ms_ok["serverVersion"], "SQL Server 16.0.4150.1");
+
+        let ms_run = svc
+            .handle_invoke(
+                "sql-db:execute",
+                &[
+                    json!("ms-run-1"),
+                    ms_id.clone(),
+                    json!("SELECT id, amount, paid FROM dbo.orders"),
+                    json!({ "timeoutMs": 5000 }),
+                ],
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(ms_run["status"], "success", "{ms_run}");
+        assert_eq!(ms_run["rows"][0]["id"], 42);
+        assert_eq!(ms_run["rows"][0]["amount"], "199.50");
+        assert_eq!(ms_run["rows"][0]["paid"], true);
+
+        let ms_est = svc
+            .handle_invoke(
+                "sql-db:estimate",
+                &[ms_id.clone(), json!("DELETE FROM dbo.orders")],
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(ms_est, json!(64));
+
+        let ms_schemas = svc
+            .handle_invoke(
+                "sql-db:introspect",
+                &[ms_id.clone(), json!({ "level": "schemas" })],
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(ms_schemas["schemas"][0]["name"], "dbo");
+
+        let ms_edit = svc
+            .handle_invoke(
+                "sql-db:apply-edits",
+                &[
+                    ms_id.clone(),
+                    json!({ "schema": "dbo", "name": "orders" }),
+                    json!({
+                        "updates": [{
+                            "key": { "id": "42" },
+                            "values": { "status": "paid" },
+                            "original": { "status": "open" }
+                        }],
+                        "deletes": [],
+                        "inserts": []
+                    }),
+                ],
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(ms_edit["ok"], true, "{ms_edit}");
+        assert_eq!(ms_edit["applied"], 1);
+
+        svc.stop_all();
+        drop(my_kill_rx);
+        crate::sql_mysql::tests::shutdown_mock_mysql(my_addr, &my_stop);
+        crate::sql_mssql::tests::shutdown_mock_mssql(ms_addr);
+        my_srv.join().unwrap();
+        ms_srv.join().unwrap();
         let _ = fs::remove_dir_all(&root);
     }
 }

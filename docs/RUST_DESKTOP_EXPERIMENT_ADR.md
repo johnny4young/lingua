@@ -87,16 +87,30 @@ migration.
   `sql-db:estimate`, and libSQL/Neon transactional `sql-db:apply-edits`), with
   Keychain/session credential lookup, `password-needed` recovery on auth
   failure, and plain-HTTP libSQL restricted to private/local hosts.
-- PostgreSQL socket connections (`postgres`) execute natively over a DNS-pinned
-  PostgreSQL v3.0 wire-protocol client (`sql_postgres.rs`) sharing `PinnedTls`
-  (`rustls`) across all five SSL modes (`disable`, `prefer` with `SSLRequest`
-  `'N'` fallback, `require`, `verify-ca`, `verify-full`, plus custom CA and
-  mTLS client PEMs), Cleartext/MD5/SCRAM-SHA-256 auth, persistent sessions per
-  connection, server-side portal streaming (`sql-db:execute`/`sql-db:fetch`),
-  out-of-band `CancelRequest` (`sql-db:cancel`), `EXPLAIN (FORMAT JSON)` write
-  estimates (`sql-db:estimate`), `pg_catalog` introspection (`sql-db:introspect`),
-  and transactional row edits (`sql-db:apply-edits`) with `lock_timeout`/
-  `statement_timeout` and conflict detection. Stop and
+- Socket database engines — PostgreSQL (`postgres`), MySQL / MariaDB
+  (`mysql`), and SQL Server (`sqlserver`) — execute natively over DNS-pinned
+  wire-protocol clients (`sql_postgres.rs`, `sql_mysql.rs`, `sql_mssql.rs`)
+  sharing `PinnedTls` (`rustls`) across all five SSL modes (`disable`, `prefer`
+  with plain fallback when the server declines encryption, `require`,
+  `verify-ca`, `verify-full`, plus custom CA and mTLS client PEMs, including IP
+  SAN identity verification), persistent sessions per connection, streaming
+  execution (`sql-db:execute`/`sql-db:fetch`/`sql-db:cancel`), write estimates
+  (`sql-db:estimate`), full catalog introspection (`sql-db:introspect`), and
+  transactional row edits (`sql-db:apply-edits`) with lock/statement timeouts
+  and optimistic conflict detection:
+  - PostgreSQL v3.0: Cleartext/MD5/SCRAM-SHA-256 auth, server-side portal
+    streaming, out-of-band `CancelRequest`, `EXPLAIN (FORMAT JSON)`, and shared
+    `pg_catalog` introspection.
+  - MySQL / MariaDB Protocol 10: `mysql_native_password`,
+    `caching_sha2_password`, and `mysql_clear_password` auth, streaming text
+    rows, `KILL QUERY` cancel, `EXPLAIN` estimates, `information_schema`
+    introspection, and server-side prepared statements in `STRICT_ALL_TABLES`
+    mode for row edits.
+  - SQL Server TDS 7.4: TDS-wrapped `PRELOGIN` TLS handshake, `LOGIN7` auth,
+    transaction descriptor tracking, `SQL_BATCH`, parameterized `sp_executesql`
+    RPCs, `ATTENTION` cancel, `SET SHOWPLAN_ALL` (`EXPLAIN` and write
+    estimates), `sys`/`INFORMATION_SCHEMA` introspection, and `@@ROWCOUNT`
+    transactional row edits. Stop and
   the timeout close the request's connection. ClickHouse rows are paged as they
   arrive; the other three send an answer whole, up to 64 MiB.
 
@@ -107,11 +121,10 @@ Known gaps against the Electron app:
 - Local SQL has no native DuckDB engine. `sql-local:status` reports it as
   unavailable, so the renderer uses DuckDB-WASM, and folder mounts are metadata
   only.
-- Remaining socket database engines (MySQL, SQL Server), SSH tunnels, and
-  file DuckDB connections can be saved, imported, exported, and tested via
-  DNS/TCP or file-existence checks only (not SSH), with OS Keychain credential
-  persistence; none of them have native query, introspection, write-estimate,
-  row-edit, or SSH tunnel engines wired yet. Cross-source `remote(...)` staging
+- SSH tunnels and file DuckDB connections can be saved, imported, exported, and
+  tested via file-existence checks only (not SSH), with OS Keychain credential
+  persistence; neither SSH tunnels nor file DuckDB query/introspection/row-edit
+  engines are wired yet. Cross-source `remote(...)` staging
   (`sql-db:stage-remote`) is not yet wired for any connection.
 
 Deliberate differences from the Electron app in SQLite connections:
