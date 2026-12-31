@@ -2575,13 +2575,13 @@ fn value_as_i64(v: Option<&Value>) -> Option<i64> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::io::{BufRead, BufReader, Write};
     use std::net::TcpListener;
     use std::thread;
 
-    fn spawn_mock_http<F>(handler: F) -> (SocketAddr, thread::JoinHandle<()>)
+    pub(crate) fn spawn_mock_http<F>(handler: F) -> (SocketAddr, thread::JoinHandle<()>)
     where
         F: Fn(&str, &HashMap<String, String>, &str) -> (u16, Vec<(String, String)>, String)
             + Send
@@ -2666,7 +2666,7 @@ mod tests {
         (addr, handle)
     }
 
-    fn shutdown_mock(addr: SocketAddr) {
+    pub(crate) fn shutdown_mock(addr: SocketAddr) {
         if let Ok(mut s) = std::net::TcpStream::connect(addr) {
             let _ = s.write_all(b"GET /__shutdown HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n");
         }

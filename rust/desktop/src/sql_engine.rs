@@ -1965,7 +1965,7 @@ pub enum SqliteAccess {
 }
 
 /// Stops one run: its flags, and the interrupt handle while it holds a connection.
-struct RunControl {
+pub struct RunControl {
     session_id: String,
     interrupt: Mutex<Option<InterruptHandle>>,
     cancel_hook: Mutex<Option<Box<dyn FnOnce() + Send>>>,
@@ -2003,7 +2003,7 @@ impl RunControl {
         }
     }
 
-    fn set_cancel_hook(&self, hook: Box<dyn FnOnce() + Send>) {
+    pub fn set_cancel_hook(&self, hook: Box<dyn FnOnce() + Send>) {
         if self.is_stopped() {
             thread::spawn(hook);
             return;
@@ -2042,7 +2042,7 @@ impl RunControl {
         self.cancelled.load(Ordering::SeqCst) || self.timed_out.load(Ordering::SeqCst)
     }
 
-    fn check(&self) -> Result<(), SqlDriverError> {
+    pub fn check(&self) -> Result<(), SqlDriverError> {
         if self.timed_out.load(Ordering::SeqCst) {
             Err(SqlDriverError::timed_out())
         } else if self.cancelled.load(Ordering::SeqCst) {
@@ -2271,12 +2271,6 @@ impl Drop for RegisteredRun<'_> {
     }
 }
 
-impl RegisteredRun<'_> {
-    pub fn set_cancel_hook(&self, hook: Box<dyn FnOnce() + Send>) {
-        self.control.set_cancel_hook(hook);
-    }
-}
-
 /// Keeps results that would lock out a row edit from opening until it is dropped.
 pub struct EditTurn<'a> {
     manager: &'a SqlRunManager,
@@ -2327,15 +2321,19 @@ impl SqlRunManager {
         }
     }
 
+    /// `work` looks up the host, signs in and runs the statement, so Stop and the timeout cover it all.
     pub fn execute_http_run<F>(
         &self,
         run: &RegisteredRun<'_>,
-        engine: &'static str,
+        engine: &str,
+        writes: bool,
         timeout_ms: u64,
         work: F,
     ) -> Result<Value, SqlDriverError>
     where
-        F: FnOnce() -> Result<crate::sql_http::HttpQueryResult, SqlDriverError> + Send + 'static,
+        F: FnOnce(&RunControl) -> Result<crate::sql_http::HttpQueryResult, SqlDriverError>
+            + Send
+            + 'static,
     {
         let started = Instant::now();
         run.control.check()?;
@@ -2362,7 +2360,7 @@ impl SqlRunManager {
         let worker_slot = Arc::clone(&result_slot);
         let worker_ctrl = Arc::clone(&run.control);
         thread::spawn(move || {
-            let outcome = work();
+            let outcome = work(&worker_ctrl);
             let (lock, cv) = &*worker_slot;
             *lock.lock().expect("http result slot") = Some(outcome);
             cv.notify_all();
@@ -2389,7 +2387,6 @@ impl SqlRunManager {
         run.control.clear_cancel_hook();
 
         let query_res = outcome?;
-        run.control.check()?;
 
         let mut iter = query_res.rows.into_iter();
         let mut pending_row = iter.next();
@@ -2425,7 +2422,7 @@ impl SqlRunManager {
             let (cmd_tx, cmd_rx) = mpsc::sync_channel::<StreamCommand>(4);
             let open_run = OpenStreamRun {
                 control: Arc::clone(&run.control),
-                wrote: false,
+                wrote: writes,
                 in_transaction: false,
                 cmd_tx,
             };
@@ -2479,8 +2476,13 @@ impl SqlRunManager {
                 state.open_runs.insert(run.id.clone(), open_run);
             } else {
                 drop(state);
+                let stopped = run.control.check();
                 open_run.abort();
-                return Err(SqlDriverError::cancelled("Query cancelled"));
+                // Too late to undo a write: report it, and only drop its unread rows.
+                if !writes {
+                    stopped?;
+                    return Err(SqlDriverError::cancelled("Query cancelled"));
+                }
             }
         }
 
@@ -3711,6 +3713,28 @@ mod tests {
         assert!(mgr.cancel("r"));
         assert_eq!(page.recv().unwrap(), closed_sql_result());
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn an_http_write_that_finished_is_reported_when_nothing_can_page_it() {
+        let mgr = Arc::new(SqlRunManager::default());
+        let run_http = |writes: bool| {
+            let run = mgr.register("r", "c1");
+            let gone = Arc::clone(&mgr);
+            let work = move |_: &RunControl| {
+                gone.state.lock().unwrap().inflight.remove("r");
+                Ok(crate::sql_http::HttpQueryResult {
+                    columns: vec![json!({ "name": "n", "type": "INTEGER" })],
+                    rows: (0..=MAX_RESULT_ROWS).map(|n| json!({ "n": n })).collect(),
+                    affected_rows: None,
+                    execute_ms: 0.0,
+                })
+            };
+            mgr.execute_http_run(&run, "libsql", writes, 5_000, work)
+        };
+        assert_eq!(run_http(true).unwrap()["status"], "too-large");
+        assert!(run_http(false).unwrap_err().cancelled);
+        assert!(mgr.state.lock().unwrap().open_runs.is_empty());
     }
 
     #[test]

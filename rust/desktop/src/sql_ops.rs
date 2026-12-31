@@ -21,14 +21,14 @@ use crate::license_ops::LicenseService;
 use crate::secrets_ops::{SecretVault, is_valid_secret_value, lock_across_instances};
 use crate::sql_engine::{
     GuardedConnection, MAX_PAGE_BYTES, MAX_PAGE_ROWS, MAX_QUERY_BYTES, ROW_EDIT_BUDGET_MS,
-    SqlDriver, SqlDriverError, SqlIntrospectRequest, SqlRunManager, SqliteAccess, SqliteDriver,
-    build_row_edit_statements, closed_sql_result, edit_guard, failed_sql_run, is_valid_run_id,
-    parse_introspect_request, parse_row_edit_changes, parse_run_options, row_edit_problem,
-    row_edit_table_from_detail, run_guard,
+    RunControl, SqlDriver, SqlDriverError, SqlIntrospectRequest, SqlRunManager, SqliteAccess,
+    SqliteDriver, build_row_edit_statements, closed_sql_result, edit_guard, failed_sql_run,
+    is_valid_run_id, parse_introspect_request, parse_row_edit_changes, parse_run_options,
+    row_edit_problem, row_edit_table_from_detail, run_guard,
 };
 use crate::sql_http::{
-    ClickHouseClient, D1Client, LibsqlClient, NeonClient, PinnedHttpTransport, SslConfig,
-    fresh_clickhouse_query_id,
+    ClickHouseClient, D1Client, HttpQueryResult, LibsqlClient, NeonClient, PinnedHttpTransport,
+    SslConfig, fresh_clickhouse_query_id,
 };
 use crate::sql_import::{
     ENV_FILES, LINGUA_EXPORT_FORMAT, MAX_ENV_BYTES, MAX_IMPORT_BYTES, checked_candidates,
@@ -1139,60 +1139,20 @@ impl SqlService {
             let host_read_write =
                 !options.force_read_only && options.read_write_confirm.is_some() && writes;
             let timeout = Duration::from_millis(options.timeout_ms);
-            let prepared = match self.prepare_http_engine(&conn, None, guarded.read_only, timeout) {
-                Ok(p) => p,
-                Err(err) => {
-                    let status =
-                        if err.fix == Some("blocked-host") || err.fix == Some("blocked-path") {
-                            "blocked-target"
-                        } else {
-                            "connection-failed"
-                        };
-                    return failed_sql_run(
-                        engine,
-                        started.elapsed().as_millis() as u64,
-                        status,
-                        &err.message,
-                        err.fix,
-                    );
-                }
-            };
-            let used_pw = prepared.password.clone();
-            let engine_static: &'static str = match engine {
-                "d1" => "d1",
-                "libsql" => "libsql",
-                "neon" => "neon",
-                _ => "clickhouse",
-            };
-            let sql_owned = sql.to_string();
-            let run_outcome = match prepared.driver {
-                HttpSqlDriver::D1(client) => {
-                    self.runs
-                        .execute_http_run(&run, engine_static, options.timeout_ms, move || {
-                            client.run(&sql_owned, host_read_write)
-                        })
-                }
-                HttpSqlDriver::Libsql(client) => {
-                    self.runs
-                        .execute_http_run(&run, engine_static, options.timeout_ms, move || {
-                            client.run(&sql_owned, host_read_write)
-                        })
-                }
-                HttpSqlDriver::Neon(client) => {
-                    self.runs
-                        .execute_http_run(&run, engine_static, options.timeout_ms, move || {
-                            client.run(&sql_owned, host_read_write)
-                        })
-                }
-                HttpSqlDriver::ClickHouse(client) => {
-                    let qid = fresh_clickhouse_query_id();
-                    run.set_cancel_hook(client.make_kill_hook(qid.clone()));
-                    self.runs
-                        .execute_http_run(&run, engine_static, options.timeout_ms, move || {
-                            client.run_with_query_id(&sql_owned, host_read_write, &qid)
-                        })
-                }
-            };
+            let password = self.resolve_db_password(&conn, None);
+            let used_pw = password.as_ref().ok().cloned().flatten();
+            let (target, statement, read_only) = (conn.clone(), sql.to_string(), guarded.read_only);
+            let run_outcome = self.runs.execute_http_run(
+                &run,
+                engine,
+                writes,
+                options.timeout_ms,
+                move |control| {
+                    connect_http_engine(&target, password, read_only, timeout)?
+                        .driver
+                        .run(&statement, host_read_write, control)
+                },
+            );
             return match run_outcome {
                 Ok(res) => {
                     self.keep_asked_password(&conn, used_pw.as_deref());
@@ -1204,6 +1164,8 @@ impl SqlService {
                         "timeout"
                     } else if err.cancelled {
                         "cancelled"
+                    } else if err.fix == Some("blocked-host") {
+                        "blocked-target"
                     } else if err.step.is_some() {
                         "connection-failed"
                     } else {
@@ -1369,7 +1331,8 @@ impl SqlService {
             }
             let prepared = match self.prepare_http_engine(&conn, None, true, INTROSPECT_BUDGET) {
                 Ok(p) => p,
-                Err(err) => {
+                Err(mut err) => {
+                    self.forget_refused_password(&conn, &mut err);
                     let mut out = json!({ "errorMessage": err.message });
                     if let Some(fix) = err.fix {
                         out["fix"] = Value::String(fix.to_string());
@@ -1755,110 +1718,8 @@ impl SqlService {
         read_only: bool,
         timeout: Duration,
     ) -> Result<PreparedHttpEngine, SqlDriverError> {
-        let engine = conn["engine"].as_str().unwrap_or("");
-        let (host, port, secure, ssl) = http_endpoint_for(conn)?;
-        let allow_private = conn["allowPrivateHost"].as_bool().unwrap_or(true);
-        if !allow_private && is_blocked_hostname(&host) {
-            return Err(SqlDriverError::connect(
-                "policy",
-                "blocked-host",
-                "Private or loopback host blocked by policy.",
-            ));
-        }
-        let resolve_start = Instant::now();
-        let addrs = resolve_host_with_timeout(&host, port, DNS_LOOKUP_TIMEOUT)
-            .map_err(|msg| SqlDriverError::connect("resolve", "dns", msg))?;
-        let resolve_ms = resolve_start.elapsed().as_millis() as u64;
-        if addrs.is_empty() {
-            return Err(SqlDriverError::connect(
-                "resolve",
-                "dns",
-                "No addresses returned.",
-            ));
-        }
-        let is_private = addrs.iter().any(|a| is_private_ip(a.ip()));
-        if !allow_private && is_private {
-            return Err(SqlDriverError::connect(
-                "policy",
-                "blocked-host",
-                "Host resolves to a private or loopback IP blocked by policy.",
-            ));
-        }
-        if engine == "libsql" && !secure && !is_private {
-            return Err(SqlDriverError::connect(
-                "policy",
-                "blocked-host",
-                format!(
-                    "{host} is a public address, and a libSQL token goes over plain HTTP only to a private or local server. Turn TLS on."
-                ),
-            ));
-        }
-        let password = self.resolve_db_password(conn, explicit_password)?;
-        let first_addr = addrs[0];
-        let driver = match engine {
-            "d1" => {
-                let acc = conn["d1"]["accountId"].as_str().unwrap_or("");
-                let db = conn["d1"]["databaseId"].as_str().unwrap_or("");
-                if acc.is_empty() || db.is_empty() {
-                    return Err(SqlDriverError::connect(
-                        "auth",
-                        "database",
-                        "This D1 connection has no account or database id.",
-                    ));
-                }
-                let transport = PinnedHttpTransport::new(&host, port, addrs, true, &ssl, timeout)?;
-                HttpSqlDriver::D1(D1Client::new(
-                    transport,
-                    acc,
-                    db,
-                    password.as_deref().unwrap_or(""),
-                    read_only,
-                ))
-            }
-            "libsql" => {
-                let transport =
-                    PinnedHttpTransport::new(&host, port, addrs, secure, &ssl, timeout)?;
-                HttpSqlDriver::Libsql(LibsqlClient::new(transport, password.as_deref(), read_only))
-            }
-            "neon" => {
-                let db_host = conn["host"].as_str().unwrap_or("");
-                let transport = PinnedHttpTransport::new(&host, port, addrs, true, &ssl, timeout)?;
-                HttpSqlDriver::Neon(NeonClient::new(
-                    transport,
-                    db_host,
-                    conn["database"].as_str(),
-                    conn["user"].as_str(),
-                    password.as_deref(),
-                    read_only,
-                ))
-            }
-            "clickhouse" => HttpSqlDriver::ClickHouse(ClickHouseClient::connect(
-                &host,
-                port,
-                addrs,
-                &ssl,
-                conn["user"].as_str(),
-                password.as_deref(),
-                conn["database"].as_str(),
-                read_only,
-                timeout,
-            )?),
-            _ => {
-                return Err(SqlDriverError::sql(format!(
-                    "Unsupported HTTP SQL engine: {engine}"
-                )));
-            }
-        };
-        Ok(PreparedHttpEngine {
-            driver,
-            host,
-            port,
-            first_addr,
-            resolve_ms,
-            is_private,
-            ssl_mode: ssl.mode,
-            password,
-        })
+        let password = self.resolve_db_password(conn, explicit_password);
+        connect_http_engine(conn, password, read_only, timeout)
     }
 
     fn test_http_connection(
@@ -2135,6 +1996,153 @@ struct PreparedHttpEngine {
     is_private: bool,
     ssl_mode: String,
     password: Option<String>,
+}
+
+impl HttpSqlDriver {
+    fn run(
+        &self,
+        sql: &str,
+        read_write: bool,
+        control: &RunControl,
+    ) -> Result<HttpQueryResult, SqlDriverError> {
+        let query_id = fresh_clickhouse_query_id();
+        if let Self::ClickHouse(client) = self {
+            control.set_cancel_hook(client.make_kill_hook(query_id.clone()));
+        }
+        // Stopped while it looked up the host or signed in: the statement is never sent.
+        control.check()?;
+        match self {
+            Self::D1(client) => client.run(sql, read_write),
+            Self::Libsql(client) => client.run(sql, read_write),
+            Self::Neon(client) => client.run(sql, read_write),
+            Self::ClickHouse(client) => client.run_with_query_id(sql, read_write, &query_id),
+        }
+    }
+}
+
+/// Whether the host is private, or why the connection may not use these addresses. A request can go
+/// to any of them, so one address is enough to refuse.
+fn check_http_addresses(
+    engine: &str,
+    host: &str,
+    secure: bool,
+    allow_private: bool,
+    addrs: &[SocketAddr],
+) -> Result<bool, SqlDriverError> {
+    let is_private = |addr: &SocketAddr| is_private_ip(addr.ip());
+    if !allow_private && addrs.iter().any(is_private) {
+        return Err(SqlDriverError::connect(
+            "policy",
+            "blocked-host",
+            "Host resolves to a private or loopback IP blocked by policy.",
+        ));
+    }
+    if engine == "libsql" && !secure && !addrs.iter().all(is_private) {
+        return Err(SqlDriverError::connect(
+            "policy",
+            "blocked-host",
+            format!(
+                "{host} is a public address, and a libSQL token goes over plain HTTP only to a private or local server. Turn TLS on."
+            ),
+        ));
+    }
+    Ok(addrs.iter().any(is_private))
+}
+
+/// Looks up and checks the host before it reports a missing password, as Electron does.
+fn connect_http_engine(
+    conn: &Value,
+    password: Result<Option<String>, SqlDriverError>,
+    read_only: bool,
+    timeout: Duration,
+) -> Result<PreparedHttpEngine, SqlDriverError> {
+    let engine = conn["engine"].as_str().unwrap_or("");
+    let (host, port, secure, ssl) = http_endpoint_for(conn)?;
+    let allow_private = conn["allowPrivateHost"].as_bool().unwrap_or(true);
+    if !allow_private && is_blocked_hostname(&host) {
+        return Err(SqlDriverError::connect(
+            "policy",
+            "blocked-host",
+            "Private or loopback host blocked by policy.",
+        ));
+    }
+    let resolve_start = Instant::now();
+    let addrs = resolve_host_with_timeout(&host, port, DNS_LOOKUP_TIMEOUT)
+        .map_err(|msg| SqlDriverError::connect("resolve", "dns", msg))?;
+    let resolve_ms = resolve_start.elapsed().as_millis() as u64;
+    if addrs.is_empty() {
+        return Err(SqlDriverError::connect(
+            "resolve",
+            "dns",
+            "No addresses returned.",
+        ));
+    }
+    let is_private = check_http_addresses(engine, &host, secure, allow_private, &addrs)?;
+    let password = password?;
+    let first_addr = addrs[0];
+    let driver = match engine {
+        "d1" => {
+            let acc = conn["d1"]["accountId"].as_str().unwrap_or("");
+            let db = conn["d1"]["databaseId"].as_str().unwrap_or("");
+            if acc.is_empty() || db.is_empty() {
+                return Err(SqlDriverError::connect(
+                    "auth",
+                    "database",
+                    "This D1 connection has no account or database id.",
+                ));
+            }
+            let transport = PinnedHttpTransport::new(&host, port, addrs, true, &ssl, timeout)?;
+            HttpSqlDriver::D1(D1Client::new(
+                transport,
+                acc,
+                db,
+                password.as_deref().unwrap_or(""),
+                read_only,
+            ))
+        }
+        "libsql" => {
+            let transport = PinnedHttpTransport::new(&host, port, addrs, secure, &ssl, timeout)?;
+            HttpSqlDriver::Libsql(LibsqlClient::new(transport, password.as_deref(), read_only))
+        }
+        "neon" => {
+            let db_host = conn["host"].as_str().unwrap_or("");
+            let transport = PinnedHttpTransport::new(&host, port, addrs, true, &ssl, timeout)?;
+            HttpSqlDriver::Neon(NeonClient::new(
+                transport,
+                db_host,
+                conn["database"].as_str(),
+                conn["user"].as_str(),
+                password.as_deref(),
+                read_only,
+            ))
+        }
+        "clickhouse" => HttpSqlDriver::ClickHouse(ClickHouseClient::connect(
+            &host,
+            port,
+            addrs,
+            &ssl,
+            conn["user"].as_str(),
+            password.as_deref(),
+            conn["database"].as_str(),
+            read_only,
+            timeout,
+        )?),
+        _ => {
+            return Err(SqlDriverError::sql(format!(
+                "Unsupported HTTP SQL engine: {engine}"
+            )));
+        }
+    };
+    Ok(PreparedHttpEngine {
+        driver,
+        host,
+        port,
+        first_addr,
+        resolve_ms,
+        is_private,
+        ssl_mode: ssl.mode,
+        password,
+    })
 }
 
 fn is_http_sql_engine(engine: &str) -> bool {
@@ -2855,6 +2863,7 @@ mod tests {
     use std::time::UNIX_EPOCH;
 
     use crate::fs_ops::NativeDialogBackend;
+    use crate::sql_http::tests::{shutdown_mock, spawn_mock_http};
 
     #[test]
     fn manages_sql_catalog_redacts_passwords_and_mounts_project_folders() {
@@ -3247,68 +3256,131 @@ Match host other
         let _ = fs::remove_dir_all(&user_data);
     }
 
+    fn clickhouse_on(svc: &SqlService, addr: SocketAddr, mode: &str) -> Value {
+        let draft = json!({ "engine": "clickhouse", "name": "CH", "host": "127.0.0.1", "port": addr.port(),
+            "ssl": { "mode": "disable" }, "readOnly": false, "passwordMode": mode });
+        svc.save(&[draft]).unwrap()["connection"]["id"].clone()
+    }
+
+    #[test]
+    fn a_stop_during_an_http_sign_in_answers_at_once_and_never_sends_the_statement() {
+        let (seen_tx, seen) = mpsc::channel();
+        let (release, gate) = mpsc::channel::<()>();
+        let (addr, server) = spawn_mock_http(move |_, _, body| {
+            seen_tx.send(body.to_string()).unwrap();
+            if body.starts_with("SELECT 1") {
+                let _ = gate.recv_timeout(Duration::from_secs(5));
+            }
+            (200, Vec::new(), String::new())
+        });
+        let user_data = env::temp_dir().join(format!("lingua-sql-stop-{}", generate_uuid_v4()));
+        let svc = free_service(&user_data);
+        let id = clickhouse_on(&svc, addr, "none");
+        let insert = json!("INSERT INTO t VALUES (1)");
+        thread::scope(|scope| {
+            let options = json!({ "timeoutMs": 10_000 });
+            let run = scope.spawn(|| svc.execute(&[json!("r"), id, insert, options]));
+            assert!(seen.recv().unwrap().starts_with("SELECT 1"));
+            let stopped = Instant::now();
+            assert_eq!(svc.cancel(&[json!("r")])["cancelled"], true);
+            assert_eq!(run.join().unwrap()["status"], "cancelled");
+            // The server holds the sign-in for 5 s.
+            assert!(stopped.elapsed() < Duration::from_secs(4));
+        });
+        release.send(()).unwrap();
+        while let Ok(body) = seen.recv_timeout(Duration::from_millis(500)) {
+            assert!(!body.starts_with("INSERT"), "{body}");
+        }
+        shutdown_mock(addr);
+        server.join().unwrap();
+        let _ = fs::remove_dir_all(&user_data);
+    }
+
+    #[test]
+    fn a_password_clickhouse_refuses_is_asked_for_again() {
+        let (addr, server) =
+            spawn_mock_http(|_, _, _| (401, Vec::new(), "wrong password".to_string()));
+        let user_data = env::temp_dir().join(format!("lingua-sql-auth-{}", generate_uuid_v4()));
+        let svc = free_service(&user_data);
+        let id = clickhouse_on(&svc, addr, "session");
+        let options = json!({ "timeoutMs": 5000 });
+        let run = || svc.execute(&[json!("r"), id.clone(), json!("SELECT 2"), options.clone()]);
+        let explore = || svc.introspect(&[id.clone(), json!({ "level": "schemas" })]);
+        for request in [&run as &dyn Fn() -> Value, &explore] {
+            svc.session_password(&[id.clone(), json!("wrong")]);
+            let refused = request();
+            assert_eq!(refused["fix"], "password-needed", "{refused}");
+            assert!(svc.session_secrets.lock().unwrap().is_empty());
+        }
+        shutdown_mock(addr);
+        server.join().unwrap();
+        let _ = fs::remove_dir_all(&user_data);
+    }
+
+    #[test]
+    fn a_password_kept_after_sign_in_leaves_unlisted_connections_in_the_file() {
+        let (addr, server) =
+            spawn_mock_http(|_, _, _| (200, Vec::new(), "{\"v\":\"24.10\"}\n".to_string()));
+        let user_data = env::temp_dir().join(format!("lingua-sql-keep-{}", generate_uuid_v4()));
+        fs::create_dir_all(&user_data).unwrap();
+        let newer = json!({ "id": "c_new", "engine": "oracle", "name": "Newer" });
+        let file = user_data.join(CONNECTIONS_FILE);
+        let stored = json!({ "version": 1, "connections": [newer] });
+        fs::write(&file, stored.to_string()).unwrap();
+        let mock = Arc::new(MockKeyringBackend::default());
+        let svc = keychain_service(&user_data, &mock);
+        let id = clickhouse_on(&svc, addr, "keychain");
+        svc.session_password(&[id.clone(), json!("typed")]);
+
+        let tested = svc.handle_invoke("sql-db:test", &[json!({ "connectionId": id })]);
+        assert_eq!(tested.unwrap().unwrap()["ok"], true);
+        assert!(svc.session_secrets.lock().unwrap().is_empty());
+        let on_disk: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        assert!(on_disk["connections"][0][SECRET_IDS]["database"].is_string());
+        assert_eq!(on_disk["connections"][1], newer);
+        shutdown_mock(addr);
+        server.join().unwrap();
+        let _ = fs::remove_dir_all(&user_data);
+    }
+
+    #[test]
+    fn a_libsql_token_goes_over_plain_http_only_when_every_address_is_private() {
+        let addrs = |ips: &[&str]| -> Vec<SocketAddr> {
+            ips.iter()
+                .map(|ip| SocketAddr::new(ip.parse().unwrap(), 80))
+                .collect()
+        };
+        let check = |ips: &[&str], secure, allow_private| {
+            check_http_addresses("libsql", "db", secure, allow_private, &addrs(ips))
+                .map_err(|err| err.fix)
+        };
+        assert_eq!(check(&["10.0.0.1"], false, true), Ok(true));
+        assert_eq!(
+            check(&["1.1.1.1", "10.0.0.1"], false, true),
+            Err(Some("blocked-host"))
+        );
+        assert_eq!(
+            check(&["1.1.1.1", "10.0.0.1"], true, false),
+            Err(Some("blocked-host"))
+        );
+        assert_eq!(check(&["1.1.1.1"], true, false), Ok(false));
+    }
+
     #[test]
     fn http_sql_engines_execute_paginate_introspect_edit_and_enforce_policy() {
-        use std::io::{BufRead, BufReader, Read, Write};
-        use std::net::TcpListener;
-
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let addr = listener.local_addr().unwrap();
-        let server = thread::spawn(move || {
-            for stream_res in listener.incoming() {
-                let Ok(mut stream) = stream_res else { break };
-                let mut reader = BufReader::new(stream.try_clone().unwrap());
-                let mut req_line = String::new();
-                if reader.read_line(&mut req_line).unwrap_or(0) == 0 {
-                    break;
-                }
-                let path = req_line
-                    .split_whitespace()
-                    .nth(1)
-                    .unwrap_or("/")
-                    .to_string();
-                let mut content_len = 0usize;
-                let mut auth_header = String::new();
-                let mut line = String::new();
-                loop {
-                    line.clear();
-                    if reader.read_line(&mut line).unwrap_or(0) == 0 {
-                        break;
-                    }
-                    let trimmed = line.trim_end_matches(['\r', '\n']);
-                    if trimmed.is_empty() {
-                        break;
-                    }
-                    if let Some((k, v)) = trimmed.split_once(':') {
-                        if k.trim().eq_ignore_ascii_case("content-length") {
-                            content_len = v.trim().parse().unwrap_or(0);
-                        } else if k.trim().eq_ignore_ascii_case("authorization") {
-                            auth_header = v.trim().to_string();
-                        }
-                    }
-                }
-                let mut body = vec![0u8; content_len];
-                if content_len > 0 {
-                    let _ = reader.read_exact(&mut body);
-                }
-                let body_str = String::from_utf8_lossy(&body).into_owned();
-                if path == "/__stop" {
-                    let _ = stream.write_all(
-                        b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok",
-                    );
-                    break;
-                }
-                let (status, resp_body) = if path.starts_with("/v2/pipeline") {
-                    if auth_header != "Bearer secret-tok" {
-                        (401, "unauthorized".to_string())
-                    } else {
-                        let parsed: Value = serde_json::from_str(&body_str).unwrap();
-                        let req0 = &parsed["requests"][0];
-                        let sql = req0["stmt"]["sql"].as_str().unwrap_or("");
-                        if sql.contains("sqlite_version") {
-                            (
-                                200,
-                                json!({ "baton": null, "base_url": null, "results": [
+        let (addr, server) = spawn_mock_http(|path, headers, body_str| {
+            let auth_header = headers.get("authorization").map_or("", String::as_str);
+            let (status, resp_body) = if path.starts_with("/v2/pipeline") {
+                if auth_header != "Bearer secret-tok" {
+                    (401, "unauthorized".to_string())
+                } else {
+                    let parsed: Value = serde_json::from_str(body_str).unwrap();
+                    let req0 = &parsed["requests"][0];
+                    let sql = req0["stmt"]["sql"].as_str().unwrap_or("");
+                    if sql.contains("sqlite_version") {
+                        (
+                            200,
+                            json!({ "baton": null, "base_url": null, "results": [
                                     { "type": "ok", "response": { "type": "execute", "result": {
                                         "cols": [{ "name": "v", "decltype": "TEXT" }],
                                         "rows": [[{ "type": "text", "value": "3.46.0" }]],
@@ -3316,14 +3388,14 @@ Match host other
                                     } } },
                                     { "type": "ok", "response": { "type": "close" } }
                                 ] })
-                                .to_string(),
-                            )
-                        } else {
-                            let big = "a".repeat(60_000);
-                            let rows: Vec<Value> = (0..8)
+                            .to_string(),
+                        )
+                    } else {
+                        let big = "a".repeat(60_000);
+                        let rows: Vec<Value> = (0..8)
                                 .map(|i| json!([{ "type": "integer", "value": i.to_string() }, { "type": "text", "value": big }]))
                                 .collect();
-                            (
+                        (
                                 200,
                                 json!({ "baton": null, "base_url": null, "results": [
                                     { "type": "ok", "response": { "type": "execute", "result": {
@@ -3335,27 +3407,21 @@ Match host other
                                 ] })
                                 .to_string(),
                             )
-                        }
                     }
+                }
+            } else {
+                // ClickHouse endpoint
+                if body_str.contains("SELECT 1") {
+                    (200, "{\"1\":1}\n".to_string())
+                } else if body_str.contains("SELECT version()") {
+                    (200, "{\"v\":\"24.10\"}\n".to_string())
+                } else if body_str.starts_with("EXPLAIN ESTIMATE") {
+                    (200, "{\"rows\":\"77\"}\n".to_string())
                 } else {
-                    // ClickHouse endpoint
-                    if body_str.contains("SELECT 1") {
-                        (200, "{\"1\":1}\n".to_string())
-                    } else if body_str.contains("SELECT version()") {
-                        (200, "{\"v\":\"24.10\"}\n".to_string())
-                    } else if body_str.starts_with("EXPLAIN ESTIMATE") {
-                        (200, "{\"rows\":\"77\"}\n".to_string())
-                    } else {
-                        (200, "[\"n\"]\n[\"UInt32\"]\n[99]\n".to_string())
-                    }
-                };
-                let raw = format!(
-                    "HTTP/1.1 {status} OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{resp_body}",
-                    resp_body.len()
-                );
-                let _ = stream.write_all(raw.as_bytes());
-                let _ = stream.flush();
-            }
+                    (200, "[\"n\"]\n[\"UInt32\"]\n[99]\n".to_string())
+                }
+            };
+            (status, Vec::new(), resp_body)
         });
 
         let user_data = env::temp_dir().join(format!("lingua-sql-http-{}", generate_uuid_v4()));
@@ -3494,9 +3560,7 @@ Match host other
         assert_eq!(ch_run["status"], "success", "{ch_run}");
         assert_eq!(ch_run["rows"][0]["n"], 99);
 
-        if let Ok(mut s) = TcpStream::connect(addr) {
-            let _ = s.write_all(b"GET /__stop HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n");
-        }
+        shutdown_mock(addr);
         server.join().unwrap();
         svc.stop_all();
         let _ = fs::remove_dir_all(&user_data);
