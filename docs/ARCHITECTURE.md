@@ -576,10 +576,14 @@ also counted per entry and across the archive so a forged `originalSize` cannot
 bypass the 16 MiB per-file or 200 MiB aggregate ceilings. Main repeats the same
 validation before writing regular files into a user-chosen empty directory.
 
-The Rust desktop shell reads the central directory instead of the local headers
-that `fflate` streams, so it refuses the whole archive when the two disagree on
-a name, method, size or checksum, when a name repeats or entries overlap, and
-when a name flagged as UTF-8 is not.
+The Rust desktop shell reads the central directory, while the preview streams
+the local headers through `fflate`. It therefore refuses the whole archive when
+the two disagree on a name, method, size or checksum, when a local header is
+missing from the central directory, when a file name repeats or entries overlap,
+and when a name flagged as UTF-8 is not. A folder listed more than once is
+accepted. One difference remains: when an entry's sizes follow its content, the
+preview ends it at any ZIP signature inside, so a stored zip within such an
+archive shows extra files that the Rust import does not write.
 
 #### Playground URL imports
 

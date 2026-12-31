@@ -333,17 +333,15 @@ describe('BUNDLE_REJECT_REASONS', () => {
 });
 
 describe('repository metadata boundary', () => {
-  const metadataPaths = [
-    '.git/config',
-    'nested/.git/config',
-    '.GIT/config',
-    '.git',
-    'nested/.git./config',
-    '.git /config',
-    'git~1/config',
-    '.g\u200cit/config',
-    '.git::$INDEX_ALLOCATION/config',
-  ];
+  const metadataPaths = JSON.parse(
+    readFileSync(
+      new URL(
+        '../fixtures/project-bundle/repository-metadata-paths.json',
+        import.meta.url
+      ),
+      'utf8'
+    )
+  ) as string[];
 
   it.each(metadataPaths)('rejects metadata path %s on every platform', entry => {
     expect(validateBundleEntryPath(entry)).toBeNull();
