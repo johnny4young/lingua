@@ -44,11 +44,12 @@ release checklist.
   needs the typed name on read-only, production and Confirm every write
   connections), that ClickHouse's `readonly = 2` cannot be lifted from the
   statement, that a ClickHouse certificate is checked against an IP-literal
-  host itself, that
+  host itself, that `verify-ca` without a CA file and half a client
+  certificate are refused before any connection, that
   `prefer` falls back to plain text only when the server says it cannot do
   TLS (`tests/integration/sqlHostServerEngines.test.ts`,
   `tests/main/sqlHost/driver.test.ts`, `tests/main/sqlHost/clickhouseTls.test.ts`,
-  `tests/shared/sqlStatements.test.ts`, `tests/main/sqlDbService.test.ts`,
+  `tests/main/sqlTlsSettings.test.ts`, `tests/shared/sqlStatements.test.ts`, `tests/main/sqlDbService.test.ts`,
   `tests/shared/sqlDialect.test.ts`). By
   hand: a packaged build connects to each engine, since Electron's BoringSSL
   words TLS errors differently from Node's OpenSSL.

@@ -12,7 +12,7 @@ import { realpathSync } from 'node:fs';
 import path from 'node:path';
 import type { LicenseTier } from '../shared/license';
 import { dbConnectionCeilingForTier } from '../shared/entitlements';
-import { connectionSecretId, httpEndpoint, isFileSqlEngine, sameSshTarget, type SqlConnectionDraft, type SqlConnectionSsh, type SqlConnectionV1 } from '../shared/sqlConnections';
+import { connectionSecretId, httpEndpoint, isFileSqlEngine, sameSshTarget, SSL_PROBLEM_MESSAGE, sslProblem, type SqlConnectionDraft, type SqlConnectionSsh, type SqlConnectionV1 } from '../shared/sqlConnections';
 import {
   closedSqlResult,
   failedRun,
@@ -264,6 +264,9 @@ export function createSqlDbService(deps: SqlDbServiceDeps) {
     explicitSsh?: string
   ): Promise<{ config: HostSessionConfig; resolved: Awaited<ReturnType<typeof resolve>> }> {
     if (pathProblem(entry)) throw new GuardError('blocked-target', 'blocked-path', 'This file is in a protected folder.');
+    // Before the lookup, the keychain and the tunnel, so nothing leaves for a server that cannot be checked.
+    const tls = sslProblem(entry);
+    if (tls) throw new GuardError('connection-failed', tls, SSL_PROBLEM_MESSAGE[tls]);
     const resolved = await resolve(entry);
     const endpoint = httpEndpoint(entry);
     // A token over plain HTTP stays on this machine or the local network.
@@ -561,7 +564,9 @@ export function createSqlDbService(deps: SqlDbServiceDeps) {
                   : 'policy'
                 : guard.fix?.startsWith('ssh-')
                   ? 'ssh'
-                  : 'auth';
+                  : guard.fix?.startsWith('tls-')
+                    ? 'tls'
+                    : 'auth';
         steps.push({ id, status: 'failed', detail: guard.message, ...(guard.fix ? { fix: guard.fix } : {}) });
         return done(false);
       }

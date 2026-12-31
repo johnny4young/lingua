@@ -130,6 +130,8 @@ const SQL_DB_FIX_HINTS = [
   'tls-untrusted',
   'tls-hostname',
   'tls-unsupported',
+  'tls-ca-needed',
+  'tls-client-pair',
   'auth',
   'password-needed',
   'database',

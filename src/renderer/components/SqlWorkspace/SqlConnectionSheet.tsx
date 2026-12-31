@@ -21,6 +21,7 @@ import {
   parseConnectionUrl,
   takeUrlPassword,
   sameSshTarget,
+  sslProblem,
   WEB_SQL_ENGINES,
   withoutUrlPassword,
   type SqlConnectionDraft,
@@ -68,6 +69,7 @@ const LIBSQL_TLS = ['verify-full', 'disable'] as const;
 export function SqlConnectionSheet({ mode, onClose, onDone }: Props) {
   const { t } = useTranslation();
   const titleId = useId();
+  const sslHintId = useId();
   const { track } = useTelemetry();
   const catalog = useSqlConnectionsStore((state) => state.catalog);
   const editing = mode.kind === 'edit' ? mode.connection : null;
@@ -111,7 +113,8 @@ export function SqlConnectionSheet({ mode, onClose, onDone }: Props) {
       (isFileSqlEngine(draft.engine) ? draft.path?.split(/[\\/]/).pop() || '' : draft.engine === 'd1' ? draft.d1?.databaseId.slice(0, 8) || '' : draft.database || draft.host || ''),
   };
   if (!network) delete named.ssh;
-  const valid = parseConnectionDraft(named) !== null;
+  const tlsProblem = sslProblem(named);
+  const valid = parseConnectionDraft(named) !== null && !tlsProblem;
   const secret = password.length > 0 ? password : undefined;
   const sshSecret = sshSecretInput.length > 0 ? sshSecretInput : undefined;
   const safety: SqlSafetySwitches = { readOnly: draft.readOnly, confirmWrites: draft.confirmWrites === true, allowPrivateHost: draft.allowPrivateHost !== false };
@@ -556,17 +559,41 @@ export function SqlConnectionSheet({ mode, onClose, onDone }: Props) {
               />
               <div className="mt-2 flex flex-wrap items-center gap-2">
                 {(draft.ssl?.mode === 'disable' ? [] : (['ca', 'cert', 'key'] as const)).map((kind) => {
-                  const chosen = draft.ssl?.[`${kind}Path` as 'caPath' | 'certPath' | 'keyPath'];
+                  const field = `${kind}Path` as 'caPath' | 'certPath' | 'keyPath';
+                  const chosen = draft.ssl?.[field];
+                  const missing = !chosen && tlsProblem === (kind === 'ca' ? 'tls-ca-needed' : 'tls-client-pair');
+                  const file = chosen?.split(/[\\/]/).pop();
                   return (
-                    <button key={kind} type="button" data-testid={`sql-connection-file-${kind}`} onClick={() => void pick(kind)} className={cn(BUTTON, 'h-6 rounded-full text-caption', chosen && 'border-accent text-accent-fg')}>
-                      {chosen ? chosen.split(/[\\/]/).pop() : t(`sqlWorkspace.connection.file.${kind}`)}
-                    </button>
+                    <span key={kind} className="inline-flex">
+                      <button
+                        type="button"
+                        data-testid={`sql-connection-file-${kind}`}
+                        onClick={() => void pick(kind)}
+                        aria-describedby={missing ? sslHintId : undefined}
+                        className={cn(BUTTON, 'h-6 rounded-full text-caption', chosen && 'rounded-r-none border-r-0 border-accent text-accent-fg', missing && 'border-error-border')}
+                      >
+                        {file ?? t(`sqlWorkspace.connection.file.${kind}`)}
+                      </button>
+                      {chosen ? (
+                        <button
+                          type="button"
+                          data-testid={`sql-connection-file-${kind}-remove`}
+                          onClick={() => patch({ ssl: { ...draft.ssl!, [field]: undefined } })}
+                          aria-label={t('sqlWorkspace.connection.file.remove', { name: file })}
+                          className={cn(BUTTON, 'h-6 rounded-l-none')}
+                        >
+                          <X size={12} aria-hidden="true" />
+                        </button>
+                      ) : null}
+                    </span>
                   );
                 })}
-                <span className="text-caption text-fg-muted" data-testid="sql-connection-ssl-hint">
-                  {draft.engine === 'sqlserver' && draft.ssl?.mode === 'verify-ca'
-                    ? t('sqlWorkspace.connection.sslHintSqlServerVerifyCa')
-                    : t(`sqlWorkspace.connection.sslHint.${draft.ssl?.mode ?? 'verify-full'}`)}
+                <span id={sslHintId} aria-live="polite" className={cn('text-caption', tlsProblem ? 'text-error-fg' : 'text-fg-muted')} data-testid="sql-connection-ssl-hint">
+                  {tlsProblem
+                    ? t(`sqlWorkspace.connection.fix.${tlsProblem}`)
+                    : draft.engine === 'sqlserver' && draft.ssl?.mode === 'verify-ca'
+                      ? t('sqlWorkspace.connection.sslHintSqlServerVerifyCa')
+                      : t(`sqlWorkspace.connection.sslHint.${draft.ssl?.mode ?? 'verify-full'}`)}
                 </span>
               </div>
             </div>
