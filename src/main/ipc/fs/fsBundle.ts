@@ -1,12 +1,9 @@
 import { dialog, BrowserWindow } from 'electron';
 import {
-  mkdir as mkdirFs,
-  open,
   readFile,
   readdir,
-  rmdir,
+  realpath,
   stat,
-  unlink,
   writeFile,
 } from 'node:fs/promises';
 import path from 'node:path';
@@ -31,54 +28,7 @@ import {
   shouldHide,
 } from './fsShared';
 import { fsArgs } from './fsArgs';
-
-async function createFolder(folder: string): Promise<boolean> {
-  try {
-    await mkdirFs(folder);
-    return true;
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'EEXIST') return false;
-    throw error;
-  }
-}
-
-/**
- * Writes files that must all be new. The volume decides which names are the
- * same: APFS merges `straße.txt` with `strasse.txt`, and case-insensitive ones
- * merge `LICENSE` with `license`. On any failure it removes what it created,
- * and only that, before throwing.
- */
-async function writeNewFiles(
-  root: string,
-  files: { path: string; bytes: Uint8Array }[]
-): Promise<void> {
-  const undo: (() => Promise<void>)[] = [];
-  const folders = new Set<string>();
-  try {
-    for (const file of files) {
-      const segments = file.path.split('/');
-      let folder = root;
-      for (const segment of segments.slice(0, -1)) {
-        folder = path.join(folder, segment);
-        if (folders.has(folder)) continue;
-        folders.add(folder);
-        const created = folder;
-        if (await createFolder(created)) undo.push(() => rmdir(created));
-      }
-      const absolute = path.join(root, file.path);
-      const handle = await open(absolute, 'wx');
-      undo.push(() => unlink(absolute));
-      try {
-        await handle.writeFile(file.bytes);
-      } finally {
-        await handle.close();
-      }
-    }
-  } catch (error) {
-    for (const step of undo.reverse()) await step().catch(() => undefined);
-    throw error;
-  }
-}
+import { writeNewFiles } from './newFiles';
 
 /**
  * Project bundle export/import handlers, extracted VERBATIM
@@ -293,7 +243,7 @@ export function registerBundleHandlers(
         newFiles.push({ path: safe, bytes: file.bytes });
       }
       try {
-        await writeNewFiles(targetReal, newFiles);
+        await writeNewFiles(await realpath(targetReal), newFiles);
       } catch {
         return { ok: false, reason: 'write-failed' };
       }

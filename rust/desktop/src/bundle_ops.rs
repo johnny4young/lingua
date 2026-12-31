@@ -1,20 +1,22 @@
 use std::collections::{BTreeSet, HashSet};
 use std::fs;
-use std::io::{Cursor, ErrorKind, Read, Write};
+use std::io::{Cursor, Read, Write};
 use std::ops::Bound::{Included, Unbounded};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 use std::time::SystemTime;
 
+use flate2::Crc;
+use flate2::read::DeflateDecoder;
 use icu_normalizer::ComposingNormalizerBorrowed;
 use serde_json::{Value, json};
-use zip::read::{ArchiveOffset, Config};
-use zip::unstable::read::ZipIterable;
 use zip::write::SimpleFileOptions;
-use zip::{CompressionMethod, ZipArchive, ZipWriter};
+use zip::{CompressionMethod, ZipWriter};
 
 use crate::fs_ops::{DialogBackend, system_time_to_iso};
 use crate::fs_permissions::FsSandbox;
+use crate::new_files::write_new_files;
+use crate::zip_directory::{ZipEntry, read_zip_directory};
 
 const MAX_BUNDLE_FILES: usize = 5_000;
 const MAX_BUNDLE_BYTES: usize = 50 * 1024 * 1024;
@@ -54,7 +56,7 @@ macro_rules! bundle_reasons {
         /// Every reason for a bundle to fail. The renderer has a text for each
         /// one, so a new one goes in `BUNDLE_REJECT_REASONS` first.
         #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-        enum BundleReason {
+        pub enum BundleReason {
             $($variant,)*
         }
 
@@ -231,8 +233,12 @@ impl BundleService {
             .iter()
             .filter(|(path, _)| !existing_names.contains(path))
             .collect();
-        if let Err(reason) = write_new_files(&canonical_target, &new_files) {
-            return Ok(reason.reply());
+        let written = write_new_files(
+            &canonical_target,
+            new_files.iter().map(|(path, content)| (path, content)),
+        );
+        if written.is_err() {
+            return Ok(BundleReason::WriteFailed.reply());
         }
 
         self.sandbox.remember_approved_root(&target_dir);
@@ -246,58 +252,6 @@ impl BundleService {
         }
         Ok(res)
     }
-}
-
-enum Created {
-    File(PathBuf),
-    Folder(PathBuf),
-}
-
-/// Writes files that must all be new. The volume decides which names are the
-/// same: APFS merges `straße.txt` with `strasse.txt`, and case-insensitive ones
-/// merge `LICENSE` with `license`. On any failure it removes what it created,
-/// and only that.
-fn write_new_files(root: &Path, files: &[&(String, Vec<u8>)]) -> Result<(), BundleReason> {
-    let mut created = Vec::new();
-    let result = files
-        .iter()
-        .try_for_each(|(path, content)| write_new_file(root, path, content, &mut created));
-    if result.is_err() {
-        for item in created.iter().rev() {
-            let _ = match item {
-                Created::File(path) => fs::remove_file(path),
-                Created::Folder(path) => fs::remove_dir(path),
-            };
-        }
-    }
-    result
-}
-
-fn write_new_file(
-    root: &Path,
-    path: &str,
-    content: &[u8],
-    created: &mut Vec<Created>,
-) -> Result<(), BundleReason> {
-    let dest = root.join(path);
-    if !dest.starts_with(root) {
-        return Err(BundleReason::PathTraversal);
-    }
-    let mut folder = root.to_path_buf();
-    if let Some((parents, _)) = path.rsplit_once('/') {
-        for segment in parents.split('/') {
-            folder.push(segment);
-            match fs::create_dir(&folder) {
-                Ok(()) => created.push(Created::Folder(folder.clone())),
-                Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
-                Err(_) => return Err(BundleReason::WriteFailed),
-            }
-        }
-    }
-    let mut file = fs::File::create_new(&dest).map_err(|_| BundleReason::WriteFailed)?;
-    created.push(Created::File(dest));
-    file.write_all(content)
-        .map_err(|_| BundleReason::WriteFailed)
 }
 
 fn should_hide(name: &str) -> bool {
@@ -416,152 +370,27 @@ struct UnpackedBundle {
 }
 
 const MAX_ARCHIVE_ENTRIES: usize = MAX_BUNDLE_FILES * 2 + 128;
-/// General purpose bit 11: the entry name is UTF-8.
-const UTF8_NAME_FLAG: u16 = 0x0800;
-/// General purpose bit 3: sizes and checksum follow the content.
-const DATA_DESCRIPTOR_FLAG: u8 = 0x08;
-const LOCAL_HEADER_SIGNATURE: &[u8] = b"PK\x03\x04";
 
-/// The stored offset is exact unless something was prepended to the archive.
-/// Trying it first matters: `Detect` assumes that nothing lies between the
-/// directory and its end record, where some tools write a ZIP64 record.
-fn open_archive(zip_bytes: &[u8]) -> Option<ZipArchive<Cursor<&[u8]>>> {
-    [ArchiveOffset::Known(0), ArchiveOffset::Detect]
-        .into_iter()
-        .find_map(|archive_offset| {
-            ZipArchive::with_config(Config { archive_offset }, Cursor::new(zip_bytes)).ok()
-        })
-}
-
-/// A folder may be listed more than once, but the crate keeps one entry per
-/// name and then reports the others as hidden. Returns a copy without the
-/// repeats; files are left for the crate to refuse.
-fn without_repeated_folders(zip_bytes: &[u8], archive_offset: u64) -> Option<Vec<u8>> {
-    let config = Config {
-        archive_offset: ArchiveOffset::Known(archive_offset),
-    };
-    let mut iterable = ZipIterable::try_new(Cursor::new(zip_bytes), config).ok()?;
-    let mut bytes = zip_bytes.to_vec();
-    let mut seen_folders = HashSet::<Box<[u8]>>::new();
-    let mut central_start = None;
-    let mut central = Vec::new();
-    let mut count = 0u16;
-    for entry in iterable.files().ok()? {
-        let entry = entry.ok()?;
-        let central_header = usize::try_from(entry.central_header_start()).ok()?;
-        central_start.get_or_insert(central_header);
-        let name = entry.name_raw();
-        if entry.is_dir() && !seen_folders.insert(name.into()) {
-            // Only erase a local header that is really this folder's.
-            let local = usize::try_from(entry.header_start()).ok()?;
-            let name_start = local.checked_add(30)?;
-            if usize::from(read_u16(zip_bytes, local.checked_add(26)?)?) != name.len()
-                || !zip_bytes.get(name_start..)?.starts_with(name)
-            {
-                return None;
-            }
-            bytes[local..local + LOCAL_HEADER_SIGNATURE.len()].fill(0);
-            continue;
+/// Reads one entry, whose declared size is already within the per-entry limit.
+/// Reading stops past that size, so the limit does not depend on it being true.
+fn read_entry(entry: &ZipEntry) -> Option<Vec<u8>> {
+    let content = match entry.method {
+        0 => entry.data.to_vec(),
+        // Some writers leave an empty file without even an empty stream.
+        8 if entry.data.is_empty() => Vec::new(),
+        8 => {
+            let mut content = Vec::new();
+            DeflateDecoder::new(entry.data)
+                .take(entry.original_size as u64 + 1)
+                .read_to_end(&mut content)
+                .ok()?;
+            content
         }
-        let variable = [28, 30, 32].into_iter().try_fold(0usize, |total, field| {
-            Some(total + usize::from(read_u16(zip_bytes, central_header + field)?))
-        })?;
-        let end = central_header.checked_add(46 + variable)?;
-        central.extend_from_slice(zip_bytes.get(central_header..end)?);
-        count = count.checked_add(1)?;
-    }
-
-    let central_start = central_start?;
-    // The old tail is replaced below, so look for hidden headers in it now.
-    if has_local_header(&zip_bytes[central_start..]) {
-        return None;
-    }
-    let central_offset = u32::try_from((central_start as u64).checked_sub(archive_offset)?).ok()?;
-    let central_size = u32::try_from(central.len()).ok()?;
-    bytes.truncate(central_start);
-    bytes.extend_from_slice(&central);
-    // End of central directory: one disk, no comment.
-    bytes.extend_from_slice(b"PK\x05\x06\0\0\0\0");
-    bytes.extend_from_slice(&count.to_le_bytes());
-    bytes.extend_from_slice(&count.to_le_bytes());
-    bytes.extend_from_slice(&central_size.to_le_bytes());
-    bytes.extend_from_slice(&central_offset.to_le_bytes());
-    bytes.extend_from_slice(&[0, 0]);
-    Some(bytes)
-}
-
-fn has_local_header(bytes: &[u8]) -> bool {
-    bytes
-        .windows(LOCAL_HEADER_SIGNATURE.len())
-        .any(|window| window == LOCAL_HEADER_SIGNATURE)
-}
-
-fn read_u16(bytes: &[u8], at: usize) -> Option<u16> {
-    let field = bytes.get(at..at.checked_add(2)?)?;
-    Some(u16::from_le_bytes(field.try_into().ok()?))
-}
-
-/// The central directory decides which entries exist, here and in the preview
-/// (`src/shared/zipDirectory.ts`). An archive is refused when a local header
-/// disagrees with it or is missing from it, or when entries repeat or overlap.
-///
-/// `fflate` can write a different time and data-descriptor bit in each header,
-/// so both are aligned first.
-fn with_consistent_headers(
-    archive: &ZipArchive<Cursor<&[u8]>>,
-    zip_bytes: &[u8],
-) -> Option<ZipArchive<Cursor<Vec<u8>>>> {
-    let mut bytes = zip_bytes.to_vec();
-    for i in 0..archive.len() {
-        let entry = archive.by_index_data(i).ok()?;
-        let local = usize::try_from(entry.header_start()).ok()?;
-        let central = usize::try_from(entry.central_header_start()).ok()?;
-        let descriptor_bit = zip_bytes.get(local..)?.get(6)? & DATA_DESCRIPTOR_FLAG;
-        let central_header = bytes.get_mut(central..)?;
-        let flags = central_header.get_mut(8)?;
-        *flags = (*flags & !DATA_DESCRIPTOR_FLAG) | descriptor_bit;
-        let time: [u8; 4] = central_header.get(12..16)?.try_into().ok()?;
-        bytes
-            .get_mut(local..)?
-            .get_mut(10..14)?
-            .copy_from_slice(&time);
-    }
-    let config = Config {
-        archive_offset: ArchiveOffset::Known(archive.offset()),
+        _ => return None,
     };
-    let mut aligned = ZipArchive::with_config(config, Cursor::new(bytes)).ok()?;
-    aligned.validate_header_consistency().ok()?;
-    if has_local_header_outside_entries(&mut aligned, zip_bytes)? {
-        return None;
-    }
-    Some(aligned)
-}
-
-/// The crate looks for unlisted headers only before the central directory and
-/// skips those that run past their gap; other readers list both.
-fn has_local_header_outside_entries(
-    archive: &mut ZipArchive<Cursor<Vec<u8>>>,
-    zip_bytes: &[u8],
-) -> Option<bool> {
-    let mut entries = Vec::with_capacity(archive.len());
-    for i in 0..archive.len() {
-        let entry = archive.by_index_raw(i).ok()?;
-        let end = entry.data_start()?.checked_add(entry.compressed_size())?;
-        entries.push((
-            usize::try_from(entry.header_start()).ok()?,
-            usize::try_from(end).ok()?,
-        ));
-    }
-    entries.sort_unstable();
-    let mut gap_start = 0;
-    for (start, end) in entries.into_iter().chain([(zip_bytes.len(), 0)]) {
-        let gap = zip_bytes.get(gap_start..start)?;
-        if has_local_header(gap) {
-            return Some(true);
-        }
-        gap_start = end;
-    }
-    Some(false)
+    let mut checksum = Crc::new();
+    checksum.update(&content);
+    (content.len() == entry.original_size && checksum.sum() == entry.crc32).then_some(content)
 }
 
 /// The archive's files and folders; folders end in `/`.
@@ -617,46 +446,14 @@ fn unpack_zip_bundle(
     zip_bytes: &[u8],
     windows_target: bool,
 ) -> Result<UnpackedBundle, BundleReason> {
-    let archive = open_archive(zip_bytes).ok_or(BundleReason::MalformedZip)?;
-    if archive.len() > MAX_ARCHIVE_ENTRIES {
-        return Err(BundleReason::TooManyFiles);
-    }
-    let deduplicated;
-    let (archive, zip_bytes) = if archive.has_duplicate_names() {
-        deduplicated = without_repeated_folders(zip_bytes, archive.offset())
-            .ok_or(BundleReason::MalformedZip)?;
-        let archive = open_archive(&deduplicated).ok_or(BundleReason::MalformedZip)?;
-        (archive, &deduplicated[..])
-    } else {
-        (archive, zip_bytes)
-    };
-    let mut archive =
-        with_consistent_headers(&archive, zip_bytes).ok_or(BundleReason::MalformedZip)?;
     let mut files = Vec::new();
     let mut seen_paths = SeenPaths::default();
     let mut total_uncompressed = 0usize;
     let mut entry_file: Option<String> = None;
 
-    for i in 0..archive.len() {
-        let mut entry = archive
-            .by_index(i)
-            .map_err(|_| BundleReason::MalformedZip)?;
-        // `name()` falls back to CP437, which would garble a broken UTF-8 name.
-        if entry.flags().as_u16() & UTF8_NAME_FLAG != 0
-            && std::str::from_utf8(entry.name_raw()).is_err()
-        {
-            return Err(BundleReason::MalformedZip);
-        }
-        let raw_name = entry
-            .name()
-            .map_err(|_| BundleReason::MalformedZip)?
-            .into_owned();
-        let is_folder = entry.is_dir();
-        let name = without_dot_segments(if is_folder {
-            raw_name.trim_end_matches('/')
-        } else {
-            &raw_name
-        });
+    for entry in read_zip_directory(zip_bytes, MAX_ARCHIVE_ENTRIES)? {
+        let is_folder = entry.name.ends_with('/');
+        let name = without_dot_segments(entry.name.trim_end_matches('/'));
         if is_folder && name.is_empty() {
             continue;
         }
@@ -667,40 +464,21 @@ fn unpack_zip_bundle(
             seen_paths.insert_folder(&name);
             continue;
         }
-        let is_manifest = raw_name == MANIFEST_ENTRY_NAME;
+        let is_manifest = entry.name == MANIFEST_ENTRY_NAME;
         if !is_manifest && files.len() >= MAX_BUNDLE_FILES {
             return Err(BundleReason::TooManyFiles);
         }
         if !seen_paths.insert_file(&name) {
             return Err(BundleReason::MalformedZip);
         }
-
-        let declared_size = entry.size();
-        if declared_size > MAX_BUNDLE_ENTRY_BYTES as u64 {
+        if entry.original_size > MAX_BUNDLE_ENTRY_BYTES {
             return Err(BundleReason::EntryTooLarge);
         }
-        let mut content = Vec::new();
-        let mut chunk = [0u8; 16 * 1024];
-        loop {
-            let n = entry
-                .read(&mut chunk)
-                .map_err(|_| BundleReason::MalformedZip)?;
-            if n == 0 {
-                break;
-            }
-            if content.len() + n > MAX_BUNDLE_ENTRY_BYTES {
-                return Err(BundleReason::EntryTooLarge);
-            }
-            total_uncompressed += n;
-            if total_uncompressed > MAX_UNCOMPRESSED_BYTES {
-                return Err(BundleReason::ZipBomb);
-            }
-            content.extend_from_slice(&chunk[..n]);
+        total_uncompressed += entry.original_size;
+        if total_uncompressed > MAX_UNCOMPRESSED_BYTES {
+            return Err(BundleReason::ZipBomb);
         }
-        // The crate refuses only content past the declared size.
-        if content.len() as u64 != declared_size {
-            return Err(BundleReason::MalformedZip);
-        }
+        let content = read_entry(&entry).ok_or(BundleReason::MalformedZip)?;
 
         if is_manifest {
             if let Ok(parsed) = serde_json::from_slice::<Value>(&content) {
@@ -871,10 +649,16 @@ fn decode_base64(input: &str) -> Option<Vec<u8>> {
 mod tests {
     use super::*;
     use std::env;
+    use std::path::PathBuf;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::UNIX_EPOCH;
 
+    use zip::ZipArchive;
+
     use crate::fs_ops::base64_encode;
+
+    const LOCAL_HEADER_SIGNATURE: &[u8] = b"PK\x03\x04";
+    const DATA_DESCRIPTOR_FLAG: u8 = 0x08;
 
     struct StubDialogs {
         save_to: Option<PathBuf>,
@@ -1126,7 +910,7 @@ mod tests {
         }
         assert_eq!(
             reject_reason(&raw_zip_of(&["a\0.txt"])),
-            Some("malformed-zip")
+            Some("path-traversal")
         );
     }
 
@@ -1275,11 +1059,9 @@ mod tests {
     }
 
     fn crc32(bytes: &[u8]) -> u32 {
-        !bytes.iter().fold(!0, |crc, byte| {
-            (0..8).fold(crc ^ u32::from(*byte), |crc, _| {
-                (crc >> 1) ^ (0xedb8_8320 & (crc & 1).wrapping_neg())
-            })
-        })
+        let mut checksum = Crc::new();
+        checksum.update(bytes);
+        checksum.sum()
     }
 
     fn extra_field(id: u16, content: &[u8]) -> Vec<u8> {
@@ -1549,7 +1331,7 @@ mod tests {
     }
 
     #[test]
-    fn checks_the_unicode_path_field_against_the_name() {
+    fn checks_the_unicode_path_field_like_any_other_name() {
         let with_unicode_path = |name: &'static [u8], path: &str| {
             let mut content = vec![1];
             content.extend(crc32(name).to_le_bytes());
@@ -1563,13 +1345,12 @@ mod tests {
             };
             raw_zip(&[(b"", entry)], b"")
         };
-        let renamed = with_unicode_path(b"safe.txt", "evil.txt");
-        assert_eq!(reject_reason(&renamed), Some("malformed-zip"));
-        let same = with_unicode_path(b"safe.txt", "safe.txt");
-        assert_eq!(unpacked_names(&same), ["safe.txt"]);
-        // CP437 name with its Unicode spelling, as Info-ZIP writes on Windows.
-        let legacy = with_unicode_path(b"caf\x82.txt", "caf\u{e9}.txt");
-        assert_eq!(unpacked_names(&legacy), ["caf\u{e9}.txt"]);
+        let other = with_unicode_path(b"safe.txt", "other.txt");
+        assert_eq!(unpacked_names(&other), ["other.txt"]);
+        for path in ["../other.txt", ".git/config"] {
+            let zip = with_unicode_path(b"safe.txt", path);
+            assert_eq!(reject_reason(&zip), Some("path-traversal"));
+        }
     }
 
     #[test]

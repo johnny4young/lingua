@@ -581,24 +581,28 @@ The volume decides which names are the same: APFS merges `straße.txt` with
 `strasse.txt`, and case-insensitive volumes merge `LICENSE` with
 `license/index.ts`, which is a valid project elsewhere. Electron and the Rust
 shell therefore create every file exclusively. A collision or any other error
-fails the import as `write-failed` and removes the files and folders that this
-import created. OS metadata that the folder already had, such as `.DS_Store`,
-is kept, and the bundle's copy of it is not written.
+fails the import as `write-failed` and removes what this import created. Another
+program can change the folder meanwhile, so each write and each removal first
+checks that every folder up to the root is still the same one (device and
+inode, or file index on Windows), without following links, and that a file to
+remove is the one that was created. When in doubt it stays. OS metadata that the
+folder already had, such as `.DS_Store`, is kept, and the bundle's copy of it is
+not written.
 
 The central directory decides which entries exist and where their data starts
 and ends, in the preview and the Electron import (`src/shared/zipDirectory.ts`)
-and in the Rust desktop shell (`rust/desktop/src/bundle_ops.rs`). All of them
+and in the Rust desktop shell (`rust/desktop/src/zip_directory.rs`), which are
+the same algorithm. Both use the last end record that leads to a directory, and
 refuse the whole archive as `malformed-zip` when a local header disagrees with
 it on a name, method, size or checksum, when it does not list a local header,
 when a file name repeats or is also a folder with the same case, when entries
 overlap, when the content does not match its declared size or checksum, and when
 a name flagged as UTF-8 is not. A signature inside an entry's content means
 nothing, so a zip within a bundle is one file. A name without the UTF-8 flag is
-read as UTF-8 when it is valid, and as CP437 otherwise. Its Unicode Path field
-replaces it only when both can name the same file: same folders and extension,
-and letters lost only to the charset or to a DOS short name (`LONGFI~1.TXT`).
-The archives in `tests/fixtures/project-bundle/archives` fix the result for both
-readers.
+read as UTF-8 when it is valid, and as CP437 otherwise. A Unicode Path field with
+the checksum of the name replaces it, as in bsdtar and Python, and is checked
+like any other name. The archives in
+`tests/fixtures/project-bundle/archives` fix the result for both readers.
 
 Traversal, absolute paths, drive prefixes such as `a:b.txt`, `\`, NUL and
 repository metadata are refused on every platform, because a bundle travels
@@ -609,11 +613,10 @@ Electron checks only `:` there. These differences remain:
 - Rust refuses the whole archive for an unsafe or oversized entry that Electron
   skips and lists in the preview.
 - Rust also treats `.hg` and `.svn` as repository metadata, and refuses empty
-  path segments and malformed timestamp fields that Electron ignores.
-- Rust finds the directory of an archive with a prefix even when its recorded
-  size is wrong.
-- Rust refuses a Unicode Path field when the CP437 name has an accent after its
-  last dot (`12. Café`); Electron accepts it.
+  path segments that Electron ignores.
+- Electron refuses compressed data that goes on for more than 128 KiB after its
+  stream ends, and Rust ignores it. Rust refuses a stored DEFLATE block whose
+  length check is wrong, and Electron relies on the checksum of the content.
 
 #### Playground URL imports
 

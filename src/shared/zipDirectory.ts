@@ -2,7 +2,8 @@
  * Reads a zip's central directory, which decides what entries exist and where
  * their data starts and ends. Any local header that disagrees with it, or that
  * it does not list, makes the archive malformed: another reader would show
- * different files. `rust/desktop/src/bundle_ops.rs` applies the same rules.
+ * different files. `rust/desktop/src/zip_directory.rs` is the same algorithm
+ * for the Rust shell; change both together.
  *
  * Every helper returns `null` for a malformed archive and does linear work.
  */
@@ -129,6 +130,7 @@ export function readZipDirectory(
   return hasLocalHeader(bytes, previousEnd, bytes.length) ? null : entries;
 }
 
+/** Uses the last end record that leads to a directory. */
 function locateDirectory(view: DataView): DirectoryLocation | null {
   const last = view.byteLength - END_RECORD_BYTES;
   const first = Math.max(0, last - 0xffff);
@@ -138,59 +140,69 @@ function locateDirectory(view: DataView): DirectoryLocation | null {
     if (at + END_RECORD_BYTES + view.getUint16(at + 20, true) > view.byteLength) {
       continue;
     }
-    const directory =
-      readZip64EndRecord(view, at) ?? readEndRecord(view, at);
+    const directory = readEndRecord(view, at);
     if (directory) return directory;
   }
   return null;
 }
 
 function readEndRecord(view: DataView, at: number): DirectoryLocation | null {
+  const zip64At = locateZip64Record(view, at);
   const count = view.getUint16(at + 10, true);
   const size = view.getUint32(at + 12, true);
   const offset = view.getUint32(at + 16, true);
+  if (
+    zip64At !== null &&
+    (count === 0xffff || size === IN_ZIP64_FIELD || offset === IN_ZIP64_FIELD)
+  ) {
+    return readZip64EndRecord(view, zip64At);
+  }
   const spansDisks =
     view.getUint32(at + 4, true) !== 0 || view.getUint16(at + 8, true) !== count;
+  return spansDisks ? null : findDirectory(view, zip64At ?? at, count, size, offset);
+}
+
+function readZip64EndRecord(view: DataView, at: number): DirectoryLocation | null {
+  const count = readUint64(view, at + 32);
+  const spansDisks =
+    view.getUint32(at + 16, true) !== 0 ||
+    view.getUint32(at + 20, true) !== 0 ||
+    readUint64(view, at + 24) !== count;
   if (spansDisks) return null;
-  if (count === 0) return offset > at ? null : { start: at, count, prefix: 0 };
-  // The stored offset is exact unless something was prepended to the archive.
-  // Trying it first matters: a ZIP64 record between the directory and this one
-  // makes `at - size` point past the first header.
-  for (const start of [offset, at - size]) {
-    if (start < offset || start + CENTRAL_HEADER_BYTES > at) continue;
+  const size = readUint64(view, at + 40);
+  return findDirectory(view, at, count, size, readUint64(view, at + 48));
+}
+
+/**
+ * Finds the directory that ends at `end`. The stored offset is exact unless
+ * something was prepended to the archive, so it goes first.
+ */
+function findDirectory(
+  view: DataView,
+  end: number,
+  count: number,
+  size: number,
+  offset: number
+): DirectoryLocation | null {
+  if (count === 0) return offset > end ? null : { start: end, count, prefix: 0 };
+  for (const start of [offset, end - size]) {
+    if (start < offset || start + CENTRAL_HEADER_BYTES > end) continue;
     if (view.getUint32(start, true) !== CENTRAL_HEADER) continue;
     return { start, count, prefix: start - offset };
   }
   return null;
 }
 
-function readZip64EndRecord(
-  view: DataView,
-  endRecordAt: number
-): DirectoryLocation | null {
-  const needsZip64 =
-    view.getUint16(endRecordAt + 10, true) === 0xffff ||
-    view.getUint32(endRecordAt + 12, true) === IN_ZIP64_FIELD ||
-    view.getUint32(endRecordAt + 16, true) === IN_ZIP64_FIELD;
+/** Some writers add this record without needing it. */
+function locateZip64Record(view: DataView, endRecordAt: number): number | null {
   const locator = endRecordAt - ZIP64_LOCATOR_BYTES;
-  if (!needsZip64 || locator < 0) return null;
-  if (view.getUint32(locator, true) !== ZIP64_LOCATOR) return null;
-
-  const recordOffset = readUint64(view, locator + 8);
+  if (locator < 0 || view.getUint32(locator, true) !== ZIP64_LOCATOR) return null;
+  const stored = readUint64(view, locator + 8);
   // A prefix before the archive shifts the record from its stored offset.
-  for (const at of [recordOffset, locator - ZIP64_END_RECORD_BYTES]) {
-    if (at < recordOffset || at + ZIP64_END_RECORD_BYTES > locator) continue;
+  for (const at of [stored, locator - ZIP64_END_RECORD_BYTES]) {
+    if (at < stored || at + ZIP64_END_RECORD_BYTES > locator) continue;
     if (view.getUint32(at, true) !== ZIP64_END_RECORD) continue;
-    if (at + 12 + readUint64(view, at + 4) !== locator) continue;
-    const count = readUint64(view, at + 32);
-    const spansDisks =
-      view.getUint32(at + 16, true) !== 0 ||
-      view.getUint32(at + 20, true) !== 0 ||
-      readUint64(view, at + 24) !== count;
-    const prefix = at - recordOffset;
-    const start = readUint64(view, at + 48) + prefix;
-    if (spansDisks || start + count * CENTRAL_HEADER_BYTES > at) return null;
-    return { start, count, prefix };
+    if (at + 12 + readUint64(view, at + 4) === locator) return at;
   }
   return null;
 }
@@ -271,7 +283,7 @@ function readExtraFields(
       if (zip64) return null;
       zip64 = { start, end };
     } else if (id === UNICODE_PATH_FIELD) {
-      if (unicodePath || end - start < 5) return null;
+      if (unicodePath) return null;
       unicodePath = { start, end };
     }
     at = end;
@@ -290,13 +302,12 @@ function headersAgree(local: HeaderFields, central: HeaderFields): boolean {
     sameValue('compressedSize') &&
     sameValue('originalSize') &&
     sameBytes(local.name, central.name) &&
-    sameBytes(local.unicodePath, central.unicodePath)
+    (!local.unicodePath || sameBytes(local.unicodePath, central.unicodePath))
   );
 }
 
-function sameBytes(left: Uint8Array | null, right: Uint8Array | null): boolean {
-  if (!left || !right) return left === right;
-  if (left.length !== right.length) return false;
+function sameBytes(left: Uint8Array, right: Uint8Array | null): boolean {
+  if (left.length !== right?.length) return false;
   for (let index = 0; index < left.length; index += 1) {
     if (left[index] !== right[index]) return false;
   }
@@ -312,86 +323,29 @@ function decodeUtf8(bytes: Uint8Array): string | null {
   }
 }
 
-/** Without the UTF-8 flag, a name that is not UTF-8 uses the original charset. */
-function decodeName({ name: raw, flags, unicodePath }: HeaderFields): string | null {
-  const utf8 = decodeUtf8(raw);
-  const isFlaggedUtf8 = (flags & UTF8_NAME_FLAG) !== 0;
-  if (isFlaggedUtf8 && utf8 === null) return null;
-  const name =
-    utf8 ??
-    Array.from(raw, byte =>
-      byte < 0x80 ? String.fromCharCode(byte) : CP437_UPPER[byte - 0x80]
-    ).join('');
-  if (!unicodePath) return name;
-
-  // The field starts with a version and the checksum of the name it replaces.
-  const checksum = new DataView(unicodePath.buffer, unicodePath.byteOffset + 1, 4);
-  if (checksum.getUint32(0, true) !== crc32(raw)) return name;
-  const spelled = decodeUtf8(unicodePath.subarray(5));
-  if (spelled === null) return name;
-  const agrees = isFlaggedUtf8 ? spelled === name : isSpellingOf(spelled, name);
-  return agrees ? spelled : null;
-}
-
 /**
- * Whether the Unicode path can be the full spelling of `name`, which lost
- * letters to an old charset or is a DOS short name.
+ * A Unicode path field that belongs to this name replaces it, as in bsdtar and
+ * Python. Without the UTF-8 flag, a name that is not UTF-8 uses the original
+ * charset.
  */
-function isSpellingOf(unicode: string, name: string): boolean {
-  const spelled = unicode.toLowerCase().split('/');
-  const stored = name.toLowerCase().split('/');
+function decodeName({ name, flags, unicodePath }: HeaderFields): string | null {
+  const utf8 = decodeUtf8(name);
+  if (utf8 === null && (flags & UTF8_NAME_FLAG) !== 0) return null;
   return (
-    spelled.length === stored.length &&
-    spelled.every((segment, index) => isSegmentSpellingOf(segment, stored[index]!))
+    (unicodePath && readUnicodePath(unicodePath, name)) ??
+    utf8 ??
+    Array.from(name, byte =>
+      byte < 0x80 ? String.fromCharCode(byte) : CP437_UPPER[byte - 0x80]
+    ).join('')
   );
 }
 
-function isSegmentSpellingOf(spelled: string, stored: string): boolean {
-  if (spelled === stored) return true;
-  // The empty segment after a final `/` is what makes an entry a folder.
-  if (spelled === '' || stored === '') return false;
-  const [spelledStem, spelledExtension] = splitExtension(spelled);
-  const [storedStem, storedExtension] = splitExtension(stored);
-  if (spelledExtension !== storedExtension) {
-    // No charset loses an ASCII letter, or the extension as a whole.
-    if (isAscii(spelledExtension) || storedExtension === '') return false;
-    if (!agreesInAscii(spelledExtension, storedExtension)) return false;
-  }
-  // `LONGFI~1.TXT` keeps, in order, some letters of the long name.
-  const shortName = storedStem.length <= 8 && /^(.+)~[0-9]+$/u.exec(storedStem);
-  if (shortName && isSubsequence(asciiOnly(shortName[1]!), spelledStem)) return true;
-  return (
-    !(isAscii(spelled) && isAscii(stored)) && agreesInAscii(spelledStem, storedStem)
-  );
-}
-
-/** The extension keeps its dot. A name that only starts with one has none. */
-function splitExtension(segment: string): [stem: string, extension: string] {
-  const dot = segment.lastIndexOf('.');
-  return dot <= 0 ? [segment, ''] : [segment.slice(0, dot), segment.slice(dot)];
-}
-
-/** Whether both can be the same text, if a charset lost the other letters. */
-function agreesInAscii(left: string, right: string): boolean {
-  const leftAscii = asciiOnly(left);
-  const rightAscii = asciiOnly(right);
-  return isSubsequence(leftAscii, rightAscii) || isSubsequence(rightAscii, leftAscii);
-}
-
-function isAscii(text: string): boolean {
-  return asciiOnly(text) === text;
-}
-
-function asciiOnly(text: string): string {
-  return text.replace(/[^\0-\x7f]/gu, '');
-}
-
-function isSubsequence(part: string, whole: string): boolean {
-  let matched = 0;
-  for (let index = 0; index < whole.length && matched < part.length; index += 1) {
-    if (whole[index] === part[matched]) matched += 1;
-  }
-  return matched === part.length;
+/** The field holds a version, the checksum of the name it replaces and a path. */
+function readUnicodePath(field: Uint8Array, name: Uint8Array): string | null {
+  if (field.length <= 5 || field[0] !== 1) return null;
+  const checksum = new DataView(field.buffer, field.byteOffset + 1, 4);
+  if (checksum.getUint32(0, true) !== crc32(name)) return null;
+  return decodeUtf8(field.subarray(5));
 }
 
 function hasLocalHeader(bytes: Uint8Array, start: number, end: number): boolean {

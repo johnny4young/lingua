@@ -510,8 +510,9 @@ describe('crafted archives', () => {
     }
   });
 
-  it('uses the Unicode path field only when it spells the same name', () => {
-    const unicodePath = (name: Uint8Array, path: string): Uint8Array => {
+  it('checks the Unicode path field like any other name', () => {
+    const name = strToU8('safe.txt');
+    const read = (path: string) => {
       const [checksum] = new Uint32Array(
         zipSync({ x: [name, { level: 0 }] }).slice(LOCAL_CRC, LOCAL_CRC + 4).buffer
       );
@@ -519,21 +520,11 @@ describe('crafted archives', () => {
       field[0] = 1;
       new DataView(field.buffer).setUint32(1, checksum!, true);
       field.set(strToU8(path), 5);
-      return field;
+      return unpackBundle(zipSync({ 'safe.txt': [name, { extra: { 0x7075: field } }] }));
     };
-    const read = (name: string, path: string) => {
-      const extra = { 0x7075: unicodePath(strToU8(name), path) };
-      const result = unpackBundle(zipSync({ [name]: [new Uint8Array(0), { extra }] }));
-      return result.ok ? result.files.map(entry => entry.path) : result.reason;
-    };
-    expect(read('safe.txt', 'safe.txt')).toEqual(['safe.txt']);
-    expect(read('caf#U00e9.txt', 'caf\u00e9.txt')).toEqual(['caf\u00e9.txt']);
-    expect(read('safe.txt', 'evil.txt')).toBe('malformed-zip');
-    expect(read('a_b.txt', 'a/b.txt')).toBe('malformed-zip');
-    // The short name must keep its extension and letters of the long one.
-    expect(read('PROGRA~1/A.TXT', 'Program Files/a.txt')).toEqual(['Program Files/a.txt']);
-    expect(read('LONGFI~1.TXT', 'LongFileName.sh')).toBe('malformed-zip');
-    expect(read('OTHERF~1.TXT', 'LongFileName.txt')).toBe('malformed-zip');
+    expect(read('other.txt')).toMatchObject({ files: [{ path: 'other.txt' }] });
+    expect(read('.git/config')).toEqual({ ok: false, reason: 'path-traversal' });
+    expect(read('../other.txt')).toEqual({ ok: false, reason: 'no-files' });
   });
 
   it.each([
