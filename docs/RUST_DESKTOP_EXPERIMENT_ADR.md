@@ -102,6 +102,26 @@ Known gaps against the Electron app:
   row-edit, or SSH tunnel engines wired yet. Cross-source `remote(...)` staging
   (`sql-db:stage-remote`) is not yet wired for any connection.
 
+Deliberate differences from the Electron app in SQLite connections:
+
+- A row edit first closes the connection's own open read result, because its
+  read lock can make the edit fail with `database is locked`. Paging that result
+  afterwards reports it as closed, also for a copy to a local table that was
+  reading it. Rows returned by a write stay open. So do forced read-only reads,
+  such as `remote(...)` staging, and the edit still fails if one holds its lock
+  for longer than the 10 s an edit waits. Inside a transaction the user opened,
+  nothing is closed, and the edit gives up within a few seconds when that
+  transaction holds a lock.
+- `affectedRows` is 0 for anything but `INSERT`, `UPDATE`, `DELETE` and
+  `REPLACE`. Electron passes on the count SQLite kept from the previous
+  statement.
+- Saved connections that fail validation stay in the file when another one is
+  saved, imported or deleted, so an entry this build cannot read is not erased.
+  They are never listed or run, and one that repeats the id of a listed
+  connection goes at the next write. Their fields are kept except plaintext
+  `password`, `sshPassword` and `passphrase`; integers beyond 64 bits lose
+  precision. Valid entries are still rebuilt from the fields this build knows.
+
 ## Before a promotion decision
 
 A later ADR can consider promotion only when:
