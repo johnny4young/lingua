@@ -72,8 +72,9 @@ migration.
   draining, and macOS attach permission classification).
 - SQLite connections execute natively via bundled `rusqlite` (`sql-db:test`,
   streaming `sql-db:execute`/`sql-db:fetch`/`sql-db:cancel`/`sql-db:close-run`
-  with timeout/cancel interruption and `ATTACH` authorizer denial, full catalog
-  `sql-db:introspect`, transactional `sql-db:apply-edits` with optimistic
+  with timeout/cancel interruption and `ATTACH` authorizer denial, in one session
+  per connection so transactions and temporary tables last between runs, full
+  catalog `sql-db:introspect`, transactional `sql-db:apply-edits` with optimistic
   concurrency checks, and read-only/prod/confirm-write guards). Connection
   imports (`sql-db:import-env` inside approved project roots and
   `sql-db:import-file` for Lingua JSON, DBeaver, DataGrip, and XML/binary

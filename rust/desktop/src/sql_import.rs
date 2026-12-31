@@ -11,6 +11,7 @@ use std::rc::Rc;
 use serde_json::{Map, Value, json};
 use url::Url;
 
+use crate::protocol::from_hex;
 use crate::sql_ops::sanitize_connection_draft;
 
 pub const MAX_IMPORT_BYTES: usize = 4 * 1024 * 1024;
@@ -312,7 +313,7 @@ fn percent_decode(raw: &str) -> String {
     while i < bytes.len() {
         if bytes[i] == b'%'
             && i + 2 < bytes.len()
-            && let (Some(hi), Some(lo)) = (hex_nibble(bytes[i + 1]), hex_nibble(bytes[i + 2]))
+            && let (Some(hi), Some(lo)) = (from_hex(bytes[i + 1]), from_hex(bytes[i + 2]))
         {
             out.push((hi << 4) | lo);
             i += 3;
@@ -322,15 +323,6 @@ fn percent_decode(raw: &str) -> String {
         i += 1;
     }
     String::from_utf8(out).unwrap_or_else(|_| raw.to_string())
-}
-
-fn hex_nibble(b: u8) -> Option<u8> {
-    match b {
-        b'0'..=b'9' => Some(b - b'0'),
-        b'a'..=b'f' => Some(b - b'a' + 10),
-        b'A'..=b'F' => Some(b - b'A' + 10),
-        _ => None,
-    }
 }
 
 fn default_port_for(engine: &str, ssl_mode: &str) -> u16 {

@@ -21,10 +21,10 @@ use crate::license_ops::LicenseService;
 use crate::secrets_ops::{SecretVault, is_valid_secret_value, lock_across_instances};
 use crate::sql_engine::{
     GuardedConnection, MAX_PAGE_BYTES, MAX_PAGE_ROWS, MAX_QUERY_BYTES, ROW_EDIT_BUDGET_MS,
-    SqlDriver, SqlIntrospectRequest, SqlRunManager, SqliteDriver, build_row_edit_statements,
-    closed_sql_result, edit_guard, failed_sql_run, is_valid_run_id, parse_introspect_request,
-    parse_row_edit_changes, parse_run_options, row_edit_problem, row_edit_table_from_detail,
-    run_guard,
+    SqlDriver, SqlIntrospectRequest, SqlRunManager, SqliteAccess, SqliteDriver,
+    build_row_edit_statements, closed_sql_result, edit_guard, failed_sql_run, is_valid_run_id,
+    parse_introspect_request, parse_row_edit_changes, parse_run_options, row_edit_problem,
+    row_edit_table_from_detail, run_guard,
 };
 use crate::sql_import::{
     ENV_FILES, LINGUA_EXPORT_FORMAT, MAX_ENV_BYTES, MAX_IMPORT_BYTES, checked_candidates,
@@ -184,7 +184,7 @@ impl SqlService {
             "sql-db:fetch" => Some(Ok(self.fetch(args))),
             "sql-db:cancel" => Some(Ok(self.cancel(args))),
             "sql-db:close-run" => Some(Ok(self.close_run(args))),
-            "sql-db:estimate" => Some(Ok(self.estimate(args))),
+            "sql-db:estimate" => Some(Ok(Value::Null)),
             "sql-db:pick-file" => Some(Ok(self.pick_file(args))),
             "sql-db:introspect" => Some(Ok(self.introspect(args))),
             "sql-db:import-file" => Some(Ok(self.import_file(args))),
@@ -1054,8 +1054,11 @@ impl SqlService {
             let real_path = fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
             let host_read_write =
                 !options.force_read_only && options.read_write_confirm.is_some() && writes;
-            let effective_read_only =
-                options.force_read_only || (guarded.read_only && !host_read_write);
+            let access = match (guarded.read_only, host_read_write) {
+                (true, true) => SqliteAccess::OneWrite,
+                (true, false) => SqliteAccess::ReadOnly,
+                (false, _) => SqliteAccess::ReadWrite,
+            };
             let session_id = if options.force_read_only {
                 format!("{conn_id}#xro")
             } else {
@@ -1066,7 +1069,7 @@ impl SqlService {
                 &session_id,
                 real_path,
                 sql.to_string(),
-                effective_read_only,
+                access,
                 options.timeout_ms,
             );
         }
@@ -1124,30 +1127,9 @@ impl SqlService {
             .and_then(Value::as_str)
             .filter(|id| is_valid_run_id(id))
         {
-            self.runs.close_run(run_id);
+            self.runs.cancel(run_id);
         }
         json!({ "ok": true })
-    }
-
-    fn estimate(&self, args: &[Value]) -> Value {
-        let conn_id = args.first().and_then(Value::as_str).unwrap_or("");
-        let sql = args.get(1).and_then(Value::as_str).unwrap_or("");
-        let Some(conn) = self.lookup_target(&json!({ "connectionId": conn_id })) else {
-            return Value::Null;
-        };
-        if conn["engine"].as_str() == Some("sqlite") {
-            let file_path = extract_file_db_path(&conn);
-            let p = Path::new(file_path);
-            if is_valid_file_path(file_path) && !self.is_sql_path_blocked(p) {
-                let real_path = fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
-                let driver = SqliteDriver::new(real_path, true);
-                return match driver.estimate_rows(sql) {
-                    Ok(Some(n)) => json!(n),
-                    _ => Value::Null,
-                };
-            }
-        }
-        Value::Null
     }
 
     fn introspect(&self, args: &[Value]) -> Value {

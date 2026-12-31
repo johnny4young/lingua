@@ -1,7 +1,7 @@
 //! Shared desktop SQL execution runtime, write guards, row-edit builder,
 //! streaming run registry, and native SQLite driver (`rusqlite`).
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, mpsc};
@@ -12,6 +12,8 @@ use rusqlite::hooks::{AuthAction, Authorization};
 use rusqlite::types::ValueRef;
 use rusqlite::{Connection, InterruptHandle, OpenFlags, params_from_iter};
 use serde_json::{Map, Number, Value, json};
+
+use crate::fs_ops::base64_encode;
 
 pub const MAX_QUERY_BYTES: usize = 256 * 1024;
 pub const MAX_QUERY_TIMEOUT_MS: u64 = 5 * 60 * 1000;
@@ -26,7 +28,7 @@ pub const MAX_EDIT_VALUE_LENGTH: usize = 1024 * 1024;
 pub const MAX_CHANGE_SET_LENGTH: usize = 16 * 1024 * 1024;
 pub const ROW_EDIT_BUDGET_MS: u64 = 60_000;
 const EDIT_LOCK_WAIT_MS: u64 = 10_000;
-const MAX_OPEN_SQL_RUNS: usize = 32;
+const SESSION_WAIT_POLL: Duration = Duration::from_millis(20);
 const MAX_NAME_LEN: usize = 256;
 const MAX_SIGNATURE_LEN: usize = 2_048;
 
@@ -137,7 +139,6 @@ pub struct SqlEditError {
 pub trait SqlDriver: Send + Sync {
     fn version(&self) -> Result<String, SqlDriverError>;
     fn introspect(&self, request: &SqlIntrospectRequest) -> Result<Value, SqlDriverError>;
-    fn estimate_rows(&self, sql: &str) -> Result<Option<u64>, SqlDriverError>;
     fn apply_edits(
         &self,
         statements: &[RowEditStatement],
@@ -428,19 +429,16 @@ fn writes_as_read(engine: &str, sql: &str) -> bool {
             const MYSQL_DIALECTS: [Dialect; 3] = [
                 Dialect {
                     escapes: "'\"",
-                    strings: "'\"",
                     dash_needs_space: true,
                     clickhouse: false,
                 },
                 Dialect {
                     escapes: "'",
-                    strings: "'\"",
                     dash_needs_space: true,
                     clickhouse: false,
                 },
                 Dialect {
                     escapes: "",
-                    strings: "'\"",
                     dash_needs_space: true,
                     clickhouse: false,
                 },
@@ -469,7 +467,6 @@ fn writes_as_read(engine: &str, sql: &str) -> bool {
             }
             let dialect = Dialect {
                 escapes: "'\"`",
-                strings: "'",
                 dash_needs_space: false,
                 clickhouse: true,
             };
@@ -506,8 +503,6 @@ fn writes_as_read(engine: &str, sql: &str) -> bool {
 
 struct Dialect {
     escapes: &'static str,
-    #[allow(dead_code)]
-    strings: &'static str,
     dash_needs_space: bool,
     clickhouse: bool,
 }
@@ -1574,32 +1569,8 @@ fn sqlite_cell_to_json(val: ValueRef<'_>) -> Value {
             Value::String(s.to_string())
         }),
         ValueRef::Text(bytes) => Value::String(String::from_utf8_lossy(bytes).into_owned()),
-        ValueRef::Blob(bytes) => Value::String(encode_base64(bytes)),
+        ValueRef::Blob(bytes) => Value::String(base64_encode(bytes)),
     }
-}
-
-fn encode_base64(input: &[u8]) -> String {
-    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
-    for chunk in input.chunks(3) {
-        let b0 = chunk[0] as u32;
-        let b1 = chunk.get(1).copied().unwrap_or(0) as u32;
-        let b2 = chunk.get(2).copied().unwrap_or(0) as u32;
-        let triple = (b0 << 16) | (b1 << 8) | b2;
-        out.push(TABLE[((triple >> 18) & 0x3f) as usize] as char);
-        out.push(TABLE[((triple >> 12) & 0x3f) as usize] as char);
-        if chunk.len() > 1 {
-            out.push(TABLE[((triple >> 6) & 0x3f) as usize] as char);
-        } else {
-            out.push('=');
-        }
-        if chunk.len() > 2 {
-            out.push(TABLE[(triple & 0x3f) as usize] as char);
-        } else {
-            out.push('=');
-        }
-    }
-    out
 }
 
 impl SqlDriver for SqliteDriver {
@@ -1821,10 +1792,6 @@ impl SqlDriver for SqliteDriver {
         }
     }
 
-    fn estimate_rows(&self, _sql: &str) -> Result<Option<u64>, SqlDriverError> {
-        Ok(None)
-    }
-
     fn apply_edits(
         &self,
         statements: &[RowEditStatement],
@@ -1914,48 +1881,188 @@ enum StreamCommand {
     Close,
 }
 
+/// Which handle a run uses, as in Electron's SQLite driver.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SqliteAccess {
+    ReadOnly,
+    ReadWrite,
+    /// A confirmed write on a read-only connection: its own handle, closed with the run.
+    OneWrite,
+}
+
+/// Stops one run: its flags, and the interrupt handle while it holds a connection.
+struct RunControl {
+    session_id: String,
+    interrupt: Mutex<Option<InterruptHandle>>,
+    cancelled: AtomicBool,
+    timed_out: AtomicBool,
+    settled: Mutex<bool>,
+    settled_cv: Condvar,
+}
+
+impl RunControl {
+    fn new(session_id: &str) -> Self {
+        Self {
+            session_id: session_id.to_string(),
+            interrupt: Mutex::new(None),
+            cancelled: AtomicBool::new(false),
+            timed_out: AtomicBool::new(false),
+            settled: Mutex::new(false),
+            settled_cv: Condvar::new(),
+        }
+    }
+
+    fn cancel(&self) {
+        self.stop(&self.cancelled);
+        self.settle();
+    }
+
+    fn stop(&self, flag: &AtomicBool) {
+        flag.store(true, Ordering::SeqCst);
+        if let Some(handle) = self.interrupt.lock().expect("run interrupt").as_ref() {
+            handle.interrupt();
+        }
+    }
+
+    /// Ends the timeout: the run has its first page, or was cancelled.
+    fn settle(&self) {
+        *self.settled.lock().expect("run settled") = true;
+        self.settled_cv.notify_all();
+    }
+
+    fn time_out_after(&self, limit: Duration) {
+        let guard = self.settled.lock().expect("run settled");
+        let (guard, _) = self
+            .settled_cv
+            .wait_timeout_while(guard, limit, |settled| !*settled)
+            .expect("run settled");
+        let expired = !*guard;
+        drop(guard);
+        if expired {
+            self.stop(&self.timed_out);
+        }
+    }
+
+    fn is_stopped(&self) -> bool {
+        self.cancelled.load(Ordering::SeqCst) || self.timed_out.load(Ordering::SeqCst)
+    }
+
+    fn check(&self) -> Result<(), SqlDriverError> {
+        if self.timed_out.load(Ordering::SeqCst) {
+            Err(SqlDriverError::timed_out())
+        } else if self.cancelled.load(Ordering::SeqCst) {
+            Err(SqlDriverError::cancelled("Query cancelled"))
+        } else {
+            Ok(())
+        }
+    }
+}
+
+/// One SQLite handle per connection, reused between runs so transactions and
+/// temporary tables last, and lent to one run at a time in the order they came.
+struct SqliteSession {
+    path: PathBuf,
+    read_only: bool,
+    slot: Mutex<SessionSlot>,
+    freed: Condvar,
+}
+
+#[derive(Default)]
+struct SessionSlot {
+    /// The run at the front holds the handle.
+    queue: VecDeque<Arc<RunControl>>,
+    idle: Option<Connection>,
+}
+
+struct SessionLease {
+    session: Arc<SqliteSession>,
+    run: Arc<RunControl>,
+    conn: Option<Connection>,
+}
+
+impl SqliteSession {
+    fn new(path: PathBuf, read_only: bool) -> Arc<Self> {
+        Arc::new(Self {
+            path,
+            read_only,
+            slot: Mutex::default(),
+            freed: Condvar::new(),
+        })
+    }
+
+    fn lease(self: &Arc<Self>, run: &Arc<RunControl>) -> Result<SessionLease, SqlDriverError> {
+        let mut lease = SessionLease {
+            session: Arc::clone(self),
+            run: Arc::clone(run),
+            conn: None,
+        };
+        let mut slot = self.slot.lock().expect("sqlite session slot");
+        while !slot
+            .queue
+            .front()
+            .is_some_and(|next| Arc::ptr_eq(next, run))
+        {
+            if let Err(stopped) = run.check() {
+                drop(slot);
+                return Err(stopped);
+            }
+            (slot, _) = self
+                .freed
+                .wait_timeout(slot, SESSION_WAIT_POLL)
+                .expect("sqlite session slot");
+        }
+        lease.conn = slot.idle.take();
+        drop(slot);
+        if lease.conn.is_none() {
+            lease.conn = Some(open_sqlite_connection(&self.path, self.read_only)?);
+        }
+        let conn = lease.connection();
+        let flags = Arc::clone(run);
+        conn.progress_handler(1000, Some(move || flags.is_stopped()))
+            .map_err(|e| SqlDriverError::file(e.to_string(), "file-unreadable"))?;
+        *run.interrupt.lock().expect("run interrupt") = Some(conn.get_interrupt_handle());
+        run.check()?;
+        Ok(lease)
+    }
+}
+
+impl SessionLease {
+    fn connection(&mut self) -> &mut Connection {
+        self.conn.as_mut().expect("leased sqlite connection")
+    }
+}
+
+impl Drop for SessionLease {
+    fn drop(&mut self) {
+        // A late cancel of this run must not interrupt the next one on the same handle.
+        *self.run.interrupt.lock().expect("run interrupt") = None;
+        let mut slot = self.session.slot.lock().expect("sqlite session slot");
+        if let Some(conn) = self.conn.take() {
+            slot.idle = Some(conn);
+        }
+        slot.queue.retain(|run| !Arc::ptr_eq(run, &self.run));
+        self.session.freed.notify_all();
+    }
+}
+
 struct OpenStreamRun {
-    instance_id: u64,
-    connection_id: String,
+    control: Arc<RunControl>,
     cmd_tx: mpsc::SyncSender<StreamCommand>,
-    interrupt: Option<InterruptHandle>,
-    cancelled: Arc<AtomicBool>,
 }
 
 impl OpenStreamRun {
-    fn abort(&self) {
-        self.cancelled.store(true, Ordering::SeqCst);
-        if let Some(ref handle) = self.interrupt {
-            handle.interrupt();
-        }
+    fn abort(self) {
+        self.control.cancel();
         let _ = self.cmd_tx.try_send(StreamCommand::Close);
     }
 }
 
-struct InflightRun {
-    connection_id: String,
-    interrupt: Mutex<Option<InterruptHandle>>,
-    cancelled: Arc<AtomicBool>,
-    done: Arc<(Mutex<bool>, Condvar)>,
-}
-
-impl InflightRun {
-    fn cancel(&self) {
-        self.cancelled.store(true, Ordering::SeqCst);
-        if let Some(handle) = self.interrupt.lock().expect("inflight interrupt").as_ref() {
-            handle.interrupt();
-        }
-        let (lock, cv) = &*self.done;
-        let mut guard = lock.lock().expect("inflight done mutex");
-        *guard = true;
-        cv.notify_all();
-    }
-}
+type WorkerReply = Result<(Value, Option<OpenStreamRun>), SqlDriverError>;
 
 #[derive(Default)]
 struct SqlRunRegistry {
-    next_instance_id: u64,
-    inflight: HashMap<String, Arc<InflightRun>>,
+    sessions: HashMap<String, Arc<SqliteSession>>,
+    inflight: HashMap<String, Arc<RunControl>>,
     open_runs: HashMap<String, OpenStreamRun>,
 }
 
@@ -2006,405 +2113,264 @@ impl SqlRunManager {
         session_id: &str,
         path: PathBuf,
         sql: String,
-        read_only: bool,
+        access: SqliteAccess,
         timeout_ms: u64,
     ) -> Value {
         let started = Instant::now();
-        // Close any previous open cursor on this runId or sessionId.
-        self.close_prior_for_execute(run_id, session_id);
+        let control = Arc::new(RunControl::new(session_id));
+        let session = self.begin_run(run_id, &control, path, access);
 
-        let cancelled = Arc::new(AtomicBool::new(false));
-        let timed_out = Arc::new(AtomicBool::new(false));
-        let done_signal = Arc::new((Mutex::new(false), Condvar::new()));
-        let inflight = Arc::new(InflightRun {
-            connection_id: session_id.to_string(),
-            interrupt: Mutex::new(None),
-            cancelled: Arc::clone(&cancelled),
-            done: Arc::clone(&done_signal),
-        });
-        let prev_inflight = {
-            let mut state = self.state.lock().expect("sql run state mutex");
-            state
-                .inflight
-                .insert(run_id.to_string(), Arc::clone(&inflight))
-        };
-        if let Some(prev) = prev_inflight {
-            prev.cancel();
-        }
+        let watchdog = Arc::clone(&control);
+        thread::spawn(move || watchdog.time_out_after(Duration::from_millis(timeout_ms)));
 
-        let (init_tx, init_rx) =
-            mpsc::sync_channel::<Result<(Value, Option<OpenStreamRun>), SqlDriverError>>(1);
-        let (cmd_tx, cmd_rx) = mpsc::sync_channel::<StreamCommand>(4);
-
-        // Watchdog thread interrupts SQLite cleanly when timeout_ms elapses.
-        let wd_inflight = Arc::clone(&inflight);
-        let wd_timed_out = Arc::clone(&timed_out);
-        let wd_done = Arc::clone(&done_signal);
-        let timeout_dur = Duration::from_millis(timeout_ms);
-        thread::spawn(move || {
-            let (lock, cv) = &*wd_done;
-            let guard = lock.lock().expect("wd done mutex");
-            if *guard {
-                return;
-            }
-            let (guard, wait_res) = cv
-                .wait_timeout_while(guard, timeout_dur, |done| !*done)
-                .expect("wd condvar");
-            if !*guard && wait_res.timed_out() {
-                wd_timed_out.store(true, Ordering::SeqCst);
-                if let Some(handle) = wd_inflight.interrupt.lock().expect("wd interrupt").as_ref() {
-                    handle.interrupt();
-                }
-            }
-        });
-
-        let session_owned = session_id.to_string();
-        let worker_inflight = Arc::clone(&inflight);
-        let worker_cancelled = Arc::clone(&cancelled);
-        let worker_timed_out = Arc::clone(&timed_out);
-        thread::spawn(move || {
-            run_sqlite_worker(
-                path,
-                sql,
-                read_only,
-                session_owned,
-                worker_inflight,
-                worker_cancelled,
-                worker_timed_out,
-                cmd_tx,
-                cmd_rx,
-                init_tx,
-            );
-        });
-
-        let outcome = init_rx
+        let (reply_tx, reply_rx) = mpsc::sync_channel::<WorkerReply>(1);
+        let worker_control = Arc::clone(&control);
+        thread::spawn(move || run_sqlite_worker(&session, &sql, &worker_control, &reply_tx));
+        let outcome = reply_rx
             .recv()
             .unwrap_or_else(|_| Err(SqlDriverError::sql("SQLite worker stopped unexpectedly.")));
-
-        // Signal watchdog and atomically hand off from inflight to open_runs under one lock
-        // so stop_all / close_connection / cancel cannot miss the run in between.
-        {
-            let (lock, cv) = &*done_signal;
-            let mut guard = lock.lock().expect("done mutex");
-            *guard = true;
-            cv.notify_all();
-        }
+        control.settle();
 
         let duration_ms = started.elapsed().as_millis() as u64;
-        match outcome {
-            Ok((mut result, open_run)) => {
+        let (result, unkept) = self.finish_run(run_id, &control, outcome);
+        if let Some(stream) = unkept {
+            stream.abort();
+        }
+        match result {
+            Ok(mut result) => {
                 result["durationMs"] = json!(duration_ms);
-                let mut to_abort: Vec<OpenStreamRun> = Vec::new();
-                let mut was_cancelled = false;
-                {
-                    let mut state = self.state.lock().expect("sql run state mutex");
-                    let still_current = state
-                        .inflight
-                        .get(run_id)
-                        .is_some_and(|cur| Arc::ptr_eq(cur, &inflight));
-                    if still_current {
-                        state.inflight.remove(run_id);
-                    }
-                    if let Some(mut stream) = open_run {
-                        if !still_current || cancelled.load(Ordering::SeqCst) {
-                            was_cancelled = true;
-                            to_abort.push(stream);
-                        } else {
-                            state.next_instance_id += 1;
-                            stream.instance_id = state.next_instance_id;
-                            if state.open_runs.len() >= MAX_OPEN_SQL_RUNS
-                                && !state.open_runs.contains_key(run_id)
-                                && let Some(oldest_key) = state.open_runs.keys().next().cloned()
-                                && let Some(old) = state.open_runs.remove(&oldest_key)
-                            {
-                                to_abort.push(old);
-                            }
-                            if let Some(prev) = state.open_runs.insert(run_id.to_string(), stream) {
-                                to_abort.push(prev);
-                            }
-                        }
-                    }
-                }
-                for run in to_abort {
-                    run.abort();
-                }
-                if was_cancelled {
-                    return failed_sql_run(
-                        "sqlite",
-                        duration_ms,
-                        "cancelled",
-                        "Query cancelled",
-                        None,
-                    );
-                }
                 result
             }
             Err(err) => {
-                {
-                    let mut state = self.state.lock().expect("sql run state mutex");
-                    if state
-                        .inflight
-                        .get(run_id)
-                        .is_some_and(|cur| Arc::ptr_eq(cur, &inflight))
-                    {
-                        state.inflight.remove(run_id);
-                    }
-                }
-                if err.timed_out || timed_out.load(Ordering::SeqCst) {
-                    failed_sql_run(
-                        "sqlite",
-                        duration_ms,
-                        "timeout",
-                        "Query exceeded timeout",
-                        None,
-                    )
-                } else if err.cancelled || cancelled.load(Ordering::SeqCst) {
-                    failed_sql_run("sqlite", duration_ms, "cancelled", &err.message, None)
+                let status = if err.timed_out {
+                    "timeout"
+                } else if err.cancelled {
+                    "cancelled"
+                } else if err.step.is_some() {
+                    "connection-failed"
                 } else {
-                    let status = if err.step.is_some() {
-                        "connection-failed"
-                    } else {
-                        "sql-error"
-                    };
-                    failed_sql_run("sqlite", duration_ms, status, &err.message, err.fix)
-                }
+                    "sql-error"
+                };
+                failed_sql_run("sqlite", duration_ms, status, &err.message, err.fix)
             }
         }
     }
 
-    fn remove_open_run_if_same(&self, run_id: &str, instance_id: u64) {
+    /// Registers the run and closes the results it replaces in one step, so the
+    /// run before it on the session either is closed here or sees it waiting.
+    fn begin_run(
+        &self,
+        run_id: &str,
+        control: &Arc<RunControl>,
+        path: PathBuf,
+        access: SqliteAccess,
+    ) -> Arc<SqliteSession> {
+        let mut state = self.state.lock().expect("sql run state mutex");
+        let replaced = state
+            .inflight
+            .insert(run_id.to_string(), Arc::clone(control));
+        let closed: Vec<OpenStreamRun> = state
+            .open_runs
+            .extract_if(|id, run| id == run_id || run.control.session_id == control.session_id)
+            .map(|(_, run)| run)
+            .collect();
+        let read_only = access == SqliteAccess::ReadOnly;
+        let session = if access == SqliteAccess::OneWrite {
+            SqliteSession::new(path, read_only)
+        } else {
+            let current = state
+                .sessions
+                .get(&control.session_id)
+                .filter(|s| s.path == path && s.read_only == read_only)
+                .cloned();
+            current.unwrap_or_else(|| {
+                let fresh = SqliteSession::new(path, read_only);
+                state
+                    .sessions
+                    .insert(control.session_id.clone(), Arc::clone(&fresh));
+                fresh
+            })
+        };
+        let mut slot = session.slot.lock().expect("sqlite session slot");
+        slot.queue.push_back(Arc::clone(control));
+        drop(slot);
+        drop(state);
+        if let Some(run) = replaced {
+            run.cancel();
+        }
+        closed.into_iter().for_each(OpenStreamRun::abort);
+        session
+    }
+
+    /// Moves a run with more rows from in flight to open under one lock, so a
+    /// cancel cannot miss it. Returns the stream when nothing will page it.
+    fn finish_run(
+        &self,
+        run_id: &str,
+        control: &Arc<RunControl>,
+        outcome: WorkerReply,
+    ) -> (Result<Value, SqlDriverError>, Option<OpenStreamRun>) {
+        let mut state = self.state.lock().expect("sql run state mutex");
+        let current = state
+            .inflight
+            .get(run_id)
+            .is_some_and(|run| Arc::ptr_eq(run, control));
+        if current {
+            state.inflight.remove(run_id);
+        }
+        let (result, stream) = match outcome {
+            Ok(ok) => ok,
+            Err(err) => return (Err(err), None),
+        };
+        let Some(stream) = stream else {
+            return (Ok(result), None);
+        };
+        if !current || control.cancelled.load(Ordering::SeqCst) {
+            let cancelled = SqlDriverError::cancelled("Query cancelled");
+            return (Err(cancelled), Some(stream));
+        }
+        // A newer run waits for this session: it closes this result, as in Electron.
+        if state
+            .inflight
+            .values()
+            .any(|run| run.session_id == control.session_id)
+        {
+            return (Ok(result), Some(stream));
+        }
+        state.open_runs.insert(run_id.to_string(), stream);
+        (Ok(result), None)
+    }
+
+    fn remove_open_run_if_same(&self, run_id: &str, control: &Arc<RunControl>) {
         let mut state = self.state.lock().expect("sql run state mutex");
         if state
             .open_runs
             .get(run_id)
-            .is_some_and(|cur| cur.instance_id == instance_id)
+            .is_some_and(|run| Arc::ptr_eq(&run.control, control))
         {
             state.open_runs.remove(run_id);
         }
     }
 
     pub fn fetch(&self, run_id: &str, limit: usize, max_bytes: usize) -> Value {
-        let (instance_id, cmd_tx) = {
+        let (control, cmd_tx) = {
             let state = self.state.lock().expect("sql run state mutex");
             match state.open_runs.get(run_id) {
-                Some(run) => (run.instance_id, run.cmd_tx.clone()),
+                Some(run) => (Arc::clone(&run.control), run.cmd_tx.clone()),
                 None => return closed_sql_result(),
             }
         };
         let (reply_tx, reply_rx) = mpsc::sync_channel(1);
-        if cmd_tx
+        let page = cmd_tx
             .send(StreamCommand::Fetch {
                 limit,
                 max_bytes,
                 reply: reply_tx,
             })
-            .is_err()
-        {
-            self.remove_open_run_if_same(run_id, instance_id);
-            return closed_sql_result();
+            .ok()
+            .and_then(|()| reply_rx.recv().ok())
+            .unwrap_or_else(closed_sql_result);
+        if page["done"] == true {
+            self.remove_open_run_if_same(run_id, &control);
         }
-        match reply_rx.recv() {
-            Ok(page) => {
-                if page.get("done").and_then(Value::as_bool) == Some(true) {
-                    self.remove_open_run_if_same(run_id, instance_id);
-                }
-                page
-            }
-            Err(_) => {
-                self.remove_open_run_if_same(run_id, instance_id);
-                closed_sql_result()
-            }
-        }
+        page
     }
 
     pub fn cancel(&self, run_id: &str) -> bool {
-        let (inflight, open) = {
-            let mut state = self.state.lock().expect("sql run state mutex");
-            (
-                state.inflight.remove(run_id),
-                state.open_runs.remove(run_id),
-            )
-        };
-        let mut hit = false;
-        if let Some(run) = inflight {
-            run.cancel();
-            hit = true;
-        }
-        if let Some(run) = open {
-            run.abort();
-            hit = true;
-        }
-        hit
-    }
-
-    pub fn close_run(&self, run_id: &str) {
-        let _ = self.cancel(run_id);
+        self.stop_runs(|id, _| id == run_id, |_| false)
     }
 
     pub fn close_connection(&self, connection_id: &str) {
-        let (inflight_matches, open_matches) = {
-            let mut state = self.state.lock().expect("sql run state mutex");
-            let xro = format!("{connection_id}#xro");
-            let inflight_keys: Vec<String> = state
-                .inflight
-                .iter()
-                .filter(|(_, v)| v.connection_id == connection_id || v.connection_id == xro)
-                .map(|(k, _)| k.clone())
-                .collect();
-            let inflight: Vec<Arc<InflightRun>> = inflight_keys
-                .into_iter()
-                .filter_map(|k| state.inflight.remove(&k))
-                .collect();
-            let open_keys: Vec<String> = state
-                .open_runs
-                .iter()
-                .filter(|(_, v)| v.connection_id == connection_id || v.connection_id == xro)
-                .map(|(k, _)| k.clone())
-                .collect();
-            let open: Vec<OpenStreamRun> = open_keys
-                .into_iter()
-                .filter_map(|k| state.open_runs.remove(&k))
-                .collect();
-            (inflight, open)
-        };
-        for run in inflight_matches {
-            run.cancel();
-        }
-        for run in open_matches {
-            run.abort();
-        }
+        let forced_read_only = format!("{connection_id}#xro");
+        let owned = |session: &str| session == connection_id || session == forced_read_only;
+        self.stop_runs(|_, run| owned(&run.session_id), owned);
     }
 
     pub fn stop_all(&self) {
-        let (inflight, open) = {
-            let mut state = self.state.lock().expect("sql run state mutex");
-            let inf: Vec<Arc<InflightRun>> = state.inflight.drain().map(|(_, v)| v).collect();
-            let opn: Vec<OpenStreamRun> = state.open_runs.drain().map(|(_, v)| v).collect();
-            (inf, opn)
-        };
-        for run in inflight {
-            run.cancel();
-        }
-        for run in open {
-            run.abort();
-        }
+        self.stop_runs(|_, _| true, |_| true);
     }
 
-    fn close_prior_for_execute(&self, run_id: &str, session_id: &str) {
-        let (prev_inflight, to_abort) = {
-            let mut state = self.state.lock().expect("sql run state mutex");
-            let prev = state.inflight.remove(run_id);
-            let keys: Vec<String> = state
-                .open_runs
-                .iter()
-                .filter(|(k, v)| k.as_str() == run_id || v.connection_id == session_id)
-                .map(|(k, _)| k.clone())
-                .collect();
-            let open: Vec<OpenStreamRun> = keys
-                .into_iter()
-                .filter_map(|k| state.open_runs.remove(&k))
-                .collect();
-            (prev, open)
-        };
-        if let Some(prev) = prev_inflight {
-            prev.cancel();
+    /// Stops the matching runs and drops the matching sessions; an open transaction rolls back.
+    fn stop_runs(
+        &self,
+        stops: impl Fn(&str, &RunControl) -> bool,
+        drops_session: impl Fn(&str) -> bool,
+    ) -> bool {
+        let mut state = self.state.lock().expect("sql run state mutex");
+        let inflight: Vec<_> = state
+            .inflight
+            .extract_if(|id, run| stops(id, run))
+            .collect();
+        let open: Vec<_> = state
+            .open_runs
+            .extract_if(|id, run| stops(id, &run.control))
+            .collect();
+        let sessions: Vec<_> = state
+            .sessions
+            .extract_if(|id, _| drops_session(id))
+            .collect();
+        drop(state);
+        let hit = !inflight.is_empty() || !open.is_empty();
+        for (_, run) in inflight {
+            run.cancel();
         }
-        for run in to_abort {
+        for (_, run) in open {
             run.abort();
         }
+        drop(sessions);
+        hit
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn run_sqlite_worker(
-    path: PathBuf,
-    sql: String,
-    read_only: bool,
-    session_id: String,
-    inflight: Arc<InflightRun>,
-    cancelled: Arc<AtomicBool>,
-    timed_out: Arc<AtomicBool>,
-    cmd_tx: mpsc::SyncSender<StreamCommand>,
-    cmd_rx: mpsc::Receiver<StreamCommand>,
-    init_tx: mpsc::SyncSender<Result<(Value, Option<OpenStreamRun>), SqlDriverError>>,
+    session: &Arc<SqliteSession>,
+    sql: &str,
+    control: &Arc<RunControl>,
+    reply_tx: &mpsc::SyncSender<WorkerReply>,
 ) {
-    let mut conn = match open_sqlite_connection(&path, read_only) {
-        Ok(c) => c,
-        Err(err) => {
-            let _ = init_tx.send(Err(err));
-            return;
-        }
-    };
-    let ph_cancelled = Arc::clone(&cancelled);
-    let ph_timed_out = Arc::clone(&timed_out);
-    if let Err(err) = conn.progress_handler(
-        1000,
-        Some(move || ph_cancelled.load(Ordering::SeqCst) || ph_timed_out.load(Ordering::SeqCst)),
-    ) {
-        let _ = init_tx.send(Err(SqlDriverError::file(
-            err.to_string(),
-            "file-unreadable",
-        )));
-        return;
+    if let Err(err) = serve_sqlite_run(session, sql, control, reply_tx) {
+        let _ = reply_tx.send(Err(err));
     }
-    let handle = conn.get_interrupt_handle();
-    {
-        let mut slot = inflight.interrupt.lock().expect("inflight interrupt");
-        *slot = Some(conn.get_interrupt_handle());
-    }
-    if cancelled.load(Ordering::SeqCst) {
-        let _ = init_tx.send(Err(SqlDriverError::cancelled("Query cancelled")));
-        return;
-    }
-    if timed_out.load(Ordering::SeqCst) {
-        let _ = init_tx.send(Err(SqlDriverError::timed_out()));
-        return;
-    }
+}
+
+/// Replies with the first page, then serves `sql-db:fetch` pages until the
+/// result is exhausted, closed or cancelled.
+fn serve_sqlite_run(
+    session: &Arc<SqliteSession>,
+    sql: &str,
+    control: &Arc<RunControl>,
+    reply_tx: &mpsc::SyncSender<WorkerReply>,
+) -> Result<(), SqlDriverError> {
+    let mut lease = session.lease(control)?;
+    let conn = lease.connection();
+    let failed = |err: rusqlite::Error| classify_sqlite_error(&err, control);
 
     let plan_start = Instant::now();
-    let mut stmt = match conn.prepare(&sql) {
-        Ok(s) => s,
-        Err(err) => {
-            let _ = init_tx.send(Err(classify_sqlite_error(&err, &cancelled, &timed_out)));
-            return;
-        }
-    };
-    if timed_out.load(Ordering::SeqCst) {
-        let _ = init_tx.send(Err(SqlDriverError::timed_out()));
-        return;
-    }
-    if cancelled.load(Ordering::SeqCst) {
-        let _ = init_tx.send(Err(SqlDriverError::cancelled("Query cancelled")));
-        return;
-    }
+    let mut stmt = conn.prepare(sql).map_err(failed)?;
+    // A stop that lands before the first step would be cleared by sqlite3_step.
+    control.check()?;
     let plan_ms = plan_start.elapsed().as_secs_f64() * 1000.0;
     let col_count = stmt.column_count();
 
     if col_count == 0 {
         let exec_start = Instant::now();
-        match stmt.execute([]) {
-            Ok(affected) => {
-                let exec_ms = exec_start.elapsed().as_secs_f64() * 1000.0;
-                let res = json!({
-                    "status": "success",
-                    "engine": "sqlite",
-                    "columns": [],
-                    "rows": [],
-                    "rowCount": 0,
-                    "tooLarge": false,
-                    "rowCountIsLowerBound": false,
-                    "hasMore": false,
-                    "durationMs": 0,
-                    "affectedRows": affected as u64,
-                    "phases": build_phases(Some(plan_ms), exec_ms, None),
-                });
-                let _ = init_tx.send(Ok((res, None)));
-            }
-            Err(err) => {
-                let _ = init_tx.send(Err(classify_sqlite_error(&err, &cancelled, &timed_out)));
-            }
-        }
-        return;
+        let affected = stmt.execute([]).map_err(failed)?;
+        let exec_ms = exec_start.elapsed().as_secs_f64() * 1000.0;
+        let result = json!({
+            "status": "success",
+            "engine": "sqlite",
+            "columns": [],
+            "rows": [],
+            "rowCount": 0,
+            "tooLarge": false,
+            "rowCountIsLowerBound": false,
+            "hasMore": false,
+            "durationMs": 0,
+            "affectedRows": affected as u64,
+            "phases": build_phases(Some(plan_ms), exec_ms, None),
+        });
+        let _ = reply_tx.send(Ok((result, None)));
+        return Ok(());
     }
 
     let col_names: Vec<String> = (0..col_count)
@@ -2422,39 +2388,24 @@ fn run_sqlite_worker(
         .collect();
 
     let exec_start = Instant::now();
-    let mut rows_iter = match stmt.query([]) {
-        Ok(r) => r,
-        Err(err) => {
-            let _ = init_tx.send(Err(classify_sqlite_error(&err, &cancelled, &timed_out)));
-            return;
-        }
-    };
+    let mut rows_iter = stmt.query([]).map_err(failed)?;
 
     // Step to the first row so executeMs captures query execution before row fetching.
-    let mut pending_row: Option<Value> = match rows_iter.next() {
-        Ok(Some(row)) => Some(sqlite_row_to_json(row, &col_names)),
-        Ok(None) => None,
-        Err(err) => {
-            let _ = init_tx.send(Err(classify_sqlite_error(&err, &cancelled, &timed_out)));
-            return;
-        }
-    };
+    let mut pending_row = rows_iter
+        .next()
+        .map_err(failed)?
+        .map(|row| sqlite_row_to_json(row, &col_names));
     let exec_ms = exec_start.elapsed().as_secs_f64() * 1000.0;
     let fetch_start = Instant::now();
 
-    let (page_rows, _bytes, done) = match read_sqlite_page(
+    let (page_rows, _bytes, done) = read_sqlite_page(
         &mut rows_iter,
         &col_names,
         &mut pending_row,
         MAX_RESULT_ROWS,
         MAX_RESULT_PREVIEW_BYTES,
-    ) {
-        Ok(v) => v,
-        Err(err) => {
-            let _ = init_tx.send(Err(classify_sqlite_error(&err, &cancelled, &timed_out)));
-            return;
-        }
-    };
+    )
+    .map_err(failed)?;
     let fetch_ms = fetch_start.elapsed().as_secs_f64() * 1000.0;
     let has_more = !done;
     let row_count = page_rows.len();
@@ -2473,22 +2424,17 @@ fn run_sqlite_worker(
     });
 
     if !has_more {
-        let _ = init_tx.send(Ok((result, None)));
-        return;
+        let _ = reply_tx.send(Ok((result, None)));
+        return Ok(());
     }
 
+    let (cmd_tx, cmd_rx) = mpsc::sync_channel::<StreamCommand>(4);
     let open_run = OpenStreamRun {
-        instance_id: 0,
-        connection_id: session_id,
+        control: Arc::clone(control),
         cmd_tx,
-        interrupt: Some(handle),
-        cancelled: Arc::clone(&cancelled),
     };
-    if init_tx.send(Ok((result, Some(open_run)))).is_err() {
-        return;
-    }
+    let _ = reply_tx.send(Ok((result, Some(open_run))));
 
-    // Serve subsequent `sql-db:fetch` pages until exhausted, closed, or cancelled.
     while let Ok(cmd) = cmd_rx.recv() {
         match cmd {
             StreamCommand::Close => break,
@@ -2497,7 +2443,7 @@ fn run_sqlite_worker(
                 max_bytes,
                 reply,
             } => {
-                if cancelled.load(Ordering::SeqCst) {
+                if control.cancelled.load(Ordering::SeqCst) {
                     let _ = reply.send(closed_sql_result());
                     break;
                 }
@@ -2531,6 +2477,7 @@ fn run_sqlite_worker(
             }
         }
     }
+    Ok(())
 }
 
 fn sqlite_row_to_json(row: &rusqlite::Row<'_>, col_names: &[String]) -> Value {
@@ -2589,20 +2536,11 @@ fn read_sqlite_page(
     Ok((rows, bytes, done))
 }
 
-fn classify_sqlite_error(
-    err: &rusqlite::Error,
-    cancelled: &AtomicBool,
-    timed_out: &AtomicBool,
-) -> SqlDriverError {
-    if timed_out.load(Ordering::SeqCst) {
-        return SqlDriverError::timed_out();
+fn classify_sqlite_error(err: &rusqlite::Error, control: &RunControl) -> SqlDriverError {
+    if let Err(stopped) = control.check() {
+        return stopped;
     }
-    if cancelled.load(Ordering::SeqCst) {
-        return SqlDriverError::cancelled("Query cancelled");
-    }
-    if let rusqlite::Error::SqliteFailure(code, _) = err
-        && code.code == rusqlite::ErrorCode::OperationInterrupted
-    {
+    if err.sqlite_error_code() == Some(rusqlite::ErrorCode::OperationInterrupted) {
         return SqlDriverError::cancelled("Query execution was interrupted");
     }
     SqlDriverError::sql(err.to_string())
@@ -2658,7 +2596,7 @@ mod tests {
             "c1",
             path.clone(),
             "SELECT id, name, data FROM items ORDER BY id DESC".to_string(),
-            true,
+            SqliteAccess::ReadOnly,
             5_000,
         );
         assert_eq!(first["status"], "success", "{first}");
@@ -2684,7 +2622,7 @@ mod tests {
             "c1",
             path.clone(),
             "SELECT id, name FROM items ORDER BY id".to_string(),
-            true,
+            SqliteAccess::ReadOnly,
             5_000,
         );
         assert_eq!(paged["status"], "too-large");
@@ -2708,7 +2646,7 @@ mod tests {
             "c1",
             path.clone(),
             "DELETE FROM items WHERE id = 2".to_string(),
-            true,
+            SqliteAccess::ReadOnly,
             5_000,
         );
         assert_eq!(ro_write["status"], "sql-error", "{ro_write}");
@@ -2717,7 +2655,7 @@ mod tests {
             "c1",
             path.clone(),
             "DELETE FROM items WHERE id = 2".to_string(),
-            false,
+            SqliteAccess::ReadWrite,
             5_000,
         );
         assert_eq!(rw_write["status"], "success", "{rw_write}");
@@ -2737,7 +2675,7 @@ mod tests {
             "c1",
             path.clone(),
             "ATTACH DATABASE ':memory:' AS other".to_string(),
-            false,
+            SqliteAccess::ReadWrite,
             5_000,
         );
         assert_eq!(attach["status"], "sql-error", "{attach}");
@@ -2752,19 +2690,145 @@ mod tests {
 
         // Runaway recursive CTE hits timeout cleanly.
         let slow_sql = "WITH RECURSIVE cnt(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM cnt) SELECT COUNT(*) FROM cnt";
-        let timed = mgr.execute_sqlite("to", "c1", path.clone(), slow_sql.to_string(), true, 120);
+        let timed = mgr.execute_sqlite(
+            "to",
+            "c1",
+            path.clone(),
+            slow_sql.to_string(),
+            SqliteAccess::ReadOnly,
+            120,
+        );
         assert_eq!(timed["status"], "timeout", "{timed}");
 
         // Explicit cancel interrupts an in-flight query.
         let mgr_bg = Arc::clone(&mgr);
         let path_bg = path.clone();
         let handle = thread::spawn(move || {
-            mgr_bg.execute_sqlite("cn", "c1", path_bg, slow_sql.to_string(), true, 10_000)
+            mgr_bg.execute_sqlite(
+                "cn",
+                "c1",
+                path_bg,
+                slow_sql.to_string(),
+                SqliteAccess::ReadOnly,
+                10_000,
+            )
         });
         thread::sleep(Duration::from_millis(80));
         assert!(mgr.cancel("cn"));
         let res = handle.join().unwrap();
         assert_eq!(res["status"], "cancelled", "{res}");
+
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn sqlite_keeps_one_session_per_connection_across_runs() {
+        let path = temp_sqlite("session", "CREATE TABLE t (id INTEGER PRIMARY KEY);");
+        let mgr = SqlRunManager::default();
+        let run_for = |connection: &str, sql: &str, timeout_ms: u64| {
+            let run_id = generate_uuid_v4();
+            mgr.execute_sqlite(
+                &run_id,
+                connection,
+                path.clone(),
+                sql.to_string(),
+                SqliteAccess::ReadWrite,
+                timeout_ms,
+            )
+        };
+        let run = |connection: &str, sql: &str| run_for(connection, sql, 10_000);
+        let rows_on_disk = || {
+            let conn = Connection::open(&path).unwrap();
+            conn.query_row("SELECT COUNT(*) FROM t", [], |r| r.get::<_, i64>(0))
+                .unwrap()
+        };
+
+        // A transaction opened in one run holds the next run's write until ROLLBACK undoes it.
+        for sql in ["BEGIN", "INSERT INTO t VALUES (1)"] {
+            assert_eq!(run("c1", sql)["status"], "success", "{sql}");
+        }
+        assert_eq!(rows_on_disk(), 0);
+        assert_eq!(run("c1", "ROLLBACK")["status"], "success");
+        assert_eq!(run("c1", "SELECT * FROM t")["rowCount"], 0);
+
+        // A statement that times out leaves the session usable, temporary tables included.
+        assert_eq!(run("c1", "CREATE TEMP TABLE kept (x)")["status"], "success");
+        let slow = "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n) SELECT COUNT(*) FROM n";
+        assert_eq!(run_for("c1", slow, 200)["status"], "timeout");
+        assert_eq!(run("c1", "SELECT * FROM kept")["status"], "success");
+
+        // Sessions are separate, and closing one drops its open transaction.
+        assert_eq!(run("c2", "SELECT * FROM kept")["status"], "sql-error");
+        for sql in ["BEGIN", "INSERT INTO t VALUES (2)"] {
+            assert_eq!(run("c1", sql)["status"], "success", "{sql}");
+        }
+        mgr.close_connection("c1");
+        assert_eq!(run("c1", "SELECT * FROM t")["rowCount"], 0);
+        assert_eq!(rows_on_disk(), 0);
+
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn a_queued_run_closes_the_result_before_it_on_the_session() {
+        let path = temp_sqlite("queue", "CREATE TABLE t (id INTEGER PRIMARY KEY);");
+        let mgr = Arc::new(SqlRunManager::default());
+        // Slow to its first page and longer than one, so the next run queues behind an open result.
+        let paged =
+            "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n WHERE x < 400000)
+                     SELECT x FROM (SELECT x FROM n ORDER BY -x)";
+        let (mgr_bg, path_bg) = (Arc::clone(&mgr), path.clone());
+        let first = thread::spawn(move || {
+            mgr_bg.execute_sqlite(
+                "a",
+                "c1",
+                path_bg,
+                paged.to_string(),
+                SqliteAccess::ReadOnly,
+                60_000,
+            )
+        });
+        while mgr.state.lock().unwrap().inflight.is_empty() {
+            thread::yield_now();
+        }
+        let second = mgr.execute_sqlite(
+            "b",
+            "c1",
+            path.clone(),
+            "SELECT 1 AS one".to_string(),
+            SqliteAccess::ReadOnly,
+            60_000,
+        );
+        assert_eq!(second["status"], "success", "{second}");
+        assert_eq!(first.join().unwrap()["hasMore"], true);
+        assert_eq!(mgr.fetch("a", 1, MAX_PAGE_BYTES)["closed"], true);
+
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn a_confirmed_write_on_a_read_only_connection_uses_its_own_handle() {
+        let path = temp_sqlite("once", "CREATE TABLE t (id INTEGER PRIMARY KEY);");
+        let mgr = SqlRunManager::default();
+        let run = |sql: &str, access: SqliteAccess| {
+            mgr.execute_sqlite("r", "c1", path.clone(), sql.to_string(), access, 5_000)
+        };
+        let insert = "INSERT INTO t VALUES (1)";
+        run("CREATE TEMP TABLE kept (x)", SqliteAccess::ReadOnly);
+        assert_eq!(run("BEGIN", SqliteAccess::OneWrite)["status"], "success");
+        assert_eq!(run(insert, SqliteAccess::OneWrite)["affectedRows"], 1);
+        assert_eq!(
+            run("SELECT * FROM t", SqliteAccess::ReadOnly)["rowCount"],
+            1
+        );
+        assert_eq!(
+            run("SELECT * FROM kept", SqliteAccess::ReadOnly)["status"],
+            "success"
+        );
+        assert_eq!(
+            run("DELETE FROM t", SqliteAccess::ReadOnly)["status"],
+            "sql-error"
+        );
 
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
@@ -2902,7 +2966,7 @@ mod tests {
             "c1",
             path.clone(),
             "SELECT 9e999 AS p, -9e999 AS n".to_string(),
-            true,
+            SqliteAccess::ReadOnly,
             5_000,
         );
         assert_eq!(res["status"], "success", "{res}");
@@ -2931,7 +2995,7 @@ mod tests {
             "c1",
             path.clone(),
             "WITH RECURSIVE slow(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM slow WHERE x < 3000000) SELECT id, name FROM items WHERE id <= 8 OR EXISTS(SELECT 1 FROM slow WHERE x = 2999999)".to_string(),
-            true,
+            SqliteAccess::ReadOnly,
             10_000,
         );
         assert_eq!(first["hasMore"], true, "{first}");
@@ -2946,7 +3010,7 @@ mod tests {
             "c2",
             path.clone(),
             "SELECT id, name FROM items ORDER BY id".to_string(),
-            true,
+            SqliteAccess::ReadOnly,
             10_000,
         );
         assert_eq!(second["hasMore"], true, "{second}");
@@ -2957,7 +3021,7 @@ mod tests {
             next.get("closed").is_none(),
             "replacement run was closed: {next}"
         );
-        mgr.close_run("r-race");
+        mgr.cancel("r-race");
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 
