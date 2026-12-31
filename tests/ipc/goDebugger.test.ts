@@ -174,6 +174,28 @@ describe('Go debugger IPC lifecycle', () => {
     await expect(stepping).resolves.toEqual(stopped);
   });
 
+  it('reports a start stopped while its first watch is evaluated as stopped', async () => {
+    const owner = sender(91);
+    const sessionId = '6f3f0c1e-5f0b-4c39-9a53-0c1f6c1d2e91';
+    const starting = handlers.get('debugger:go:start')?.(
+      { sender: owner },
+      {
+        sessionId,
+        tabId: 'go-tab',
+        fileName: 'main.go',
+        source: 'package main\nfunc main() {\n\n\tprintln(1)\n}\n',
+        breakpoints: [4],
+        watches: ['slowWatch'],
+      }
+    );
+    // Long enough for the watch to start; an earlier Stop gives the same result.
+    await new Promise(resolve => setTimeout(resolve, 600));
+    await expect(
+      handlers.get('debugger:go:stop')?.({ sender: owner }, sessionId)
+    ).resolves.toMatchObject({ kind: 'stopped', sessionId });
+    await expect(starting).resolves.toMatchObject({ kind: 'stopped', sessionId });
+  });
+
   it('gives a program that reads input an end of file, and delivers its end during a sync', async () => {
     const owner = sender(71);
     const started = (await handlers.get('debugger:go:start')?.(

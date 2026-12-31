@@ -180,6 +180,7 @@ async function responseForTransition(
     record.session.terminate();
     await rm(record.tempDir, { recursive: true, force: true }).catch(() => undefined);
     if (sessions.get(record.id) === record) sessions.delete(record.id);
+    if (record.stopOutput) return stoppedResponse(record.id, record.stopOutput);
     const output = record.session.drainOutput();
     return {
       kind: 'finished',
@@ -192,7 +193,8 @@ async function responseForTransition(
   record.pauseReason = pauseReason(transition, command, record.breakpoints.size > 0);
   record.pauseGeneration += 1;
   const frame = await record.session.inspect(record.tabId, record.watches, record.pauseReason);
-  // Drained last, so a Stop during the inspection still finds the output.
+  // A failed watch does not reject, so a Stop during the inspection can end up here.
+  if (record.stopOutput) return stoppedResponse(record.id, record.stopOutput);
   const output = record.session.drainOutput();
   return {
     kind: 'paused',

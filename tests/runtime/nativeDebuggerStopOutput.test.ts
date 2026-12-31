@@ -28,6 +28,7 @@ async function stopWhileRunning(): Promise<{ run: Promise<unknown> }> {
   const session = beginManualRun(tab, true)!;
   const run = executeTabManually(tab, { session, debug: true });
   await vi.waitFor(() => expect(useDebuggerStore.getState().pausedFrame).not.toBeNull());
+  await vi.waitFor(() => expect(shows('before pause')).toBe(true));
   dispatchGoDebuggerCommand('continue');
   session.cancel();
   return { run };

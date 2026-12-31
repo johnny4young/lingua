@@ -113,6 +113,7 @@ const server = net.createServer(socket => {
         });
         break;
       case 'evaluate':
+        if (request.arguments?.expression === 'slowWatch') break;
         respond(request, { result: '4', variablesReference: 0 });
         break;
       case 'next':
