@@ -96,6 +96,19 @@ Known gaps against the Electron app:
   (`sql-db:stage-remote`) is not yet wired for any connection (SQLite
   included).
 
+Deliberate differences from the Electron app in SQLite connections:
+
+- A row edit first closes the connection's open paged result, because its read
+  lock can make the edit fail with `database is locked`. Paging that result
+  afterwards reports it as closed. A transaction the user opened stays open.
+- `affectedRows` is 0 for a statement that changes no rows, such as
+  `CREATE TABLE`. Electron passes on the count SQLite kept from the previous
+  statement.
+- Saved connections that fail validation stay in the file when another one is
+  saved, imported or deleted, so a file written by a newer build loses nothing.
+  They are never listed or run. If one repeats the id of a listed connection,
+  the listed one wins and the repeated entry goes at the next write.
+
 ## Before a promotion decision
 
 A later ADR can consider promotion only when:

@@ -2082,6 +2082,17 @@ impl SqliteSession {
         run.check()?;
         Ok(lease)
     }
+
+    /// Waits for a stopped run to give the handle back, and with it its locks.
+    fn wait_until_left(&self, run: &Arc<RunControl>, limit: Duration) {
+        let slot = self.slot.lock().expect("sqlite session slot");
+        let _ = self
+            .freed
+            .wait_timeout_while(slot, limit, |slot| {
+                slot.queue.iter().any(|queued| Arc::ptr_eq(queued, run))
+            })
+            .expect("sqlite session slot");
+    }
 }
 
 impl SessionLease {
@@ -2107,6 +2118,7 @@ impl Drop for SessionLease {
 
 struct OpenStreamRun {
     control: Arc<RunControl>,
+    session: Arc<SqliteSession>,
     /// The statement changed the database before its first page was ready.
     wrote: bool,
     cmd_tx: mpsc::SyncSender<StreamCommand>,
@@ -2119,7 +2131,15 @@ impl OpenStreamRun {
     }
 }
 
-type WorkerReply = Result<(Value, Option<OpenStreamRun>), SqlDriverError>;
+struct FirstPage {
+    result: Value,
+    /// Set while the result has more rows to page.
+    stream: Option<OpenStreamRun>,
+    /// The run left a transaction open, which rolls back if its session is dropped.
+    in_transaction: bool,
+}
+
+type WorkerReply = Result<FirstPage, SqlDriverError>;
 
 #[derive(Default)]
 struct SqlRunRegistry {
@@ -2319,23 +2339,38 @@ impl SqlRunManager {
     fn finish_run(
         &self,
         run: &RegisteredRun<'_>,
-        session: &SqliteSession,
+        session: &Arc<SqliteSession>,
         outcome: WorkerReply,
     ) -> (Result<Value, SqlDriverError>, Option<OpenStreamRun>) {
         let mut state = self.state.lock().expect("sql run state mutex");
         let current = state.take_inflight(&run.id, &run.control);
-        let (result, stream) = match outcome {
-            Ok(ok) => ok,
+        let FirstPage {
+            result,
+            stream,
+            in_transaction,
+        } = match outcome {
+            Ok(page) => page,
             Err(err) => return (Err(err), None),
         };
-        let Some(stream) = stream else {
-            return (Ok(result), None);
-        };
+        let kept = state
+            .sessions
+            .get(&run.control.session_id)
+            .is_some_and(|live| Arc::ptr_eq(live, session));
         let stopped = run.control.check().and_then(|()| {
-            current
+            (current && kept)
                 .then_some(())
                 .ok_or_else(|| SqlDriverError::cancelled("Query cancelled"))
         });
+        // The dropped session rolls this run back, so it cannot count as done.
+        if in_transaction
+            && !kept
+            && let Err(stopped) = stopped
+        {
+            return (Err(stopped), stream);
+        }
+        let Some(stream) = stream else {
+            return (Ok(result), None);
+        };
         if let Err(stopped) = stopped {
             // Too late to undo a write: report it, and only drop its unread rows.
             let result = if stream.wrote {
@@ -2400,9 +2435,25 @@ impl SqlRunManager {
     }
 
     pub fn close_connection(&self, connection_id: &str) {
-        let forced_read_only = format!("{connection_id}#xro");
-        let owned = |session: &str| session == connection_id || session == forced_read_only;
-        self.stop(|_, run| owned(&run.session_id), owned);
+        let owned = sessions_of(connection_id);
+        self.stop(|_, run| owned(&run.session_id), &owned);
+    }
+
+    /// Closes the connection's paged results and waits until their read locks are gone.
+    /// Runs still executing and transactions the user opened go on.
+    pub fn close_results(&self, connection_id: &str) {
+        let owned = sessions_of(connection_id);
+        let mut state = self.state.lock().expect("sql run state mutex");
+        let open: Vec<_> = state
+            .open_runs
+            .extract_if(|_, run| owned(&run.control.session_id))
+            .collect();
+        drop(state);
+        for (_, run) in open {
+            let (session, control) = (Arc::clone(&run.session), Arc::clone(&run.control));
+            run.abort();
+            session.wait_until_left(&control, Duration::from_millis(EDIT_LOCK_WAIT_MS));
+        }
     }
 
     /// Ends every run and keeps the sessions.
@@ -2446,6 +2497,12 @@ impl SqlRunManager {
     }
 }
 
+/// Matches both sessions of a connection: its own and the forced read-only one.
+fn sessions_of(connection_id: &str) -> impl Fn(&str) -> bool {
+    let forced_read_only = format!("{connection_id}#xro");
+    move |session| session == connection_id || session == forced_read_only
+}
+
 fn run_sqlite_worker(
     session: &Arc<SqliteSession>,
     sql: &str,
@@ -2480,7 +2537,14 @@ fn serve_sqlite_run(
 
     if col_count == 0 {
         let exec_start = Instant::now();
-        let affected = stmt.execute([]).map_err(failed)?;
+        let total_before = conn.total_changes();
+        let changed = stmt.execute([]).map_err(failed)?;
+        // SQLite keeps the previous count when a statement changes no rows.
+        let affected = if conn.total_changes() == total_before {
+            0
+        } else {
+            changed
+        };
         let exec_ms = exec_start.elapsed().as_secs_f64() * 1000.0;
         let result = json!({
             "status": "success",
@@ -2495,7 +2559,11 @@ fn serve_sqlite_run(
             "affectedRows": affected as u64,
             "phases": build_phases(Some(plan_ms), exec_ms, None),
         });
-        let _ = reply_tx.send(Ok((result, None)));
+        let _ = reply_tx.send(Ok(FirstPage {
+            result,
+            stream: None,
+            in_transaction: !conn.is_autocommit(),
+        }));
         return Ok(());
     }
 
@@ -2560,18 +2628,28 @@ fn serve_sqlite_run(
         "phases": build_phases(Some(plan_ms), exec_ms, Some(fetch_ms)),
     });
 
+    let in_transaction = !conn.is_autocommit();
     if !has_more {
-        let _ = reply_tx.send(Ok((result, None)));
+        let _ = reply_tx.send(Ok(FirstPage {
+            result,
+            stream: None,
+            in_transaction,
+        }));
         return Ok(());
     }
 
     let (cmd_tx, cmd_rx) = mpsc::sync_channel::<StreamCommand>(4);
     let open_run = OpenStreamRun {
         control: Arc::clone(control),
+        session: Arc::clone(session),
         wrote: writes,
         cmd_tx,
     };
-    let _ = reply_tx.send(Ok((result, Some(open_run))));
+    let _ = reply_tx.send(Ok(FirstPage {
+        result,
+        stream: Some(open_run),
+        in_transaction,
+    }));
 
     while let Ok(cmd) = cmd_rx.recv() {
         match cmd {
@@ -3079,15 +3157,19 @@ mod tests {
         let finish = |wrote: bool, stop: &dyn Fn(&SqlRunManager, &RunControl)| {
             let mgr = SqlRunManager::default();
             let run = mgr.register("r", "c1");
+            let session = mgr.begin_run(&run, PathBuf::from("unused"), SqliteAccess::ReadWrite);
             stop(&mgr, &run.control);
-            let stream = OpenStreamRun {
-                control: Arc::clone(&run.control),
-                wrote,
-                cmd_tx: mpsc::sync_channel(1).0,
+            let page = FirstPage {
+                result: json!({ "hasMore": true }),
+                stream: Some(OpenStreamRun {
+                    control: Arc::clone(&run.control),
+                    session: Arc::clone(&session),
+                    wrote,
+                    cmd_tx: mpsc::sync_channel(1).0,
+                }),
+                in_transaction: false,
             };
-            let session = SqliteSession::new(PathBuf::from("unused"), false);
-            let page = json!({ "hasMore": true });
-            let (result, unkept) = mgr.finish_run(&run, &session, Ok((page, Some(stream))));
+            let (result, unkept) = mgr.finish_run(&run, &session, Ok(page));
             assert!(unkept.is_some() && mgr.state.lock().unwrap().open_runs.is_empty());
             result.map_err(|err| (err.cancelled, err.timed_out))
         };
@@ -3097,6 +3179,118 @@ mod tests {
         assert!(finish(true, &time_out).is_ok());
         assert_eq!(finish(false, &cancel).unwrap_err(), (true, false));
         assert!(finish(false, &time_out).unwrap_err().1);
+    }
+
+    #[test]
+    fn a_write_rolled_back_with_its_session_reports_the_stop() {
+        let path = temp_sqlite("dropped", "CREATE TABLE t (id INTEGER PRIMARY KEY);");
+        let status_after_drop = |setup: &[&str], sql: &str| {
+            let mgr = SqlRunManager::default();
+            for sql in setup {
+                let access = SqliteAccess::ReadWrite;
+                mgr.run_now("setup", "c1", path.clone(), (*sql).into(), access, 30_000);
+            }
+            let run = mgr.register("r", "c1");
+            let session = mgr.begin_run(&run, path.clone(), SqliteAccess::ReadWrite);
+            let (reply_tx, reply_rx) = mpsc::sync_channel(1);
+            let (worker_session, control) = (Arc::clone(&session), Arc::clone(&run.control));
+            let sql = sql.to_string();
+            let worker = thread::spawn(move || {
+                run_sqlite_worker(
+                    &worker_session,
+                    &sql,
+                    SqliteAccess::ReadWrite,
+                    &control,
+                    &reply_tx,
+                );
+            });
+            let page = reply_rx.recv().unwrap();
+            mgr.close_connection("c1");
+            let (result, unkept) = mgr.finish_run(&run, &session, page);
+            unkept.into_iter().for_each(OpenStreamRun::abort);
+            worker.join().unwrap();
+            drop(session);
+            result.map_err(|err| err.cancelled)
+        };
+        let paged =
+            "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n WHERE x < 30000)
+                     INSERT INTO t SELECT x FROM n RETURNING id";
+        for sql in [
+            paged,
+            "INSERT INTO t VALUES (1) RETURNING id",
+            "INSERT INTO t VALUES (1)",
+        ] {
+            assert_eq!(status_after_drop(&["BEGIN"], sql), Err(true), "{sql}");
+            assert_eq!(count_rows(&path, "t"), 0, "{sql}");
+        }
+        assert_eq!(status_after_drop(&[], paged).unwrap()["hasMore"], true);
+        assert_eq!(count_rows(&path, "t"), 30_000);
+        let commit = status_after_drop(&["BEGIN", "DELETE FROM t"], "COMMIT");
+        assert_eq!(commit.unwrap()["status"], "success");
+        assert_eq!(count_rows(&path, "t"), 0);
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn affected_rows_is_zero_for_statements_that_change_no_rows() {
+        let path = temp_sqlite(
+            "affected",
+            "CREATE TABLE t (id INTEGER PRIMARY KEY);
+             CREATE TABLE log (id INTEGER);
+             CREATE TRIGGER copy AFTER INSERT ON t BEGIN
+               INSERT INTO log VALUES (NEW.id), (NEW.id);
+             END;",
+        );
+        let mgr = SqlRunManager::default();
+        for (sql, affected) in [
+            ("INSERT INTO t VALUES (1), (2), (3)", json!(3)),
+            ("CREATE TABLE other (id INTEGER)", json!(0)),
+            ("UPDATE t SET id = id + 10 WHERE id > 1", json!(2)),
+            ("BEGIN", json!(0)),
+            ("DELETE FROM t WHERE id = 1", json!(1)),
+            ("COMMIT", json!(0)),
+            ("INSERT INTO t VALUES (4), (5) RETURNING id", Value::Null),
+            ("CREATE INDEX by_id ON other (id)", json!(0)),
+            ("DELETE FROM t WHERE id = 99", json!(0)),
+            ("DELETE FROM t", json!(4)),
+        ] {
+            let access = SqliteAccess::ReadWrite;
+            let out = mgr.run_now("r", "c1", path.clone(), sql.into(), access, 5_000);
+            assert_eq!(out["status"], "success", "{sql}: {out}");
+            assert_eq!(out["affectedRows"], affected, "{sql}");
+        }
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn closing_results_keeps_the_open_transaction_and_executing_runs() {
+        let path = temp_sqlite(
+            "results",
+            "CREATE TABLE t (id INTEGER PRIMARY KEY);
+             WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n WHERE x < 30000)
+             INSERT INTO t SELECT x FROM n;",
+        );
+        let mgr = SqlRunManager::default();
+        let run = |id: &str, session: &str, sql: &str| {
+            let access = SqliteAccess::ReadWrite;
+            mgr.run_now(id, session, path.clone(), sql.into(), access, 30_000)
+        };
+        run("a", "c1", "BEGIN");
+        run("a", "c1", "INSERT INTO t VALUES (0)");
+        assert_eq!(run("a", "c1", "SELECT * FROM t")["hasMore"], true);
+        assert_eq!(run("b", "c1#xro", "SELECT * FROM t")["hasMore"], true);
+        assert_eq!(run("c", "c2", "SELECT * FROM t")["hasMore"], true);
+        let executing = mgr.register("d", "c1");
+
+        mgr.close_results("c1");
+        assert!(!executing.control.is_stopped());
+        for id in ["a", "b"] {
+            assert_eq!(mgr.fetch(id, 1, MAX_PAGE_BYTES)["closed"], true, "{id}");
+        }
+        assert_eq!(mgr.fetch("c", 1, MAX_PAGE_BYTES)["done"], false);
+        assert_eq!(run("a", "c1", "ROLLBACK")["status"], "success");
+        assert_eq!(count_rows(&path, "t"), 30_000);
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 
     #[test]

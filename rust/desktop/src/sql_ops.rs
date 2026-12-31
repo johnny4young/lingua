@@ -108,7 +108,8 @@ impl SqlService {
         let saved = read_connections(&user_data_dir)
             .ok()
             .flatten()
-            .unwrap_or_default();
+            .unwrap_or_default()
+            .listed;
         Self {
             user_data_dir,
             sandbox,
@@ -353,7 +354,8 @@ impl SqlService {
             .filter(|s| !s.is_empty());
 
         let _mutation = self.mutation_lock.lock().expect("sql mutation mutex");
-        let (_catalog, mut next) = self.begin_change()?;
+        let (_catalog, mut stored) = self.begin_change()?;
+        let next = &mut stored.listed;
         let now = system_time_to_iso(Some(SystemTime::now()));
         let (id, previous, db_target_changed, ssh_target_changed) = if let Some(id) = existing_id {
             let Some(prev) = next
@@ -439,14 +441,14 @@ impl SqlService {
         } else {
             next.push(val.clone());
         }
-        if let Err(err) = persist_connections(&self.user_data_dir, &next) {
+        if let Err(err) = persist_connections(&self.user_data_dir, &stored) {
             discard(&written);
             return Err(err);
         }
         *self
             .saved_connections
             .lock()
-            .expect("saved_connections mutex") = next;
+            .expect("saved_connections mutex") = stored.listed;
 
         // As in Electron, a keychain that refuses this does not undo the save: nothing refers to
         // these passwords, and every later save retries them. The reply has no field to report it.
@@ -490,16 +492,21 @@ impl SqlService {
 
     /// Starts a change of the saved list: keeps other instances out until the file is dropped and
     /// picks up what they wrote. Readers use the list in memory and never wait for this.
-    fn begin_change(&self) -> Result<(fs::File, Vec<Value>), String> {
+    fn begin_change(&self) -> Result<(fs::File, StoredConnections), String> {
         fs::create_dir_all(&self.user_data_dir).map_err(|err| err.to_string())?;
         let lock = lock_across_instances(&self.user_data_dir.join(CONNECTIONS_LOCK))?;
         self.secrets.refresh_ids();
-        let on_disk = read_connections(&self.user_data_dir)?;
+        let stored = read_connections(&self.user_data_dir)?;
         let mut saved = self
             .saved_connections
             .lock()
             .expect("saved_connections mutex");
-        if let Some(on_disk) = on_disk {
+        let mut unlisted = Vec::new();
+        if let Some(StoredConnections {
+            listed: on_disk,
+            unlisted: kept,
+        }) = stored
+        {
             // A password typed here must not follow a connection that another instance moved.
             let mut typed = self.session_secrets.lock().expect("sql secrets mutex");
             for old in saved.iter() {
@@ -513,8 +520,10 @@ impl SqlService {
                 }
             }
             *saved = on_disk;
+            unlisted = kept;
         }
-        Ok((lock, saved.clone()))
+        let listed = saved.clone();
+        Ok((lock, StoredConnections { listed, unlisted }))
     }
 
     /// Removes the passwords of a connection that `next` does not name. False if any may remain.
@@ -562,18 +571,19 @@ impl SqlService {
 
         // An ad-hoc connection is never saved, so closing it touches neither disk nor keychain.
         if !removed {
-            let (_catalog, mut next) = self.begin_change()?;
+            let (_catalog, mut stored) = self.begin_change()?;
+            let next = &mut stored.listed;
             if let Some(at) = next.iter().position(is_target) {
                 // The record is the only way back to a password, so it stays until the purge works.
                 if !self.purge_unreferenced(id, &next[at], &Value::Null) {
                     return Ok(json!({ "ok": false }));
                 }
                 next.remove(at);
-                persist_connections(&self.user_data_dir, &next)?;
+                persist_connections(&self.user_data_dir, &stored)?;
                 *self
                     .saved_connections
                     .lock()
-                    .expect("saved_connections mutex") = next;
+                    .expect("saved_connections mutex") = stored.listed;
                 removed = true;
             }
         }
@@ -1258,6 +1268,8 @@ impl SqlService {
                 return json!({ "ok": false, "reason": "invalid" });
             }
             let stmts = build_row_edit_statements(&table, &changes);
+            // The connection's own open result would hold a lock against the edit.
+            self.runs.close_results(conn_id);
             let deadline = Instant::now() + Duration::from_millis(ROW_EDIT_BUDGET_MS);
             return match driver.apply_edits(&stmts, deadline) {
                 Ok(applied) => json!({ "ok": true, "applied": applied }),
@@ -1883,8 +1895,15 @@ fn same_connection_target(prev: &Value, next: &Map<String, Value>) -> bool {
         && same_ssh_target(prev.get("ssh"), next.get("ssh"))
 }
 
+#[derive(Default)]
+struct StoredConnections {
+    listed: Vec<Value>,
+    /// Entries this build cannot read. They stay in the file as they are, and never run.
+    unlisted: Vec<Value>,
+}
+
 /// `Ok(None)` when there is no readable catalog, which Electron also treats as an empty one.
-fn read_connections(user_data_dir: &Path) -> Result<Option<Vec<Value>>, String> {
+fn read_connections(user_data_dir: &Path) -> Result<Option<StoredConnections>, String> {
     let raw = match fs::read(user_data_dir.join(CONNECTIONS_FILE)) {
         Ok(raw) => raw,
         Err(err) if err.kind() == ErrorKind::NotFound => return Ok(None),
@@ -1894,47 +1913,58 @@ fn read_connections(user_data_dir: &Path) -> Result<Option<Vec<Value>>, String> 
         .ok()
         .and_then(|v| v.get("connections").and_then(Value::as_array).cloned())
         .map(|arr| {
-            arr.into_iter()
-                .filter_map(|item| {
-                    let obj = item.as_object()?;
-                    let id = obj.get("id").and_then(Value::as_str)?.to_string();
-                    let mut draft = obj.clone();
-                    if obj
-                        .get("engine")
-                        .and_then(Value::as_str)
-                        .is_some_and(is_file_engine)
-                    {
-                        // Earlier builds stored a mode for files, which have no password.
-                        draft.remove("passwordMode");
-                    }
-                    let mut clean = sanitize_connection_draft(&draft)?;
-                    clean.insert("version".to_string(), json!(1));
-                    let own = format!("db.{id}.");
-                    let refs: Map<String, Value> = SECRET_KINDS
-                        .iter()
-                        .filter_map(|kind| {
-                            let key =
-                                secret_ref(&item, kind).filter(|key| key.starts_with(&own))?;
-                            Some((kind.to_string(), json!(key)))
-                        })
-                        .collect();
-                    clean.insert(SECRET_IDS.to_string(), Value::Object(refs));
-                    clean.insert("id".to_string(), Value::String(id));
-                    if let Some(c) = obj.get("createdAt").and_then(Value::as_str) {
-                        clean.insert("createdAt".to_string(), Value::String(c.to_string()));
-                    }
-                    if let Some(u) = obj.get("updatedAt").and_then(Value::as_str) {
-                        clean.insert("updatedAt".to_string(), Value::String(u.to_string()));
-                    }
-                    Some(Value::Object(clean))
-                })
-                .collect()
+            let mut stored = StoredConnections::default();
+            for item in arr {
+                match read_connection(&item) {
+                    Some(conn) => stored.listed.push(conn),
+                    None => stored.unlisted.push(item),
+                }
+            }
+            // An id names one connection: the listed one, which a delete also takes away.
+            stored
+                .unlisted
+                .retain(|item| !stored.listed.iter().any(|conn| conn["id"] == item["id"]));
+            stored
         });
     Ok(parsed)
 }
 
-fn persist_connections(user_data_dir: &Path, connections: &[Value]) -> Result<(), String> {
+fn read_connection(item: &Value) -> Option<Value> {
+    let obj = item.as_object()?;
+    let id = obj.get("id").and_then(Value::as_str)?.to_string();
+    let mut draft = obj.clone();
+    if obj
+        .get("engine")
+        .and_then(Value::as_str)
+        .is_some_and(is_file_engine)
+    {
+        // Earlier builds stored a mode for files, which have no password.
+        draft.remove("passwordMode");
+    }
+    let mut clean = sanitize_connection_draft(&draft)?;
+    clean.insert("version".to_string(), json!(1));
+    let own = format!("db.{id}.");
+    let refs: Map<String, Value> = SECRET_KINDS
+        .iter()
+        .filter_map(|kind| {
+            let key = secret_ref(item, kind).filter(|key| key.starts_with(&own))?;
+            Some((kind.to_string(), json!(key)))
+        })
+        .collect();
+    clean.insert(SECRET_IDS.to_string(), Value::Object(refs));
+    clean.insert("id".to_string(), Value::String(id));
+    if let Some(c) = obj.get("createdAt").and_then(Value::as_str) {
+        clean.insert("createdAt".to_string(), Value::String(c.to_string()));
+    }
+    if let Some(u) = obj.get("updatedAt").and_then(Value::as_str) {
+        clean.insert("updatedAt".to_string(), Value::String(u.to_string()));
+    }
+    Some(Value::Object(clean))
+}
+
+fn persist_connections(user_data_dir: &Path, stored: &StoredConnections) -> Result<(), String> {
     let target = user_data_dir.join(CONNECTIONS_FILE);
+    let connections: Vec<&Value> = stored.listed.iter().chain(&stored.unlisted).collect();
     let payload = json!({ "version": 1, "connections": connections });
     let text = serde_json::to_string_pretty(&payload).map_err(|err| err.to_string())?;
     write_private_file_atomic(&target, format!("{text}\n").as_bytes())
@@ -3276,12 +3306,105 @@ Match host other
             .unwrap()
             .unwrap();
         assert_eq!(saved["ok"], true, "{saved}");
-        let kept = read_connections(&user_data).unwrap().unwrap();
+        let kept = read_connections(&user_data).unwrap().unwrap().listed;
         assert_eq!(kept.len(), 3);
         assert_eq!(kept[0]["group"], json!(group));
         assert_eq!(kept[0]["name"], json!("\u{436}".repeat(60)));
         assert_eq!(kept[1]["passwordMode"], "none");
         let _ = fs::remove_dir_all(&user_data);
+    }
+
+    #[test]
+    fn stored_connections_this_build_cannot_read_stay_in_the_file() {
+        let user_data = env::temp_dir().join(format!("lingua-sql-kept-{}", generate_uuid_v4()));
+        fs::create_dir_all(&user_data).unwrap();
+        let newer = json!({ "id": "c_new", "engine": "oracle", "name": "Newer", "password": "in-file",
+            "secretIds": { "database": "db.c_new.database.k" }, "extra": { "a": [1, null] } });
+        let odd = json!("not a record");
+        let file = user_data.join(CONNECTIONS_FILE);
+        let twin = json!({ "id": "c_ok", "engine": "oracle", "name": "Twin" });
+        let mut listed = postgres("Listed");
+        listed["id"] = json!("c_ok");
+        let stored = json!({ "version": 1, "connections": [newer, listed, twin, odd] });
+        fs::write(&file, stored.to_string()).unwrap();
+        let on_disk = || {
+            let text = fs::read_to_string(&file).unwrap();
+            serde_json::from_str::<Value>(&text).unwrap()["connections"]
+                .as_array()
+                .unwrap()
+                .clone()
+        };
+
+        let svc = free_service(&user_data);
+        let names = || {
+            let list = svc.catalog()["connections"].clone();
+            let names = list.as_array().unwrap().iter();
+            names.map(|c| c["name"].clone()).collect::<Vec<_>>()
+        };
+        assert_eq!(names(), ["Listed"]);
+
+        // An imported draft is stored by the same save.
+        assert_eq!(svc.save(&[postgres("Added")]).unwrap()["ok"], true);
+        assert_eq!(names(), ["Listed", "Added"]);
+        let after_save = on_disk();
+        assert_eq!(after_save.len(), 4);
+        assert_eq!(after_save[2..], [newer.clone(), odd.clone()]);
+
+        // Its id is neither listed, runnable, editable nor deletable.
+        assert_eq!(
+            svc.save(&[postgres("Taken"), json!("c_new")]).unwrap()["reason"],
+            "not-found"
+        );
+        assert_eq!(svc.delete(&[json!("c_new")]).unwrap()["ok"], false);
+        assert_eq!(
+            svc.execute(&[json!("r"), json!("c_new"), json!("SELECT 1")])["errorMessage"],
+            "Unknown connection."
+        );
+        assert_eq!(on_disk(), after_save);
+
+        assert_eq!(svc.delete(&[json!("c_ok")]).unwrap()["ok"], true);
+        let after_delete = on_disk();
+        assert_eq!(after_delete[0]["name"], "Added");
+        assert_eq!(after_delete[1..], [newer, odd]);
+        let _ = fs::remove_dir_all(&user_data);
+    }
+
+    #[test]
+    fn a_row_edit_closes_the_open_result_that_would_lock_it() {
+        let root = env::temp_dir().join(format!("lingua-sql-edit-{}", generate_uuid_v4()));
+        let user_data = root.join("userdata");
+        fs::create_dir_all(&user_data).unwrap();
+        let path = root.join("app.sqlite");
+        rusqlite::Connection::open(&path)
+            .unwrap()
+            .execute_batch(
+                "CREATE TABLE t (id INTEGER PRIMARY KEY, name TEXT);
+                 WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n WHERE x < 30001)
+                 INSERT INTO t SELECT x, 'old' FROM n;",
+            )
+            .unwrap();
+        let svc = free_service(&user_data);
+        let draft = json!({ "engine": "sqlite", "name": "Db", "path": path, "readOnly": false, "passwordMode": "none" });
+        let saved = svc.save(&[draft]).unwrap();
+        let id = saved["connection"]["id"].clone();
+        let options = json!({ "timeoutMs": 30000 });
+        let page = svc.execute(&[
+            json!("paged"),
+            id.clone(),
+            json!("SELECT * FROM t"),
+            options.clone(),
+        ]);
+        assert_eq!(page["hasMore"], true, "{page}");
+
+        let edit = json!({ "updates": [{ "key": { "id": "1" }, "values": { "name": "new" }, "original": { "name": "old" } }], "deletes": [], "inserts": [] });
+        let table = json!({ "schema": "main", "name": "t" });
+        assert_eq!(
+            svc.apply_edits(&[id.clone(), table, edit]),
+            json!({ "ok": true, "applied": 1 })
+        );
+        let fetched = svc.fetch(&[json!("paged"), json!(1), json!(1024)]);
+        assert_eq!(fetched, closed_sql_result());
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]
