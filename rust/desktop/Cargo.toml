@@ -30,7 +30,7 @@ ureq = { version = "3", default-features = false, features = ["rustls"] }
 url = "2"
 webpki-roots = "1"
 wry = "0.58"
-zip = { version = "2", default-features = false, features = ["deflate"] }
+zip = { version = "9", default-features = false, features = ["deflate"] }
 
 [target.'cfg(any(windows, target_os = "macos"))'.dependencies]
 icu_normalizer = "2"
