@@ -8,27 +8,32 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::io::{self, Read, Write};
-use std::net::{Shutdown, SocketAddr, TcpStream};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::net::{Shutdown, TcpStream};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use rustls::{ClientConnection, StreamOwned};
+use encoding_rs::{
+    BIG5, EUC_KR, Encoding, GBK, SHIFT_JIS, WINDOWS_874, WINDOWS_1250, WINDOWS_1251, WINDOWS_1252,
+    WINDOWS_1253, WINDOWS_1254, WINDOWS_1255, WINDOWS_1256, WINDOWS_1257, WINDOWS_1258,
+};
 use serde_json::{Map, Number, Value, json};
-use sha2::{Digest, Sha256};
 
 use crate::fs_ops::base64_encode;
 use crate::sql_engine::{
     MAX_INTROSPECT_COLUMNS, MAX_INTROSPECT_OBJECTS, RowEditFailure, RowEditStatement, RunControl,
     SqlDriverError, SqlEditError, SqlIntrospectRequest,
 };
-use crate::sql_http::{HttpQueryResult, HttpRows, SslConfig, row_object};
+use crate::sql_http::{HttpQueryResult, SslConfig, row_object};
 use crate::sql_http_tls::{self, PinnedTls};
-use crate::sql_postgres::{connect_pinned_tcp, hex_lower, parse_host_for_tls, tcp_is_alive};
+use crate::sql_socket::{
+    ServerRows, SessionPool, SocketClient, SocketConfig, SocketStream, Started, StopGate,
+    classify_io_error, commit_error, connect_pinned_tcp, driver_to_edit_err, parse_host_for_tls,
+};
 
 const TDS_PACKET_SIZE: usize = 4096;
 const MAX_TDS_MESSAGE_BYTES: usize = 64 * 1024 * 1024;
-const SESSION_WAIT_POLL: Duration = Duration::from_millis(20);
+/// How soon a reader notices a stop while the server says nothing.
+const STOP_POLL: Duration = Duration::from_millis(50);
 const EDIT_LOCK_WAIT_S: u64 = 10;
 
 const PKT_SQL_BATCH: u8 = 0x01;
@@ -59,87 +64,14 @@ const TOK_ENVCHANGE: u8 = 0xE3;
 const TOK_DONE: u8 = 0xFD;
 const TOK_DONEPROC: u8 = 0xFE;
 const TOK_DONEINPROC: u8 = 0xFF;
+const DONE_ERROR: u16 = 0x0002;
+const DONE_COUNT: u16 = 0x0010;
+const DONE_ATTN: u16 = 0x0020;
 
 const NO_DATABASE_ERROR: i32 = 4060;
 const DEFAULT_COLLATION: [u8; 5] = [0x09, 0x04, 0xD0, 0x00, 0x34];
 
-// ------------------------------------------------------------ Config & Stream
-
-#[derive(Debug, Clone)]
-pub struct MssqlConnectConfig {
-    pub host: String,
-    pub port: u16,
-    pub addrs: Vec<SocketAddr>,
-    pub database: Option<String>,
-    pub user: Option<String>,
-    pub password: Option<String>,
-    pub ssl: SslConfig,
-    pub read_only: bool,
-    pub connect_timeout: Duration,
-    pub allow_private_host: bool,
-}
-
-impl MssqlConnectConfig {
-    /// SHA-256 fingerprint so passwords never sit in plaintext as pool keys.
-    pub fn fingerprint(&self) -> String {
-        let mut hasher = Sha256::new();
-        let fields = json!({
-            "host": self.host,
-            "port": self.port,
-            "database": self.database,
-            "user": self.user,
-            "password": self.password,
-            "sslMode": self.ssl.mode,
-            "caPath": self.ssl.ca_path,
-            "certPath": self.ssl.cert_path,
-            "keyPath": self.ssl.key_path,
-            "readOnly": self.read_only,
-        });
-        hasher.update(fields.to_string().as_bytes());
-        hex_lower(&hasher.finalize())
-    }
-}
-
-enum MssqlStream {
-    Plain(TcpStream),
-    Tls(Box<StreamOwned<ClientConnection, TcpStream>>),
-}
-
-impl MssqlStream {
-    fn set_timeouts(&self, timeout: Option<Duration>) {
-        let sock = match self {
-            Self::Plain(s) => s,
-            Self::Tls(s) => s.get_ref(),
-        };
-        let _ = sock.set_read_timeout(timeout);
-        let _ = sock.set_write_timeout(timeout);
-    }
-}
-
-impl Read for MssqlStream {
-    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        match self {
-            Self::Plain(s) => s.read(buf),
-            Self::Tls(s) => s.read(buf),
-        }
-    }
-}
-
-impl Write for MssqlStream {
-    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        match self {
-            Self::Plain(s) => s.write(buf),
-            Self::Tls(s) => s.write(buf),
-        }
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        match self {
-            Self::Plain(s) => s.flush(),
-            Self::Tls(s) => s.flush(),
-        }
-    }
-}
+// ------------------------------------------------------------ TLS handshake framing
 
 /// Wraps TLS handshake records inside TDS `PRELOGIN (0x12)` packets per MS-TDS §2.2.6.5.
 /// Writes are buffered until `flush()` so each multi-record TLS flight ships as a single
@@ -249,23 +181,60 @@ enum EnvChange {
     Routing { host: String, port: u16 },
 }
 
-pub struct MssqlClient {
-    stream: MssqlStream,
-    raw_sock: Option<TcpStream>,
-    encrypted: bool,
+/// Reads replies packet by packet, and asks for a stop on the way: over TLS only the thread that
+/// reads may write, so the cancel hook cannot send the ATTENTION itself.
+struct Wire {
+    stream: SocketStream,
     healthy: bool,
-    tx_descriptor: u64,
     packet_id: u8,
     max_packet_size: usize,
+    /// The part of the reply that has arrived, read up to `pos`.
+    buf: Vec<u8>,
+    pos: usize,
+    eom: bool,
+    reply_bytes: usize,
+    io_timeout: Option<Duration>,
+    gate: Option<Arc<StopGate>>,
+    /// An ATTENTION is out, and the server always answers it.
+    attention_sent: bool,
+    /// The current run was stopped, so its own statement must not start.
+    stopped: bool,
+}
+
+/// What the reply of the current batch has told so far.
+#[derive(Default)]
+struct Reply {
+    active_cols: Arc<Vec<MssqlColMeta>>,
+    result_sets: usize,
+    columns: Vec<Value>,
+    names: Vec<String>,
+    affected_rows: u64,
+    first_err: Option<MssqlServerError>,
+    /// A statement did not finish. A stopped one says so before the ATTENTION is answered.
+    unfinished: bool,
+}
+
+enum Step {
+    /// The first result starts; the grid shows no other.
+    Columns,
+    Row(Value),
+    End,
+}
+
+pub struct MssqlClient {
+    wire: Wire,
+    encrypted: bool,
+    tx_descriptor: u64,
+    reply: Reply,
 }
 
 impl MssqlClient {
-    pub fn connect(config: &MssqlConnectConfig) -> Result<Self, SqlDriverError> {
+    pub fn connect(config: &SocketConfig) -> Result<Self, SqlDriverError> {
         Self::connect_with_redirects(config, 0)
     }
 
     fn connect_with_redirects(
-        config: &MssqlConnectConfig,
+        config: &SocketConfig,
         redirects: u8,
     ) -> Result<Self, SqlDriverError> {
         sql_http_tls::check_settings(&config.ssl)?;
@@ -277,7 +246,6 @@ impl MssqlClient {
         };
 
         let (mut tcp, _peer_addr) = connect_pinned_tcp(&config.addrs, config.connect_timeout)?;
-        let raw_sock = tcp.try_clone().ok();
         let mut packet_id = 1u8;
 
         // 1. PRELOGIN negotiation (MS-TDS §2.2.6.5).
@@ -298,7 +266,7 @@ impl MssqlClient {
         let server_encrypt = parse_prelogin_encryption(&resp_body).unwrap_or(ENCRYPT_NOT_SUP);
 
         let (stream, encrypted, login_only_tls) = match (pinned_tls, server_encrypt) {
-            (None, ENCRYPT_NOT_SUP) => (MssqlStream::Plain(tcp), false, false),
+            (None, ENCRYPT_NOT_SUP) => (SocketStream::Plain(tcp), false, false),
             (None, ENCRYPT_OFF) => {
                 // Server has a certificate and expects TLS only for LOGIN7, then plaintext.
                 let parsed_host = parse_host_for_tls(&config.host)?;
@@ -318,7 +286,7 @@ impl MssqlClient {
                     login_tls.wrap_after_handshake_buffered(&mut adapter, sock_for_tls, |a| {
                         a.remaining()
                     })?;
-                (MssqlStream::Tls(Box::new(wrapped)), false, true)
+                (SocketStream::Tls(Box::new(wrapped)), false, true)
             }
             (None, ENCRYPT_ON | ENCRYPT_REQ) | (None, _) => {
                 return Err(SqlDriverError::connect(
@@ -328,7 +296,7 @@ impl MssqlClient {
                 ));
             }
             (Some(_), ENCRYPT_NOT_SUP) if config.ssl.mode == "prefer" => {
-                (MssqlStream::Plain(tcp), false, false)
+                (SocketStream::Plain(tcp), false, false)
             }
             (Some(_), ENCRYPT_NOT_SUP) => {
                 return Err(SqlDriverError::connect(
@@ -347,7 +315,7 @@ impl MssqlClient {
                     tls.wrap_after_handshake_buffered(&mut adapter, sock_for_tls, |a| {
                         a.remaining()
                     })?;
-                (MssqlStream::Tls(Box::new(wrapped)), false, true)
+                (SocketStream::Tls(Box::new(wrapped)), false, true)
             }
             (Some(_), ENCRYPT_OFF) => {
                 return Err(SqlDriverError::connect(
@@ -366,42 +334,29 @@ impl MssqlClient {
                     tls.wrap_after_handshake_buffered(&mut adapter, sock_for_tls, |a| {
                         a.remaining()
                     })?;
-                (MssqlStream::Tls(Box::new(wrapped)), true, false)
+                (SocketStream::Tls(Box::new(wrapped)), true, false)
             }
         };
 
         let mut client = Self {
-            stream,
-            raw_sock,
+            wire: Wire::new(stream),
             encrypted,
-            healthy: true,
             tx_descriptor: 0,
-            packet_id: 1,
-            max_packet_size: TDS_PACKET_SIZE,
+            reply: Reply::default(),
         };
 
         // 2. LOGIN7.
         let login_payload = build_login7_packet(config);
-        client.write_msg(PKT_TDS7_LOGIN, &login_payload)?;
+        client.wire.send(PKT_TDS7_LOGIN, &login_payload)?;
         if login_only_tls {
-            let prev = std::mem::replace(
-                &mut client.stream,
-                MssqlStream::Plain(
-                    client
-                        .raw_sock
-                        .as_ref()
-                        .and_then(|s| s.try_clone().ok())
-                        .ok_or_else(|| {
-                            SqlDriverError::connect("tcp", "unreachable", "Socket clone failed.")
-                        })?,
-                ),
-            );
-            if let MssqlStream::Tls(boxed) = prev {
-                let (_conn, plain_tcp) = boxed.into_parts();
-                client.stream = MssqlStream::Plain(plain_tcp);
+            let sock = client.wire.stream.sock().try_clone();
+            let plain = SocketStream::Plain(sock.map_err(|err| classify_io_error(&err))?);
+            if let SocketStream::Tls(tls) = std::mem::replace(&mut client.wire.stream, plain) {
+                client.wire.stream = SocketStream::Plain(tls.into_parts().1);
             }
         }
-        let (_, body) = client.read_msg()?;
+        let (_, body) = read_tds_message_raw(&mut client.wire.stream)?;
+        client.wire.eom = true;
         if let Some((alt_host, alt_port)) = client.parse_login_response(&body)? {
             client.close();
             if redirects >= 2 || alt_host.trim().is_empty() || alt_port == 0 {
@@ -454,29 +409,9 @@ impl MssqlClient {
         self.encrypted
     }
 
-    pub fn is_healthy(&self) -> bool {
-        self.healthy
-    }
-
-    pub fn is_idle_alive(&self) -> bool {
-        self.healthy
-            && self
-                .raw_sock
-                .as_ref()
-                .is_none_or(|s| tcp_is_alive(s, self.encrypted, false))
-    }
-
     pub fn name_context(&mut self) -> Result<String, SqlDriverError> {
         let (_, rows, _) = self.exec_batch("SELECT DB_NAME() AS db, USER_NAME() AS usr")?;
         Ok(rows.first().cloned().unwrap_or(Value::Null).to_string())
-    }
-
-    pub fn raw_socket_clone(&self) -> Option<TcpStream> {
-        self.raw_sock.as_ref().and_then(|s| s.try_clone().ok())
-    }
-
-    pub fn set_io_timeout(&self, timeout: Option<Duration>) {
-        self.stream.set_timeouts(timeout);
     }
 
     pub fn version(&mut self) -> Result<String, SqlDriverError> {
@@ -526,12 +461,12 @@ impl MssqlClient {
     }
 
     fn showplan(&mut self, sql: &str) -> Result<Vec<Value>, SqlDriverError> {
-        self.exec_batch("SET SHOWPLAN_ALL ON")?;
-        let res = self.exec_batch(sql);
-        if self.healthy && self.exec_batch("SET SHOWPLAN_ALL OFF").is_err() {
-            self.healthy = false;
+        let on = self.exec_batch("SET SHOWPLAN_ALL ON");
+        let plan = on.and_then(|_| self.exec_user_batch(sql));
+        if self.wire.healthy && self.exec_batch("SET SHOWPLAN_ALL OFF").is_err() {
+            self.wire.healthy = false;
         }
-        res.map(|(_, rows, _)| rows)
+        plan.map(|(_, rows, _)| rows)
     }
 
     pub fn introspect(&mut self, request: &SqlIntrospectRequest) -> Result<Value, SqlDriverError> {
@@ -563,7 +498,7 @@ impl MssqlClient {
         ))));
         let map_edit_driver_err = |this: &mut Self, err: SqlDriverError| -> SqlEditError {
             if err.timed_out {
-                this.healthy = false;
+                this.wire.healthy = false;
                 RowEditFailure::TooSlow.into()
             } else {
                 driver_to_edit_err(err)
@@ -580,7 +515,7 @@ impl MssqlClient {
             for (idx, stmt) in statements.iter().enumerate() {
                 let remaining = deadline.saturating_duration_since(Instant::now());
                 if remaining.is_zero() {
-                    self.healthy = false;
+                    self.wire.healthy = false;
                     return Err(RowEditFailure::TooSlow.into());
                 }
                 self.set_io_timeout(Some(remaining.min(Duration::from_millis(
@@ -593,12 +528,11 @@ impl MssqlClient {
                         MssqlExecError::Server(se) if se.number == 1222 => {
                             RowEditFailure::TooSlow.into()
                         }
-                        MssqlExecError::Server(se) => driver_to_edit_err(se.into_query_error()),
                         MssqlExecError::Driver(de) if de.timed_out => {
-                            self.healthy = false;
+                            self.wire.healthy = false;
                             RowEditFailure::TooSlow.into()
                         }
-                        MssqlExecError::Driver(de) => driver_to_edit_err(de),
+                        err => driver_to_edit_err(err.into_query_error()),
                     })?;
                 let touched = rows
                     .first()
@@ -619,21 +553,17 @@ impl MssqlClient {
             if Instant::now() > deadline {
                 return Err(RowEditFailure::TooSlow.into());
             }
-            if let Err(err) = self.exec_batch("COMMIT") {
-                return Err(map_edit_driver_err(self, err));
-            }
+            self.exec_batch("COMMIT")
+                .map_err(|err| commit_error(err, self.wire.healthy))?;
             Ok(statements.len())
         })();
-        if res.is_err() && self.healthy && self.exec_batch("IF @@TRANCOUNT > 0 ROLLBACK").is_err() {
-            self.healthy = false;
+        if res.is_err()
+            && self.wire.healthy
+            && self.exec_batch("IF @@TRANCOUNT > 0 ROLLBACK").is_err()
+        {
+            self.wire.healthy = false;
         }
         res
-    }
-
-    pub fn close(self) {
-        if let Some(sock) = self.raw_sock {
-            let _ = sock.shutdown(Shutdown::Both);
-        }
     }
 
     // --------------------------------------------------- Protocol internals
@@ -651,7 +581,7 @@ impl MssqlClient {
             match tok {
                 TOK_ENVCHANGE => match cur.parse_envchange()? {
                     Some(EnvChange::TxDescriptor(tx)) => self.tx_descriptor = tx,
-                    Some(EnvChange::PacketSize(sz)) => self.max_packet_size = sz,
+                    Some(EnvChange::PacketSize(sz)) => self.wire.max_packet_size = sz,
                     Some(EnvChange::Routing { host, port }) => routing = Some((host, port)),
                     None => {}
                 },
@@ -684,18 +614,18 @@ impl MssqlClient {
             }
         }
         if let Some(err) = missing_db {
-            self.healthy = false;
+            self.wire.healthy = false;
             return Err(err.into_connect_error());
         }
         if let Some(err) = first_err {
-            self.healthy = false;
+            self.wire.healthy = false;
             return Err(err.into_connect_error());
         }
         if !login_ack {
-            self.healthy = false;
+            self.wire.healthy = false;
             return Err(SqlDriverError::connect(
                 "auth",
-                "auth",
+                "unknown",
                 "SQL Server did not acknowledge login.",
             ));
         }
@@ -703,19 +633,51 @@ impl MssqlClient {
     }
 
     fn exec_batch(&mut self, sql: &str) -> Result<MssqlQueryOutput, SqlDriverError> {
-        self.exec_batch_raw_err(sql).map_err(|err| match err {
-            MssqlExecError::Server(se) => se.into_query_error(),
-            MssqlExecError::Driver(de) => de,
-        })
+        self.exec_batch_raw_err(sql)
+            .map_err(MssqlExecError::into_query_error)
     }
 
     fn exec_batch_raw_err(&mut self, sql: &str) -> Result<MssqlQueryOutput, MssqlExecError> {
+        self.send_batch(sql)?;
+        self.read_all()
+    }
+
+    /// Runs the user's own statement, which a stop during an earlier one of the run prevents.
+    fn exec_user_batch(&mut self, sql: &str) -> Result<MssqlQueryOutput, SqlDriverError> {
+        if self.wire.stopped {
+            return Err(SqlDriverError::cancelled("Query cancelled"));
+        }
+        self.exec_batch(sql)
+    }
+
+    fn send_batch(&mut self, sql: &str) -> Result<(), SqlDriverError> {
         let mut payload = build_all_headers(self.tx_descriptor);
         payload.extend_from_slice(&encode_utf16le(sql));
-        self.write_msg(PKT_SQL_BATCH, &payload)
-            .map_err(MssqlExecError::Driver)?;
-        let (_, body) = self.read_msg().map_err(MssqlExecError::Driver)?;
-        self.parse_query_tokens(&body)
+        self.send(PKT_SQL_BATCH, &payload)
+    }
+
+    fn send(&mut self, pkt_type: u8, payload: &[u8]) -> Result<(), SqlDriverError> {
+        self.settle_cancel();
+        self.reply = Reply::default();
+        self.wire.send(pkt_type, payload)
+    }
+
+    fn read_all(&mut self) -> Result<MssqlQueryOutput, MssqlExecError> {
+        let mut rows = Vec::new();
+        loop {
+            match self.advance()? {
+                Step::Columns => {}
+                Step::Row(row) => rows.push(row),
+                Step::End => break,
+            }
+            if self.wire.reply_bytes > MAX_TDS_MESSAGE_BYTES {
+                self.wire.healthy = false;
+                return Err(response_too_large().into());
+            }
+        }
+        let columns = std::mem::take(&mut self.reply.columns);
+        let affected = columns.is_empty().then_some(self.reply.affected_rows);
+        Ok((columns, rows, affected))
     }
 
     fn exec_rpc_params(
@@ -724,10 +686,7 @@ impl MssqlClient {
         params: &[Option<String>],
     ) -> Result<MssqlQueryOutput, SqlDriverError> {
         self.exec_rpc_params_raw_err(sql, params)
-            .map_err(|err| match err {
-                MssqlExecError::Server(se) => se.into_query_error(),
-                MssqlExecError::Driver(de) => de,
-            })
+            .map_err(MssqlExecError::into_query_error)
     }
 
     fn exec_rpc_params_raw_err(
@@ -756,62 +715,81 @@ impl MssqlClient {
             }
         }
 
-        self.write_msg(PKT_RPC_REQUEST, &payload)
-            .map_err(MssqlExecError::Driver)?;
-        let (_, body) = self.read_msg().map_err(MssqlExecError::Driver)?;
-        self.parse_query_tokens(&body)
+        self.send(PKT_RPC_REQUEST, &payload)?;
+        self.read_all()
     }
 
-    fn start_batch_stream(&mut self, sql: &str) -> Result<MssqlBatchStart, SqlDriverError> {
-        let mut payload = build_all_headers(self.tx_descriptor);
-        payload.extend_from_slice(&encode_utf16le(sql));
-        self.write_msg(PKT_SQL_BATCH, &payload)?;
+    /// Ends the read-only transaction; the session is not reused when that fails.
+    fn roll_back(&mut self) {
+        if self.exec_batch("IF @@TRANCOUNT > 0 ROLLBACK").is_err() {
+            self.wire.healthy = false;
+        }
+    }
 
-        let mut state = MssqlStreamState::default();
+    /// Reads the reply up to the next row or the end. Any error but the server's own leaves the
+    /// rest unread, where it would be taken for the answer to the next statement.
+    fn advance(&mut self) -> Result<Step, MssqlExecError> {
+        let step = self.read_tokens();
+        if matches!(step, Err(MssqlExecError::Driver(_))) {
+            self.wire.healthy = false;
+        }
+        step
+    }
+
+    fn read_tokens(&mut self) -> Result<Step, MssqlExecError> {
         loop {
-            let mut cur = TokenCursor {
-                src: PacketSource {
-                    stream: &mut self.stream,
-                    buf: &mut state.buf,
-                    pos: &mut state.pos,
-                    eom: &mut state.eom,
-                    healthy: &mut self.healthy,
-                },
-            };
+            let reply = &mut self.reply;
+            let mut cur = TokenCursor::over(&mut self.wire);
             let Some(tok) = cur.next_u8_res()? else {
-                break;
+                return match reply.first_err.take() {
+                    Some(err) => Err(MssqlExecError::Server(err)),
+                    None if reply.unfinished && self.wire.stopped => Err(MssqlExecError::Cancelled),
+                    None if reply.unfinished => Err(MssqlExecError::Server(MssqlServerError {
+                        number: 0,
+                        message: "SQL Server did not finish the statement.".to_string(),
+                    })),
+                    None => Ok(Step::End),
+                };
             };
             match tok {
+                TOK_ROW | TOK_NBCROW => {
+                    let row = cur.parse_row(&reply.active_cols, tok == TOK_NBCROW)?;
+                    if reply.result_sets == 1 {
+                        return Ok(Step::Row(row_object(&reply.names, row)));
+                    }
+                }
                 TOK_COLMETADATA => {
                     let cols = cur.parse_colmetadata()?;
-                    if !cols.is_empty() {
-                        state.result_sets += 1;
-                        state.active_cols = cols;
-                        if state.result_sets == 1 {
-                            state.first_cols = state.active_cols.clone();
-                            state.names = state.first_cols.iter().map(|c| c.name.clone()).collect();
-                            let columns: Vec<Value> = state
-                                .first_cols
-                                .iter()
-                                .map(|c| json!({ "name": c.name, "type": c.grid_type }))
-                                .collect();
-                            return Ok(MssqlBatchStart::Rows { columns, state });
-                        }
-                    } else {
-                        state.active_cols.clear();
+                    let starts_result = !cols.is_empty();
+                    reply.active_cols = Arc::new(cols);
+                    reply.result_sets += usize::from(starts_result);
+                    if starts_result && reply.result_sets == 1 {
+                        let cols = &reply.active_cols;
+                        reply.names = cols.iter().map(|c| c.name.clone()).collect();
+                        reply.columns = cols
+                            .iter()
+                            .map(|c| json!({ "name": c.name, "type": c.grid_type }))
+                            .collect();
+                        return Ok(Step::Columns);
                     }
                 }
                 TOK_DONE | TOK_DONEPROC | TOK_DONEINPROC => {
                     let status = cur.read_u16_le()?;
-                    let _cur_cmd = cur.read_u16_le()?;
+                    let _command = cur.read_u16_le()?;
                     let count = cur.read_u64_le()?;
-                    if (status & 0x0010) != 0 && state.first_cols.is_empty() {
-                        state.affected_rows = Some(count);
+                    if status & DONE_ATTN != 0 {
+                        // The statement was rolled back, not finished.
+                        self.wire.attention_sent = false;
+                        return Err(MssqlExecError::Cancelled);
+                    }
+                    reply.unfinished |= status & DONE_ERROR != 0;
+                    if status & DONE_COUNT != 0 {
+                        reply.affected_rows = reply.affected_rows.saturating_add(count);
                     }
                 }
                 TOK_ENVCHANGE => match cur.parse_envchange()? {
                     Some(EnvChange::TxDescriptor(tx)) => self.tx_descriptor = tx,
-                    Some(EnvChange::PacketSize(sz)) => self.max_packet_size = sz,
+                    Some(EnvChange::PacketSize(sz)) => self.wire.max_packet_size = sz,
                     Some(EnvChange::Routing { .. }) | None => {}
                 },
                 TOK_INFO => {
@@ -819,222 +797,70 @@ impl MssqlClient {
                 }
                 TOK_ERROR => {
                     let err = cur.parse_error_or_info()?;
-                    if state.first_err.is_none() {
-                        state.first_err = Some(err);
-                    }
+                    reply.first_err.get_or_insert(err);
                 }
                 TOK_ORDER | TOK_TABNAME | TOK_COLINFO => {
                     let len = cur.read_u16_le()? as usize;
                     cur.skip(len)?;
                 }
-                TOK_RETURNSTATUS => {
-                    cur.skip(4)?;
-                }
-                TOK_RETURNVALUE => {
-                    cur.skip_return_value()?;
-                }
+                TOK_RETURNSTATUS => cur.skip(4)?,
+                TOK_RETURNVALUE => cur.skip_return_value()?,
                 other => {
-                    self.healthy = false;
-                    return Err(SqlDriverError::sql(format!(
-                        "Unsupported TDS response token 0x{other:02x}."
-                    )));
-                }
-            }
-        }
-        if let Some(err) = state.first_err {
-            return Err(err.into_query_error());
-        }
-        Ok(MssqlBatchStart::Finished {
-            affected_rows: state.affected_rows,
-        })
-    }
-
-    fn read_next_stream_row(
-        &mut self,
-        state: &mut MssqlStreamState,
-    ) -> Result<Option<Value>, SqlDriverError> {
-        loop {
-            let mut cur = TokenCursor {
-                src: PacketSource {
-                    stream: &mut self.stream,
-                    buf: &mut state.buf,
-                    pos: &mut state.pos,
-                    eom: &mut state.eom,
-                    healthy: &mut self.healthy,
-                },
-            };
-            let Some(tok) = cur.next_u8_res()? else {
-                if let Some(err) = state.first_err.take() {
-                    return Err(err.into_query_error());
-                }
-                return Ok(None);
-            };
-            match tok {
-                TOK_ROW | TOK_NBCROW => {
-                    let row = match cur.parse_row(&state.active_cols, tok == TOK_NBCROW) {
-                        Ok(r) => r,
-                        Err(e) => {
-                            self.healthy = false;
-                            return Err(e);
-                        }
-                    };
-                    if state.result_sets == 1 {
-                        return Ok(Some(row_object(&state.names, row)));
-                    }
-                }
-                TOK_COLMETADATA => {
-                    let cols = match cur.parse_colmetadata() {
-                        Ok(c) => c,
-                        Err(e) => {
-                            self.healthy = false;
-                            return Err(e);
-                        }
-                    };
-                    if !cols.is_empty() {
-                        state.result_sets += 1;
-                        state.active_cols = cols;
-                    } else {
-                        state.active_cols.clear();
-                    }
-                }
-                TOK_DONE | TOK_DONEPROC | TOK_DONEINPROC => {
-                    let _status = cur.read_u16_le()?;
-                    let _cur_cmd = cur.read_u16_le()?;
-                    let _count = cur.read_u64_le()?;
-                }
-                TOK_ENVCHANGE => match cur.parse_envchange()? {
-                    Some(EnvChange::TxDescriptor(tx)) => self.tx_descriptor = tx,
-                    Some(EnvChange::PacketSize(sz)) => self.max_packet_size = sz,
-                    Some(EnvChange::Routing { .. }) | None => {}
-                },
-                TOK_INFO => {
-                    let _ = cur.parse_error_or_info()?;
-                }
-                TOK_ERROR => {
-                    let err = cur.parse_error_or_info()?;
-                    if state.first_err.is_none() {
-                        state.first_err = Some(err);
-                    }
-                }
-                TOK_ORDER | TOK_TABNAME | TOK_COLINFO => {
-                    let len = cur.read_u16_le()? as usize;
-                    cur.skip(len)?;
-                }
-                TOK_RETURNSTATUS => {
-                    cur.skip(4)?;
-                }
-                TOK_RETURNVALUE => {
-                    cur.skip_return_value()?;
-                }
-                other => {
-                    self.healthy = false;
-                    return Err(SqlDriverError::sql(format!(
-                        "Unsupported TDS response token 0x{other:02x}."
-                    )));
-                }
-            }
-        }
-    }
-
-    fn parse_query_tokens(&mut self, body: &[u8]) -> Result<MssqlQueryOutput, MssqlExecError> {
-        let mut cur = TokenCursor::new(body);
-        let mut first_cols: Vec<MssqlColMeta> = Vec::new();
-        let mut active_cols: Vec<MssqlColMeta> = Vec::new();
-        let mut names: Vec<String> = Vec::new();
-        let mut rows: Vec<Value> = Vec::new();
-        let mut result_sets = 0usize;
-        let mut affected_rows: Option<u64> = None;
-        let mut first_err: Option<MssqlServerError> = None;
-
-        while let Some(tok) = cur.next_u8() {
-            match tok {
-                TOK_COLMETADATA => {
-                    let cols = cur.parse_colmetadata().map_err(MssqlExecError::Driver)?;
-                    if !cols.is_empty() {
-                        result_sets += 1;
-                        active_cols = cols;
-                        if result_sets == 1 {
-                            first_cols = active_cols.clone();
-                            names = first_cols.iter().map(|c| c.name.clone()).collect();
-                        }
-                    } else {
-                        active_cols.clear();
-                    }
-                }
-                TOK_ROW => {
-                    let row = cur
-                        .parse_row(&active_cols, false)
-                        .map_err(MssqlExecError::Driver)?;
-                    if result_sets == 1 {
-                        rows.push(row_object(&names, row));
-                    }
-                }
-                TOK_NBCROW => {
-                    let row = cur
-                        .parse_row(&active_cols, true)
-                        .map_err(MssqlExecError::Driver)?;
-                    if result_sets == 1 {
-                        rows.push(row_object(&names, row));
-                    }
-                }
-                TOK_DONE | TOK_DONEPROC | TOK_DONEINPROC => {
-                    let status = cur.read_u16_le().map_err(MssqlExecError::Driver)?;
-                    let _cur_cmd = cur.read_u16_le().map_err(MssqlExecError::Driver)?;
-                    let count = cur.read_u64_le().map_err(MssqlExecError::Driver)?;
-                    if (status & 0x0010) != 0 && first_cols.is_empty() {
-                        affected_rows = Some(count);
-                    }
-                }
-                TOK_ENVCHANGE => match cur.parse_envchange().map_err(MssqlExecError::Driver)? {
-                    Some(EnvChange::TxDescriptor(tx)) => self.tx_descriptor = tx,
-                    Some(EnvChange::PacketSize(sz)) => self.max_packet_size = sz,
-                    Some(EnvChange::Routing { .. }) | None => {}
-                },
-                TOK_INFO => {
-                    let _ = cur.parse_error_or_info().map_err(MssqlExecError::Driver)?;
-                }
-                TOK_ERROR => {
-                    let err = cur.parse_error_or_info().map_err(MssqlExecError::Driver)?;
-                    if first_err.is_none() {
-                        first_err = Some(err);
-                    }
-                }
-                TOK_ORDER | TOK_TABNAME | TOK_COLINFO => {
-                    let len = cur.read_u16_le().map_err(MssqlExecError::Driver)? as usize;
-                    cur.skip(len).map_err(MssqlExecError::Driver)?;
-                }
-                TOK_RETURNSTATUS => {
-                    cur.skip(4).map_err(MssqlExecError::Driver)?;
-                }
-                TOK_RETURNVALUE => {
-                    cur.skip_return_value().map_err(MssqlExecError::Driver)?;
-                }
-                other => {
-                    self.healthy = false;
                     return Err(MssqlExecError::Driver(SqlDriverError::sql(format!(
                         "Unsupported TDS response token 0x{other:02x}."
                     ))));
                 }
             }
         }
+    }
+}
 
-        if let Some(err) = first_err {
-            return Err(MssqlExecError::Server(err));
+fn response_too_large() -> SqlDriverError {
+    SqlDriverError::sql(format!(
+        "A SQL Server response exceeded the {} MB limit.",
+        MAX_TDS_MESSAGE_BYTES / (1024 * 1024)
+    ))
+}
+
+impl Wire {
+    fn new(stream: SocketStream) -> Self {
+        Self {
+            stream,
+            healthy: true,
+            packet_id: 1,
+            max_packet_size: TDS_PACKET_SIZE,
+            buf: Vec::new(),
+            pos: 0,
+            eom: true,
+            reply_bytes: 0,
+            io_timeout: None,
+            gate: None,
+            attention_sent: false,
+            stopped: false,
         }
-
-        let columns: Vec<Value> = first_cols
-            .iter()
-            .map(|c| json!({ "name": c.name, "type": c.grid_type }))
-            .collect();
-        let affected = if columns.is_empty() {
-            affected_rows
-        } else {
-            None
-        };
-        Ok((columns, rows, affected))
     }
 
-    fn write_msg(&mut self, pkt_type: u8, payload: &[u8]) -> Result<(), SqlDriverError> {
+    fn reply_is_read(&self) -> bool {
+        self.eom && self.pos == self.buf.len()
+    }
+
+    fn expect_reply(&mut self) {
+        self.buf.clear();
+        self.pos = 0;
+        self.eom = false;
+        self.reply_bytes = 0;
+    }
+
+    fn send(&mut self, pkt_type: u8, payload: &[u8]) -> Result<(), SqlDriverError> {
+        if !self.healthy || !self.reply_is_read() {
+            self.healthy = false;
+            return Err(SqlDriverError::connect(
+                "server",
+                "unreachable",
+                "The SQL Server connection is out of step and was closed.",
+            ));
+        }
+        self.expect_reply();
         write_tds_message(
             &mut self.stream,
             pkt_type,
@@ -1042,449 +868,257 @@ impl MssqlClient {
             &mut self.packet_id,
             self.max_packet_size,
         )
-        .inspect_err(|_| {
-            self.healthy = false;
-        })
+        .inspect_err(|_| self.healthy = false)
     }
 
-    fn read_msg(&mut self) -> Result<(u8, Vec<u8>), SqlDriverError> {
-        read_tds_message_raw(&mut self.stream).inspect_err(|_| {
-            self.healthy = false;
-        })
+    /// While a stop may come, reads wake up to look for it.
+    fn apply_timeouts(&self) {
+        self.stream.set_timeouts(self.io_timeout);
+        if self.gate.is_some() {
+            let poll = self.io_timeout.map_or(STOP_POLL, |t| t.min(STOP_POLL));
+            let _ = self.stream.sock().set_read_timeout(Some(poll));
+        }
+    }
+
+    fn send_attention(&mut self) -> Result<(), SqlDriverError> {
+        self.stopped = true;
+        self.attention_sent = true;
+        let packet = [PKT_ATTENTION, 0x01, 0x00, 0x08, 0, 0, 1, 0];
+        let sent = self.stream.write_all(&packet);
+        sent.and_then(|()| self.stream.flush())
+            .map_err(|err| self.lost(&err))
+    }
+
+    fn look_for_stop(&mut self) -> Result<(), SqlDriverError> {
+        if !self.stopped && self.gate.as_ref().is_some_and(|gate| gate.wants_cancel()) {
+            self.send_attention()?;
+        }
+        Ok(())
+    }
+
+    fn lost(&mut self, err: &io::Error) -> SqlDriverError {
+        self.healthy = false;
+        classify_io_error(err)
+    }
+
+    fn read_full(&mut self, out: &mut [u8]) -> Result<(), SqlDriverError> {
+        let mut filled = 0;
+        let mut heard = Instant::now();
+        while filled < out.len() {
+            match self.stream.read(&mut out[filled..]) {
+                Ok(0) => return Err(self.lost(&io::ErrorKind::UnexpectedEof.into())),
+                Ok(n) => {
+                    filled += n;
+                    heard = Instant::now();
+                }
+                Err(err) if err.kind() == io::ErrorKind::Interrupted => {}
+                Err(err)
+                    if self.gate.is_some()
+                        && matches!(
+                            err.kind(),
+                            io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                        )
+                        && self.io_timeout.is_none_or(|limit| heard.elapsed() < limit) =>
+                {
+                    self.look_for_stop()?;
+                }
+                Err(err) => return Err(self.lost(&err)),
+            }
+        }
+        Ok(())
     }
 }
 
 type MssqlQueryOutput = (Vec<Value>, Vec<Value>, Option<u64>);
 
 enum MssqlExecError {
+    /// The server confirmed that it stopped the statement.
+    Cancelled,
     Server(MssqlServerError),
     Driver(SqlDriverError),
 }
 
-#[derive(Default)]
-struct MssqlStreamState {
-    buf: Vec<u8>,
-    pos: usize,
-    eom: bool,
-    result_sets: usize,
-    active_cols: Vec<MssqlColMeta>,
-    first_cols: Vec<MssqlColMeta>,
-    names: Vec<String>,
-    affected_rows: Option<u64>,
-    first_err: Option<MssqlServerError>,
-}
-
-enum MssqlBatchStart {
-    Finished {
-        affected_rows: Option<u64>,
-    },
-    Rows {
-        columns: Vec<Value>,
-        state: MssqlStreamState,
-    },
-}
-
-struct MssqlStreamRows {
-    lease: MssqlSessionLease,
-    state: MssqlStreamState,
-    done: bool,
-    guarded: bool,
-}
-
-impl Iterator for MssqlStreamRows {
-    type Item = Result<Value, SqlDriverError>;
-
-    fn next(&mut self) -> Option<Self::Item> {
-        if self.done {
-            return None;
-        }
-        match self
-            .lease
-            .client_mut()
-            .read_next_stream_row(&mut self.state)
-        {
-            Ok(Some(row)) => Some(Ok(row)),
-            Ok(None) => {
-                self.done = true;
-                if self.guarded
-                    && self
-                        .lease
-                        .client_mut()
-                        .exec_batch("IF @@TRANCOUNT > 0 ROLLBACK")
-                        .is_err()
-                {
-                    self.lease.alive = false;
-                }
-                None
-            }
-            Err(err) => {
-                self.done = true;
-                if !self.lease.client_mut().is_healthy()
-                    || (self.guarded
-                        && self
-                            .lease
-                            .client_mut()
-                            .exec_batch("IF @@TRANCOUNT > 0 ROLLBACK")
-                            .is_err())
-                {
-                    self.lease.alive = false;
-                }
-                Some(Err(err))
-            }
+impl MssqlExecError {
+    fn into_query_error(self) -> SqlDriverError {
+        match self {
+            Self::Cancelled => SqlDriverError::cancelled("Query cancelled"),
+            Self::Server(err) => err.into_query_error(),
+            Self::Driver(err) => err,
         }
     }
 }
 
-impl Drop for MssqlStreamRows {
-    fn drop(&mut self) {
-        if !self.done {
-            // An unexhausted TDS response still has unread packets on the wire; close cleanly.
-            self.lease.alive = false;
-            self.done = true;
-        }
+impl From<SqlDriverError> for MssqlExecError {
+    fn from(err: SqlDriverError) -> Self {
+        Self::Driver(err)
     }
 }
 
 // ------------------------------------------------------ Persistent sessions
 
-#[derive(Default)]
-struct MssqlSlotState {
-    busy: bool,
-    fingerprint: String,
-    client: Option<MssqlClient>,
-    active_raw: Option<TcpStream>,
-}
-
-#[derive(Default)]
-struct MssqlSessionSlot {
-    state: Mutex<MssqlSlotState>,
-    ready: Condvar,
-}
-
-#[derive(Default)]
-pub struct MssqlSessionPool {
-    slots: Mutex<HashMap<String, Arc<MssqlSessionSlot>>>,
-}
-
-struct MssqlSessionLease {
-    slot: Arc<MssqlSessionSlot>,
-    client: Option<MssqlClient>,
-    hook_active: Arc<AtomicBool>,
-    alive: bool,
-}
-
-impl MssqlSessionLease {
-    fn client_mut(&mut self) -> &mut MssqlClient {
-        self.client.as_mut().expect("leased MssqlClient present")
-    }
-}
-
-impl Drop for MssqlSessionLease {
-    fn drop(&mut self) {
-        self.hook_active.store(false, Ordering::SeqCst);
-        let client = self.client.take();
-        let mut state = self.slot.state.lock().expect("mssql slot mutex");
-        state.active_raw = None;
-        match client {
-            Some(c) if self.alive && c.is_healthy() => state.client = Some(c),
-            Some(c) => c.close(),
-            None => {}
-        }
-        state.busy = false;
-        self.slot.ready.notify_all();
-    }
-}
-
-impl MssqlSessionPool {
-    fn slot_for(&self, session_id: &str) -> Arc<MssqlSessionSlot> {
-        let mut slots = self.slots.lock().expect("mssql session pool mutex");
-        Arc::clone(
-            slots
-                .entry(session_id.to_string())
-                .or_insert_with(|| Arc::new(MssqlSessionSlot::default())),
-        )
+impl SocketClient for MssqlClient {
+    fn connect(config: &SocketConfig) -> Result<Self, SqlDriverError> {
+        Self::connect(config)
     }
 
-    pub fn drop_session(&self, conn_id: &str) {
-        let keys = [conn_id.to_string(), format!("{conn_id}#xro")];
-        let removed: Vec<Arc<MssqlSessionSlot>> = {
-            let mut slots = self.slots.lock().expect("mssql session pool mutex");
-            keys.iter().filter_map(|k| slots.remove(k)).collect()
-        };
-        for slot in removed {
-            let mut state = slot.state.lock().expect("mssql slot mutex");
-            if let Some(c) = state.client.take() {
-                c.close();
+    fn stream(&self) -> &SocketStream {
+        &self.wire.stream
+    }
+
+    fn set_io_timeout(&mut self, timeout: Option<Duration>) {
+        self.wire.io_timeout = timeout;
+        self.wire.apply_timeouts();
+    }
+
+    fn is_healthy(&self) -> bool {
+        self.wire.healthy
+    }
+
+    fn is_idle_alive(&mut self) -> bool {
+        // An idle server says nothing.
+        self.wire.healthy
+            && !self.wire.attention_sent
+            && self.wire.reply_is_read()
+            && self.wire.stream.is_idle_alive(|_| false)
+    }
+
+    fn in_transaction(&self) -> bool {
+        self.tx_descriptor != 0
+    }
+
+    fn name_context(&mut self) -> Result<String, SqlDriverError> {
+        Self::name_context(self)
+    }
+
+    /// The thread that reads the reply sends the ATTENTION.
+    fn canceller(&self, _config: &SocketConfig) -> Box<dyn FnMut() -> bool + Send> {
+        Box::new(|| true)
+    }
+
+    fn watch(&mut self, gate: Option<Arc<StopGate>>) {
+        self.wire.gate = gate;
+        self.wire.stopped = false;
+        self.wire.apply_timeouts();
+    }
+
+    /// Reads up to the answer of the ATTENTION, also when the statement had already finished.
+    fn settle_cancel(&mut self) {
+        while self.wire.attention_sent && self.wire.healthy {
+            if self.wire.reply_is_read() {
+                self.wire.expect_reply();
             }
-            if let Some(sock) = state.active_raw.take() {
-                let _ = sock.shutdown(Shutdown::Both);
-            }
+            let _ = self.advance();
         }
     }
 
-    pub fn stop_all(&self) {
-        let removed: Vec<Arc<MssqlSessionSlot>> = {
-            let mut slots = self.slots.lock().expect("mssql session pool mutex");
-            slots.drain().map(|(_, s)| s).collect()
+    fn close(self) {
+        let _ = self.wire.stream.sock().shutdown(Shutdown::Both);
+    }
+}
+
+struct MssqlBatchRows {
+    guarded: bool,
+}
+
+impl ServerRows<MssqlClient> for MssqlBatchRows {
+    fn next_row(&mut self, client: &mut MssqlClient) -> Result<Option<Value>, SqlDriverError> {
+        let row = loop {
+            match client.advance() {
+                Ok(Step::Columns) => {}
+                Ok(Step::Row(row)) => return Ok(Some(row)),
+                Ok(Step::End) => break Ok(None),
+                Err(err) => break Err(err.into_query_error()),
+            }
         };
-        for slot in removed {
-            let mut state = slot.state.lock().expect("mssql slot mutex");
-            if let Some(c) = state.client.take() {
-                c.close();
-            }
-            if let Some(sock) = state.active_raw.take() {
-                let _ = sock.shutdown(Shutdown::Both);
-            }
+        if self.guarded && client.wire.healthy {
+            client.roll_back();
         }
+        row
     }
 
-    pub fn editor_name_context(&self, conn_id: &str) -> Option<Result<String, SqlDriverError>> {
-        let slot = {
-            let slots = self.slots.lock().expect("mssql session pool mutex");
-            slots.get(conn_id).cloned()?
-        };
-        let mut client = {
-            let mut state = slot.state.lock().expect("mssql slot mutex");
-            let deadline = Instant::now() + Duration::from_millis(200);
-            while state.busy {
-                let rem = deadline.saturating_duration_since(Instant::now());
-                if rem.is_zero() {
-                    return Some(Err(SqlDriverError::sql("Editor session busy.")));
-                }
-                let (next, _) = slot
-                    .ready
-                    .wait_timeout(state, rem.min(SESSION_WAIT_POLL))
-                    .expect("mssql slot condvar");
-                state = next;
-            }
-            let c = state.client.take()?;
-            if c.tx_descriptor == 0 && !c.is_idle_alive() {
-                c.close();
-                return None;
-            }
-            state.busy = true;
-            c
-        };
-        client.set_io_timeout(Some(Duration::from_secs(3)));
-        let res = client.name_context();
-        client.set_io_timeout(None);
-        {
-            let mut state = slot.state.lock().expect("mssql slot mutex");
-            if client.is_healthy() {
-                state.client = Some(client);
-            } else {
-                client.close();
-            }
-            state.busy = false;
-            slot.ready.notify_all();
+    fn close(&mut self, client: &mut MssqlClient) {
+        if !client.wire.reply_is_read() && !client.wire.attention_sent {
+            let _ = client.wire.send_attention();
         }
-        Some(res)
-    }
-
-    fn acquire(
-        &self,
-        session_id: &str,
-        config: &MssqlConnectConfig,
-        control: &RunControl,
-    ) -> Result<MssqlSessionLease, SqlDriverError> {
-        let slot = self.slot_for(session_id);
-        let fp = config.fingerprint();
-        let existing = {
-            let mut state = slot.state.lock().expect("mssql slot mutex");
-            while state.busy {
-                control.check()?;
-                let (next, _) = slot
-                    .ready
-                    .wait_timeout(state, SESSION_WAIT_POLL)
-                    .expect("mssql slot condvar");
-                state = next;
-            }
-            control.check()?;
-            state.busy = true;
-            if state.fingerprint == fp
-                && state
-                    .client
-                    .as_ref()
-                    .is_some_and(|c| c.is_healthy() && (c.tx_descriptor != 0 || c.is_idle_alive()))
-            {
-                state.client.take()
-            } else {
-                if let Some(old) = state.client.take() {
-                    old.close();
-                }
-                state.fingerprint = fp;
-                None
-            }
-        };
-
-        let client = match existing {
-            Some(c) => c,
-            None => match MssqlClient::connect(config) {
-                Ok(c) => c,
-                Err(err) => {
-                    let mut state = slot.state.lock().expect("mssql slot mutex");
-                    state.busy = false;
-                    slot.ready.notify_all();
-                    return Err(err);
-                }
-            },
-        };
-
-        {
-            let mut state = slot.state.lock().expect("mssql slot mutex");
-            state.active_raw = client.raw_socket_clone();
+        client.settle_cancel();
+        if self.guarded && client.wire.healthy {
+            client.roll_back();
         }
-        Ok(MssqlSessionLease {
-            slot,
-            client: Some(client),
-            hook_active: Arc::new(AtomicBool::new(false)),
-            alive: true,
-        })
     }
+}
 
+pub type MssqlSessionPool = SessionPool<MssqlClient>;
+
+impl SessionPool<MssqlClient> {
     pub fn run_query(
         &self,
         session_id: &str,
-        config: &MssqlConnectConfig,
+        config: &SocketConfig,
         sql: &str,
         host_read_write: bool,
         control: &RunControl,
     ) -> Result<HttpQueryResult, SqlDriverError> {
-        let mut lease = self.acquire(session_id, config, control)?;
-        let hook_active = Arc::clone(&lease.hook_active);
-        hook_active.store(true, Ordering::SeqCst);
-        let encrypted = lease.client_mut().is_encrypted();
-        if let Some(mut sock) = lease.client_mut().raw_socket_clone() {
-            let active = Arc::clone(&hook_active);
-            control.set_cancel_hook(Box::new(move || {
-                if !active.load(Ordering::SeqCst) {
-                    return;
-                }
-                if !encrypted {
-                    let attention: [u8; 8] = [PKT_ATTENTION, 0x01, 0x00, 0x08, 0, 0, 1, 0];
-                    let _ = sock.write_all(&attention);
-                    let _ = sock.flush();
-                    for _ in 0..25 {
-                        if !active.load(Ordering::SeqCst) {
-                            return;
-                        }
-                        std::thread::sleep(Duration::from_millis(10));
-                    }
-                    if active.load(Ordering::SeqCst) {
-                        let _ = sock.shutdown(Shutdown::Both);
-                    }
-                } else {
-                    let _ = sock.shutdown(Shutdown::Both);
-                }
-            }));
-        }
-
-        let started = Instant::now();
-        let trimmed = sql.trim_start();
-        if let Some(rest) = strip_explain_prefix(trimmed) {
-            let res = lease.client_mut().showplan(rest);
-            control.clear_cancel_hook();
-            hook_active.store(false, Ordering::SeqCst);
-            if let Err(stop_err) = control.check() {
-                lease.alive = false;
-                if res.is_err() {
-                    return Err(stop_err);
-                }
+        self.run(session_id, config, control, |client| {
+            if let Some(statement) = strip_explain_prefix(sql.trim_start()) {
+                return client.explain(statement);
             }
-            let rows = res?;
-            let execute_ms = started.elapsed().as_secs_f64() * 1000.0;
-            let columns: Vec<Value> = rows
-                .first()
-                .and_then(Value::as_object)
-                .map(|obj| {
-                    obj.iter()
-                        .map(|(k, v)| {
-                            json!({
-                                "name": k,
-                                "type": if v.is_number() { "DOUBLE" } else { "VARCHAR" },
-                            })
-                        })
-                        .collect()
-                })
-                .unwrap_or_default();
-            return Ok(HttpQueryResult {
-                columns,
-                rows: Box::new(rows.into_iter().map(Ok)),
-                streamed: false,
-                affected_rows: None,
-                execute_ms,
-            });
-        }
-
-        let guarded = config.read_only && !host_read_write;
-        if guarded && let Err(err) = lease.client_mut().exec_batch("BEGIN TRANSACTION") {
-            control.clear_cancel_hook();
-            hook_active.store(false, Ordering::SeqCst);
-            if control.check().is_err() {
-                lease.alive = false;
+            let guarded = config.read_only && !host_read_write;
+            if guarded {
+                client.exec_batch("BEGIN TRANSACTION")?;
             }
-            return Err(err);
-        }
-        let outcome = lease.client_mut().start_batch_stream(sql);
-        control.clear_cancel_hook();
-        hook_active.store(false, Ordering::SeqCst);
-        let start = match outcome {
-            Ok(s) => s,
-            Err(err) => {
-                if let Err(stop_err) = control.check() {
-                    lease.alive = false;
-                    return Err(stop_err);
-                }
-                if guarded
-                    && lease.client_mut().is_healthy()
-                    && lease
-                        .client_mut()
-                        .exec_batch("IF @@TRANCOUNT > 0 ROLLBACK")
-                        .is_err()
-                {
-                    lease.client_mut().healthy = false;
-                }
-                return Err(err);
+            let started = client.start_batch(sql);
+            if guarded && !matches!(started, Ok(Step::Columns)) && client.wire.healthy {
+                client.roll_back();
             }
-        };
-        let execute_ms = started.elapsed().as_secs_f64() * 1000.0;
-        match start {
-            MssqlBatchStart::Finished { affected_rows } => {
-                if control.check().is_err() {
-                    lease.alive = false;
-                } else if guarded
-                    && lease.client_mut().is_healthy()
-                    && lease
-                        .client_mut()
-                        .exec_batch("IF @@TRANCOUNT > 0 ROLLBACK")
-                        .is_err()
-                {
-                    lease.client_mut().healthy = false;
-                }
-                Ok(HttpQueryResult {
+            Ok(match started? {
+                Step::Columns => Started::Rows {
+                    columns: std::mem::take(&mut client.reply.columns),
+                    rows: MssqlBatchRows { guarded },
+                },
+                Step::Row(_) | Step::End => Started::Whole {
                     columns: Vec::new(),
-                    rows: Box::new(std::iter::empty()),
-                    streamed: false,
-                    affected_rows,
-                    execute_ms,
-                })
-            }
-            MssqlBatchStart::Rows { columns, state } => {
-                let iter: HttpRows = Box::new(MssqlStreamRows {
-                    lease,
-                    state,
-                    done: false,
-                    guarded,
-                });
-                Ok(HttpQueryResult {
-                    columns,
-                    rows: iter,
-                    streamed: true,
-                    affected_rows: None,
-                    execute_ms,
-                })
-            }
+                    rows: Vec::new(),
+                    affected_rows: Some(client.reply.affected_rows),
+                },
+            })
+        })
+    }
+}
+
+impl MssqlClient {
+    fn start_batch(&mut self, sql: &str) -> Result<Step, SqlDriverError> {
+        // The stop came during the transaction this statement would run in.
+        self.settle_cancel();
+        if self.wire.stopped {
+            return Err(SqlDriverError::cancelled("Query cancelled"));
         }
+        self.send_batch(sql)?;
+        self.advance().map_err(MssqlExecError::into_query_error)
+    }
+
+    fn explain(&mut self, statement: &str) -> Result<Started<MssqlBatchRows>, SqlDriverError> {
+        let rows = self.showplan(statement)?;
+        let columns = rows
+            .first()
+            .and_then(Value::as_object)
+            .map(|row| {
+                row.iter()
+                    .map(|(name, value)| {
+                        let kind = if value.is_number() {
+                            "DOUBLE"
+                        } else {
+                            "VARCHAR"
+                        };
+                        json!({ "name": name, "type": kind })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        Ok(Started::Whole {
+            columns,
+            rows,
+            affected_rows: None,
+        })
     }
 }
 
@@ -1926,8 +1560,8 @@ fn write_tds_message_io<W: Write>(
             0,
         ];
         *packet_id = packet_id.wrapping_add(1);
-        w.write_all(&hdr)?;
-        w.write_all(chunk)?;
+        // One write, so one TLS record: SQL Server drops the session if a packet is split.
+        w.write_all(&[&hdr[..], chunk].concat())?;
         offset = end;
         if is_last {
             break;
@@ -2060,7 +1694,7 @@ fn obfuscate_tds_password(pw: &str) -> Vec<u8> {
         .collect()
 }
 
-fn build_login7_packet(config: &MssqlConnectConfig) -> Vec<u8> {
+fn build_login7_packet(config: &SocketConfig) -> Vec<u8> {
     let host_bytes = encode_utf16le("lingua");
     let user_bytes = encode_utf16le(config.user.as_deref().unwrap_or(""));
     let pw_bytes = obfuscate_tds_password(config.password.as_deref().unwrap_or(""));
@@ -2189,91 +1823,81 @@ impl TdsReadSource for SliceSource<'_> {
     }
 }
 
-struct PacketSource<'a> {
-    stream: &'a mut MssqlStream,
-    buf: &'a mut Vec<u8>,
-    pos: &'a mut usize,
-    eom: &'a mut bool,
-    healthy: &'a mut bool,
-}
-
-impl TdsReadSource for PacketSource<'_> {
+impl TdsReadSource for &mut Wire {
     fn ensure(&mut self, n: usize) -> Result<bool, SqlDriverError> {
-        while self.buf.len().saturating_sub(*self.pos) < n {
-            if *self.eom {
+        while self.buf.len() - self.pos < n {
+            if self.eom {
                 return Ok(false);
             }
-            if *self.pos >= TDS_PACKET_SIZE {
-                self.buf.drain(..*self.pos);
-                *self.pos = 0;
+            if self.pos >= TDS_PACKET_SIZE {
+                self.buf.drain(..self.pos);
+                self.pos = 0;
             }
+            self.look_for_stop()?;
             let mut hdr = [0u8; 8];
-            if let Err(e) = self.stream.read_exact(&mut hdr) {
-                *self.healthy = false;
-                return Err(classify_io_error(&e));
-            }
-            let status = hdr[1];
-            let len = u16::from_be_bytes([hdr[2], hdr[3]]) as usize;
-            if len < 8 {
-                *self.healthy = false;
+            self.read_full(&mut hdr)?;
+            let len = usize::from(u16::from_be_bytes([hdr[2], hdr[3]]));
+            let Some(body_len) = len.checked_sub(8) else {
+                self.healthy = false;
                 return Err(SqlDriverError::connect(
                     "server",
                     "unknown",
                     format!("Invalid TDS packet length ({len})."),
                 ));
+            };
+            if self.buf.len() - self.pos + body_len > MAX_TDS_MESSAGE_BYTES {
+                self.healthy = false;
+                return Err(response_too_large());
             }
-            let body_len = len - 8;
-            let unconsumed = self.buf.len().saturating_sub(*self.pos);
-            if unconsumed.saturating_add(body_len) > MAX_TDS_MESSAGE_BYTES {
-                *self.healthy = false;
-                return Err(SqlDriverError::sql(format!(
-                    "A SQL Server response exceeded the {} MB limit.",
-                    MAX_TDS_MESSAGE_BYTES / (1024 * 1024)
-                )));
-            }
-            let start = self.buf.len();
-            self.buf.resize(start + body_len, 0);
-            if body_len > 0
-                && let Err(e) = self.stream.read_exact(&mut self.buf[start..])
-            {
-                *self.healthy = false;
-                return Err(classify_io_error(&e));
-            }
-            if (status & 0x01) != 0 {
-                *self.eom = true;
-            }
+            let mut body = vec![0u8; body_len];
+            self.read_full(&mut body)?;
+            self.buf.extend_from_slice(&body);
+            self.reply_bytes = self.reply_bytes.saturating_add(body_len);
+            self.eom = hdr[1] & 0x01 != 0;
         }
         Ok(true)
     }
 
     fn peek(&self) -> &[u8] {
-        &self.buf[*self.pos..]
+        &self.buf[self.pos..]
     }
 
     fn consume(&mut self, n: usize) {
-        *self.pos += n;
+        self.pos += n;
     }
 }
 
 struct TokenCursor<S> {
     src: S,
+    /// Bytes the large values of the current row may still take.
+    large_left: usize,
 }
 
 impl<'a> TokenCursor<SliceSource<'a>> {
     fn new(data: &'a [u8]) -> Self {
-        Self {
-            src: SliceSource { data, pos: 0 },
-        }
-    }
-
-    fn read_rest(&mut self) -> Vec<u8> {
-        let rest = self.src.peek().to_vec();
-        self.src.consume(rest.len());
-        rest
+        Self::over(SliceSource { data, pos: 0 })
     }
 }
 
 impl<S: TdsReadSource> TokenCursor<S> {
+    fn over(src: S) -> Self {
+        Self {
+            src,
+            large_left: MAX_TDS_MESSAGE_BYTES,
+        }
+    }
+
+    /// Counts a large value against its row before it is read, so memory stays bounded.
+    fn take_large(&mut self, n: usize) -> Result<(), SqlDriverError> {
+        self.large_left = self.large_left.checked_sub(n).ok_or_else(|| {
+            SqlDriverError::sql(format!(
+                "A SQL Server row exceeded the {} MB limit.",
+                MAX_TDS_MESSAGE_BYTES / (1024 * 1024)
+            ))
+        })?;
+        Ok(())
+    }
+
     fn next_u8_res(&mut self) -> Result<Option<u8>, SqlDriverError> {
         if !self.src.ensure(1)? {
             return Ok(None);
@@ -2486,6 +2110,15 @@ impl<S: TdsReadSource> TokenCursor<S> {
                 }
                 max_len = 0xFFFF;
             }
+            // CLR types such as geometry: size, database, schema, type and assembly names
+            0xF0 => {
+                let _ = self.read_u16_le()?;
+                for _ in 0..3 {
+                    let _ = self.read_b_varchar()?;
+                }
+                let _ = self.read_us_varchar()?;
+                max_len = 0xFFFF;
+            }
             // Legacy Text / NText / Image
             0x22 | 0x23 | 0x63 => {
                 max_len = self.read_u32_le()?;
@@ -2568,6 +2201,7 @@ impl<S: TdsReadSource> TokenCursor<S> {
         } else {
             Vec::new()
         };
+        self.large_left = MAX_TDS_MESSAGE_BYTES;
         let mut vals = Vec::with_capacity(cols.len());
         for (idx, col) in cols.iter().enumerate() {
             if nbc && (null_bitmap[idx / 8] & (1 << (idx % 8))) != 0 {
@@ -2590,6 +2224,7 @@ impl<S: TdsReadSource> TokenCursor<S> {
             if chunk_len == 0 {
                 break;
             }
+            self.take_large(chunk_len)?;
             out.extend_from_slice(&self.read_slice(chunk_len)?);
         }
         Ok(Some(out))
@@ -2762,7 +2397,7 @@ impl<S: TdsReadSource> TokenCursor<S> {
                     let d2 = u16::from_le_bytes([g[4], g[5]]);
                     let d3 = u16::from_le_bytes([g[6], g[7]]);
                     Ok(Value::String(format!(
-                        "{d1:08x}-{d2:04x}-{d3:04x}-{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
+                        "{d1:08X}-{d2:04X}-{d3:04X}-{:02X}{:02X}-{:02X}{:02X}{:02X}{:02X}{:02X}{:02X}",
                         g[8], g[9], g[10], g[11], g[12], g[13], g[14], g[15]
                     )))
                 } else {
@@ -2867,7 +2502,7 @@ impl<S: TdsReadSource> TokenCursor<S> {
                     .collect();
                 Ok(Value::String(String::from_utf16_lossy(&units)))
             }
-            // Non-Unicode strings (VarChar / Char): UTF-8 when fUTF8 collation flag is set, else CP1252.
+            // Non-Unicode strings (VarChar / Char): in the code page of the collation.
             0xA7 | 0xAF => {
                 let bytes = if col.max_len == 0xFFFF {
                     match self.read_plp()? {
@@ -2881,10 +2516,10 @@ impl<S: TdsReadSource> TokenCursor<S> {
                     }
                     self.read_slice(len as usize)?.to_vec()
                 };
-                Ok(Value::String(decode_tds_varchar(&bytes, &col.collation)))
+                Ok(Value::String(decode_tds_varchar(&bytes, &col.collation)?))
             }
-            // Binary (VarBinary / Binary)
-            0xA5 | 0xAD => {
+            // Binary (VarBinary / Binary / CLR types)
+            0xA5 | 0xAD | 0xF0 => {
                 let bytes = if col.max_len == 0xFFFF {
                     match self.read_plp()? {
                         None => return Ok(Value::Null),
@@ -2907,6 +2542,7 @@ impl<S: TdsReadSource> TokenCursor<S> {
                 }
                 self.skip(ptr_len + 8)?; // textptr + timestamp
                 let data_len = self.read_u32_le()? as usize;
+                self.take_large(data_len)?;
                 let raw = self.read_slice(data_len)?;
                 if col.type_id == 0x22 {
                     Ok(Value::String(base64_encode(&raw)))
@@ -2919,7 +2555,7 @@ impl<S: TdsReadSource> TokenCursor<S> {
                         .collect();
                     Ok(Value::String(String::from_utf16_lossy(&units)))
                 } else {
-                    Ok(Value::String(decode_tds_varchar(&raw, &col.collation)))
+                    Ok(Value::String(decode_tds_varchar(&raw, &col.collation)?))
                 }
             }
             other => Err(SqlDriverError::sql(format!(
@@ -2935,149 +2571,128 @@ impl<S: TdsReadSource> TokenCursor<S> {
         }
         let body = self.read_slice(total_len)?;
         let mut sub = TokenCursor::new(&body);
-        let base_type = sub.read_u8()?;
-        let prop_bytes = sub.read_u8()? as usize;
+        let type_id = sub.read_u8()?;
+        let prop_bytes = usize::from(sub.read_u8()?);
         let props = sub.read_slice(prop_bytes)?;
-        let value_bytes = sub.read_rest();
+        let value = &body[2 + prop_bytes..];
 
         let mut collation = DEFAULT_COLLATION;
-        let mut scale = 0u8;
-        match base_type {
-            0x30 => Ok(value_bytes
-                .first()
-                .map(|&b| json!(b))
-                .unwrap_or(Value::Null)),
-            0x32 => Ok(value_bytes
-                .first()
-                .map(|&b| Value::Bool(b != 0))
-                .unwrap_or(Value::Null)),
-            0x34 => {
-                if value_bytes.len() < 2 {
-                    return Ok(Value::Null);
-                }
-                Ok(json!(i16::from_le_bytes([value_bytes[0], value_bytes[1]])))
-            }
-            0x38 => {
-                if value_bytes.len() < 4 {
-                    return Ok(Value::Null);
-                }
-                Ok(json!(i32::from_le_bytes([
-                    value_bytes[0],
-                    value_bytes[1],
-                    value_bytes[2],
-                    value_bytes[3]
-                ])))
-            }
-            0x7F => {
-                if value_bytes.len() < 8 {
-                    return Ok(Value::Null);
-                }
-                let mut b = [0u8; 8];
-                b.copy_from_slice(&value_bytes[..8]);
-                Ok(Value::String(i64::from_le_bytes(b).to_string()))
-            }
-            0x3B => {
-                if value_bytes.len() < 4 {
-                    return Ok(Value::Null);
-                }
-                let f = f32::from_le_bytes([
-                    value_bytes[0],
-                    value_bytes[1],
-                    value_bytes[2],
-                    value_bytes[3],
-                ]);
-                Ok(Number::from_f64(f64::from(f))
-                    .map(Value::Number)
-                    .unwrap_or(Value::Null))
-            }
-            0x3E => {
-                if value_bytes.len() < 8 {
-                    return Ok(Value::Null);
-                }
-                let mut b = [0u8; 8];
-                b.copy_from_slice(&value_bytes[..8]);
-                let f = f64::from_le_bytes(b);
-                Ok(Number::from_f64(f)
-                    .map(Value::Number)
-                    .unwrap_or(Value::Null))
-            }
-            0x6A | 0x6C => {
-                if props.len() >= 2 {
-                    scale = props[1];
-                }
-                if value_bytes.is_empty() {
-                    return Ok(Value::Null);
-                }
-                let positive = value_bytes[0] != 0;
-                let mut mag = 0u128;
-                for (i, &b) in value_bytes[1..].iter().enumerate().take(16) {
-                    mag |= u128::from(b) << (i * 8);
-                }
-                Ok(Value::String(format_u128_decimal(positive, mag, scale)))
-            }
-            0xE7 | 0xEF => {
-                let units: Vec<u16> = value_bytes
-                    .as_chunks::<2>()
-                    .0
-                    .iter()
-                    .map(|c| u16::from_le_bytes(*c))
-                    .collect();
-                Ok(Value::String(String::from_utf16_lossy(&units)))
-            }
-            0xA7 | 0xAF => {
-                if props.len() >= 5 {
-                    collation.copy_from_slice(&props[..5]);
-                }
-                Ok(Value::String(decode_tds_varchar(&value_bytes, &collation)))
-            }
-            0xA5 | 0xAD => Ok(Value::String(base64_encode(&value_bytes))),
-            _ => {
-                let mut wrapped = Vec::with_capacity(1 + value_bytes.len());
-                wrapped.push(value_bytes.len().min(255) as u8);
-                wrapped.extend_from_slice(&value_bytes);
-                let mut inner = TokenCursor::new(&wrapped);
-                let meta = MssqlColMeta {
-                    name: String::new(),
-                    type_id: base_type,
-                    max_len: value_bytes.len() as u32,
-                    scale: props.first().copied().unwrap_or(0),
-                    collation,
-                    grid_type: tds_grid_type(base_type, value_bytes.len() as u32, 0, scale),
-                };
-                inner
-                    .read_cell(&meta)
-                    .or_else(|_| Ok(Value::String(base64_encode(&value_bytes))))
-            }
+        if matches!(type_id, 0xA7 | 0xAF | 0xE7 | 0xEF)
+            && let Some(first) = props.first_chunk()
+        {
+            collation = *first;
         }
+        let scale = match type_id {
+            0x6A | 0x6C => props.get(1),
+            _ => props.first(),
+        };
+        // The same bytes as in a column of that type, which adds a length where it varies.
+        let mut cell = match type_id {
+            0x30 | 0x32 | 0x34 | 0x38 | 0x3A..=0x3E | 0x7A | 0x7F => Vec::new(),
+            0xA5 | 0xAD | 0xA7 | 0xAF | 0xE7 | 0xEF => (value.len() as u16).to_le_bytes().to_vec(),
+            _ => vec![value.len() as u8],
+        };
+        cell.extend_from_slice(value);
+        TokenCursor::new(&cell).read_cell(&MssqlColMeta {
+            name: String::new(),
+            type_id,
+            max_len: value.len() as u32,
+            scale: scale.copied().unwrap_or(0),
+            collation,
+            grid_type: String::new(),
+        })
     }
 }
 
-fn decode_tds_varchar(bytes: &[u8], collation: &[u8; 5]) -> String {
-    // MS-TDS collation flags: bit 26 (0x0400_0000) in the first 4 bytes is fUTF8.
-    let lcid_flags = u32::from_le_bytes([collation[0], collation[1], collation[2], collation[3]]);
-    if (lcid_flags & (1 << 26)) != 0 {
-        return String::from_utf8_lossy(bytes).into_owned();
-    }
-    decode_cp1252(bytes)
+/// The code page a collation stores `varchar` in, from its sort id or else its language.
+fn collation_encoding(collation: &[u8; 5]) -> Option<&'static Encoding> {
+    let [lang_low, lang_high, _, _, sort_id] = *collation;
+    Some(match sort_id {
+        51..=54 | 183..=186 => WINDOWS_1252,
+        80..=96 => WINDOWS_1250,
+        104..=108 => WINDOWS_1251,
+        112..=114 | 120..=122 | 124 => WINDOWS_1253,
+        128..=130 => WINDOWS_1254,
+        136..=138 => WINDOWS_1255,
+        144..=146 => WINDOWS_1256,
+        152..=160 => WINDOWS_1257,
+        0 => match u16::from_le_bytes([lang_low, lang_high]) {
+            0x0401 | 0x0420 | 0x0429 | 0x0480 | 0x048C => WINDOWS_1256,
+            0x0404 | 0x0C04 | 0x1404 => BIG5,
+            0x0405
+            | 0x040E
+            | 0x0415
+            | 0x0418
+            | 0x041A..=0x041C
+            | 0x0424
+            | 0x0442
+            | 0x081A
+            | 0x141A => WINDOWS_1250,
+            0x0406
+            | 0x0407
+            | 0x0409..=0x040C
+            | 0x040F
+            | 0x0414
+            | 0x0417
+            | 0x042E
+            | 0x0437
+            | 0x043B
+            | 0x0452
+            | 0x0462
+            | 0x047A
+            | 0x047C
+            | 0x047E
+            | 0x0483
+            | 0x083B
+            | 0x085F
+            | 0x0C0A => WINDOWS_1252,
+            0x0408 => WINDOWS_1253,
+            0x040D => WINDOWS_1255,
+            0x0411 => SHIFT_JIS,
+            0x0412 => EUC_KR,
+            0x0419 | 0x0422 | 0x042F | 0x043F | 0x0444 | 0x046D | 0x0485 | 0x082C | 0x0C1A
+            | 0x201A => WINDOWS_1251,
+            0x041E => WINDOWS_874,
+            0x041F | 0x042C | 0x0443 => WINDOWS_1254,
+            0x0425..=0x0427 => WINDOWS_1257,
+            0x042A => WINDOWS_1258,
+            0x0804 => GBK,
+            _ => return None,
+        },
+        _ => return None,
+    })
 }
 
-fn decode_cp1252(bytes: &[u8]) -> String {
-    const HIGH: [char; 32] = [
-        '\u{20AC}', '\u{FFFD}', '\u{201A}', '\u{0192}', '\u{201E}', '\u{2026}', '\u{2020}',
-        '\u{2021}', '\u{02C6}', '\u{2030}', '\u{0160}', '\u{2039}', '\u{0152}', '\u{FFFD}',
-        '\u{017D}', '\u{FFFD}', '\u{FFFD}', '\u{2018}', '\u{2019}', '\u{201C}', '\u{201D}',
-        '\u{2022}', '\u{2013}', '\u{2014}', '\u{02DC}', '\u{2122}', '\u{0161}', '\u{203A}',
-        '\u{0153}', '\u{FFFD}', '\u{017E}', '\u{0178}',
-    ];
-    let mut out = String::with_capacity(bytes.len());
-    for &b in bytes {
-        match b {
-            0x00..=0x7F => out.push(b as char),
-            0x80..=0x9F => out.push(HIGH[(b - 0x80) as usize]),
-            0xA0..=0xFF => out.push(char::from(b)),
-        }
+/// Bytes 0x80 to 0xFF of the two DOS code pages, which the Encoding Standard leaves out.
+#[rustfmt::skip]
+const CP437_HIGH: &str = "ÇüéâäàåçêëèïîìÄÅÉæÆôöòûùÿÖÜ¢£¥₧ƒáíóúñÑªº¿⌐¬½¼¡«»░▒▓│┤╡╢╖╕╣║╗╝╜╛┐└┴┬├─┼╞╟╚╔╩╦╠═╬╧╨╤╥╙╘╒╓╫╪┘┌█▄▌▐▀αßΓπΣσµτΦΘΩδ∞φε∩≡±≥≤⌠⌡÷≈°∙·√ⁿ²■\u{a0}";
+#[rustfmt::skip]
+const CP850_HIGH: &str = "ÇüéâäàåçêëèïîìÄÅÉæÆôöòûùÿÖÜø£Ø×ƒáíóúñÑªº¿®¬½¼¡«»░▒▓│┤ÁÂÀ©╣║╗╝¢¥┐└┴┬├─┼ãÃ╚╔╩╦╠═╬¤ðÐÊËÈıÍÎÏ┘┌█▄¦Ì▀ÓßÔÒõÕµþÞÚÛÙýÝ¯´\u{ad}±‗¾¶§÷¸°¨·¹³²■\u{a0}";
+
+fn decode_tds_varchar(bytes: &[u8], collation: &[u8; 5]) -> Result<String, SqlDriverError> {
+    // fUTF8 is bit 26 of the collation.
+    if bytes.is_ascii() || collation[3] & 0x04 != 0 {
+        return Ok(String::from_utf8_lossy(bytes).into_owned());
     }
-    out
+    let dos = match collation[4] {
+        30..=34 => Some(CP437_HIGH),
+        40..=44 | 49 | 55..=61 => Some(CP850_HIGH),
+        _ => None,
+    };
+    if let Some(high) = dos {
+        let high: Vec<char> = high.chars().collect();
+        let decode = |&b: &u8| match b.checked_sub(0x80) {
+            Some(i) => high[usize::from(i)],
+            None => char::from(b),
+        };
+        return Ok(bytes.iter().map(decode).collect());
+    }
+    let encoding = collation_encoding(collation).ok_or_else(|| {
+        SqlDriverError::sql(
+            "A text column uses a collation whose code page is not supported. Cast it to nvarchar to read it.",
+        )
+    })?;
+    Ok(encoding.decode_without_bom_handling(bytes).0.into_owned())
 }
 
 pub fn tds_grid_type(type_id: u8, max_len: u32, precision: u8, scale: u8) -> String {
@@ -3128,6 +2743,8 @@ pub fn tds_grid_type(type_id: u8, max_len: u32, precision: u8, scale: u8) -> Str
         0x24 => "UUID".into(),
         0xA5 | 0xAD | 0x22 => "BLOB".into(),
         0xF1 => "XML".into(),
+        0x62 => "VARIANT".into(),
+        0xF0 => "UDT".into(),
         _ => "VARCHAR".into(),
     }
 }
@@ -3197,45 +2814,15 @@ fn civil_from_days_since_0001(days: i64) -> (i64, i64, i64) {
     (year, m, d)
 }
 
-fn classify_io_error(err: &io::Error) -> SqlDriverError {
-    if matches!(
-        err.kind(),
-        io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock
-    ) {
-        let mut e = SqlDriverError::connect("tcp", "unreachable", err.to_string());
-        e.timed_out = true;
-        return e;
-    }
-    if matches!(
-        err.kind(),
-        io::ErrorKind::ConnectionRefused
-            | io::ErrorKind::HostUnreachable
-            | io::ErrorKind::NetworkUnreachable
-            | io::ErrorKind::ConnectionReset
-            | io::ErrorKind::UnexpectedEof
-            | io::ErrorKind::BrokenPipe
-    ) {
-        SqlDriverError::connect("tcp", "unreachable", err.to_string())
-    } else {
-        SqlDriverError::connect("server", "unknown", err.to_string())
-    }
-}
-
-fn driver_to_edit_err(err: SqlDriverError) -> SqlEditError {
-    SqlEditError {
-        message: err.message,
-        fix: err.fix,
-        edit: None,
-    }
-}
-
 #[cfg(test)]
 pub(crate) mod tests {
+    use std::net::SocketAddr;
     use std::net::TcpListener;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::thread;
 
     use super::*;
+    use rustls::StreamOwned;
 
     fn push_b_varchar(buf: &mut Vec<u8>, s: &str) {
         let u = encode_utf16le(s);
@@ -3589,8 +3176,8 @@ pub(crate) mod tests {
         }
     }
 
-    fn cfg(addr: SocketAddr, pw: &str, ssl_mode: &str) -> MssqlConnectConfig {
-        MssqlConnectConfig {
+    fn cfg(addr: SocketAddr, pw: &str, ssl_mode: &str) -> SocketConfig {
+        SocketConfig {
             host: "127.0.0.1".into(),
             port: addr.port(),
             addrs: vec![addr],
@@ -3915,7 +3502,7 @@ pub(crate) mod tests {
                 .unwrap();
             });
 
-            let c = MssqlConnectConfig {
+            let c = SocketConfig {
                 host: "mssql.local".into(),
                 port: addr.port(),
                 addrs: vec![addr],
@@ -4065,12 +3652,12 @@ pub(crate) mod tests {
 
         // 2. CP1252 vs UTF-8 collation on VARCHAR (0xA7).
         assert_eq!(
-            decode_tds_varchar(b"Caf\xe9 \x80 \xf1", &DEFAULT_COLLATION),
+            decode_tds_varchar(b"Caf\xe9 \x80 \xf1", &DEFAULT_COLLATION).unwrap(),
             "Café € ñ"
         );
         let utf8_col: [u8; 5] = [0x09, 0x04, 0xD0, 0x04, 0x34]; // bit 26 set
         assert_eq!(
-            decode_tds_varchar("Café € ñ".as_bytes(), &utf8_col),
+            decode_tds_varchar("Café € ñ".as_bytes(), &utf8_col).unwrap(),
             "Café € ñ"
         );
 
@@ -4214,7 +3801,7 @@ pub(crate) mod tests {
             .unwrap();
         });
         let mut client = MssqlClient::connect(&cfg(addr, "pw", "disable")).unwrap();
-        assert_eq!(client.max_packet_size, 512);
+        assert_eq!(client.wire.max_packet_size, 512);
         client.tx_descriptor = 0x1234;
         let err = client.exec_batch("EXEC p").unwrap_err();
         assert!(
@@ -4599,5 +4186,249 @@ pub(crate) mod tests {
         );
         idle_pool.stop_all();
         idle_srv.join().unwrap();
+    }
+
+    /// Signs in one client, then sends the packets of `replies` for each message it gets. Returns
+    /// the type of every message.
+    fn scripted_mssql(replies: Vec<Vec<Vec<u8>>>) -> (SocketAddr, thread::JoinHandle<Vec<u8>>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = thread::spawn(move || {
+            let (mut sock, _) = listener.accept().unwrap();
+            let mut id = 1;
+            let mut answer = |sock: &mut TcpStream, body: &[u8]| {
+                write_tds_message(sock, PKT_TABULAR_RESULT, body, &mut id, TDS_PACKET_SIZE)
+                    .unwrap();
+            };
+            read_tds_message_raw(&mut sock).unwrap();
+            answer(&mut sock, &build_prelogin_packet(ENCRYPT_NOT_SUP));
+            read_tds_message_raw(&mut sock).unwrap();
+            answer(&mut sock, &[tok_loginack(), tok_done(0, 0)].concat());
+            let mut kinds = Vec::new();
+            for reply in replies {
+                kinds.push(read_tds_message_raw(&mut sock).unwrap().0);
+                for body in reply {
+                    answer(&mut sock, &body);
+                }
+            }
+            let _ = sock.read(&mut [0; 1]);
+            kinds
+        });
+        (addr, server)
+    }
+
+    fn sign_in(addr: SocketAddr) -> MssqlClient {
+        MssqlClient::connect(&cfg(addr, "pw", "disable")).unwrap()
+    }
+
+    #[test]
+    fn every_packet_goes_out_in_one_write() {
+        struct Writes(Vec<usize>);
+        impl Write for Writes {
+            fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+                self.0.push(buf.len());
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        let mut writes = Writes(Vec::new());
+        write_tds_message_io(&mut writes, PKT_SQL_BATCH, &[0; 600], &mut 1, 512).unwrap();
+        assert_eq!(writes.0, [512, 104]);
+    }
+
+    #[test]
+    fn a_stop_sends_an_attention_and_keeps_the_session_in_step() {
+        // The interrupted statement ends first, and the ATTENTION is answered on its own.
+        let interrupted = vec![tok_done(DONE_ERROR, 0), tok_done(DONE_ATTN, 0)];
+        let next = [tok_done(DONE_COUNT, 2), tok_done(DONE_COUNT, 3)].concat();
+        let (addr, server) =
+            scripted_mssql(vec![vec![tok_done(0, 0)], vec![], interrupted, vec![next]]);
+        let pool = MssqlSessionPool::default();
+        let config = cfg(addr, "pw", "disable");
+        pool.run_query("s", &config, "sign in", false, &RunControl::new("s"))
+            .unwrap();
+        let control = Arc::new(RunControl::new("s"));
+        let stopper = Arc::clone(&control);
+        let stop = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(80));
+            stopper.cancel();
+        });
+        let run = pool.run_query("s", &config, "WAITFOR DELAY '1:00'", false, &control);
+        stop.join().unwrap();
+        assert!(run.err().unwrap().cancelled);
+
+        let sum = pool
+            .run_query("s", &config, "two updates", false, &RunControl::new("s"))
+            .unwrap();
+        assert_eq!(sum.affected_rows, Some(5));
+        pool.stop_all();
+        assert_eq!(
+            server.join().unwrap(),
+            [PKT_SQL_BATCH, PKT_SQL_BATCH, PKT_ATTENTION, PKT_SQL_BATCH]
+        );
+    }
+
+    #[test]
+    fn a_statement_that_ended_with_an_error_status_is_not_a_success() {
+        let (addr, server) = scripted_mssql(vec![vec![tok_done(DONE_ERROR, 0)]]);
+        let mut client = sign_in(addr);
+        assert!(client.exec_batch("x").is_err());
+        assert!(client.is_healthy());
+        client.close();
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn a_reply_that_cannot_be_read_ends_the_session() {
+        let (addr, server) = scripted_mssql(vec![vec![vec![0x42, 0, 0]]]);
+        let mut client = sign_in(addr);
+        assert!(client.start_batch("x").is_err());
+        assert!(!client.is_healthy());
+        client.close();
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn one_row_cannot_take_more_memory_than_a_reply() {
+        let mut row = vec![TOK_ROW];
+        for _ in 0..2 {
+            row.extend_from_slice(&0xFFFF_FFFF_FFFF_FFFE_u64.to_le_bytes());
+            row.extend_from_slice(&(MAX_TDS_MESSAGE_BYTES as u32 / 2 + 1).to_le_bytes());
+            row.resize(row.len() + MAX_TDS_MESSAGE_BYTES / 2 + 1, 0);
+            row.extend_from_slice(&0_u32.to_le_bytes());
+        }
+        let mut col = decode_col(0xA5);
+        col.max_len = 0xFFFF;
+        let err = TokenCursor::new(&row[1..])
+            .parse_row(&[col.clone(), col], false)
+            .unwrap_err();
+        assert!(err.message.contains("64 MB"), "{}", err.message);
+    }
+
+    fn decode_col(type_id: u8) -> MssqlColMeta {
+        MssqlColMeta {
+            name: "c".into(),
+            type_id,
+            max_len: 8000,
+            scale: 0,
+            collation: DEFAULT_COLLATION,
+            grid_type: String::new(),
+        }
+    }
+
+    #[test]
+    fn a_variant_reads_like_a_column_of_its_type() {
+        let variant = |type_id: u8, props: &[u8], value: &[u8]| {
+            let mut body = vec![type_id, props.len() as u8];
+            body.extend_from_slice(props);
+            body.extend_from_slice(value);
+            let mut cell = (body.len() as u32).to_le_bytes().to_vec();
+            cell.extend_from_slice(&body);
+            TokenCursor::new(&cell)
+                .read_cell(&decode_col(0x62))
+                .unwrap()
+        };
+        // smallmoney, money, datetime and smalldatetime have no length of their own.
+        assert_eq!(variant(0x7A, &[], &15_000_i32.to_le_bytes()), "1.5000");
+        let money = [0_i32.to_le_bytes(), 15_000_i32.to_le_bytes()].concat();
+        assert_eq!(variant(0x3C, &[], &money), "1.5000");
+        let datetime = [1_i32.to_le_bytes(), 300_i32.to_le_bytes()].concat();
+        assert_eq!(variant(0x3D, &[], &datetime), "1900-01-02 00:00:01.000");
+        assert_eq!(variant(0x3A, &[], &[1, 0, 2, 0]), "1900-01-02 00:02:00.000");
+        let cyrillic = [0x19, 0x04, 0, 0, 0, 10, 0];
+        assert_eq!(variant(0xA7, &cyrillic, &[0xE6]), "\u{436}");
+    }
+
+    #[test]
+    fn varchar_is_read_in_the_code_page_of_its_collation() {
+        let text = |lang: u16, sort_id: u8, bytes: &[u8]| {
+            let [low, high] = lang.to_le_bytes();
+            decode_tds_varchar(bytes, &[low, high, 0, 0, sort_id])
+        };
+        assert_eq!(text(0x0419, 0, &[0xE6]).unwrap(), "\u{436}");
+        assert_eq!(text(0x0411, 0, &[0x93, 0xFA]).unwrap(), "\u{65E5}");
+        assert_eq!(text(0x0409, 81, &[0xB3]).unwrap(), "\u{142}");
+        assert_eq!(text(0x0409, 30, &[0x81]).unwrap(), "\u{fc}");
+        assert_eq!(text(0x0409, 40, &[0xB5]).unwrap(), "\u{c1}");
+        assert_eq!(CP437_HIGH.chars().count(), 128);
+        assert_eq!(CP850_HIGH.chars().count(), 128);
+        // Never garbled text for a code page nobody knows.
+        assert_eq!(text(0x0439, 0, b"plain").unwrap(), "plain");
+        assert!(text(0x0439, 0, &[0xE6]).is_err());
+    }
+
+    #[test]
+    fn a_clr_column_shows_its_bytes_and_the_columns_after_it() {
+        let mut reply = vec![TOK_COLMETADATA, 2, 0];
+        reply.extend_from_slice(&[0, 0, 0, 0, 0, 0, 0xF0, 0xFF, 0xFF]);
+        for name in ["db", "sys", "geography"] {
+            push_b_varchar(&mut reply, name);
+        }
+        push_us_varchar(&mut reply, "assembly");
+        push_b_varchar(&mut reply, "g");
+        reply.extend_from_slice(&[0, 0, 0, 0, 0, 0, 0x38]);
+        push_b_varchar(&mut reply, "n");
+        reply.push(TOK_ROW);
+        reply.extend_from_slice(&2_u64.to_le_bytes());
+        reply.extend_from_slice(&2_u32.to_le_bytes());
+        reply.extend_from_slice(&[1, 2, 0, 0, 0, 0]);
+        reply.extend_from_slice(&7_i32.to_le_bytes());
+        reply.extend_from_slice(&tok_done(DONE_COUNT, 1));
+        let (addr, server) = scripted_mssql(vec![vec![reply]]);
+        let mut client = sign_in(addr);
+        let (columns, rows, _) = client.exec_batch("SELECT g, n").unwrap();
+        assert_eq!(columns[0]["type"], "UDT");
+        assert_eq!(rows, [json!({ "g": "AQI=", "n": 7 })]);
+        client.close();
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn an_idle_tls_session_with_unread_bytes_or_a_close_is_not_reused() {
+        const VERSIONS: &[&rustls::SupportedProtocolVersion] = &[&rustls::version::TLS13];
+        for after in ["nothing", "bytes", "close"] {
+            let (server_config, _, dir) =
+                make_self_signed_server_config("mssql.local", VERSIONS, 2);
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = listener.local_addr().unwrap();
+            let server = thread::spawn(move || {
+                let (tcp, _) = listener.accept().unwrap();
+                let conn = rustls::ServerConnection::new(server_config).unwrap();
+                let mut tls = StreamOwned::new(conn, tcp);
+                tls.read_exact(&mut [0; 1]).unwrap();
+                tls.write_all(b"x").unwrap();
+                match after {
+                    "bytes" => tls.write_all(b"z").unwrap(),
+                    "close" => tls.conn.send_close_notify(),
+                    _ => {}
+                }
+                tls.flush().unwrap();
+                let _ = tls.read(&mut [0; 1]);
+            });
+            let ssl = SslConfig {
+                mode: "require".into(),
+                ..Default::default()
+            };
+            let host = parse_host_for_tls("mssql.local").unwrap();
+            let tcp = TcpStream::connect(addr).unwrap();
+            let tls = PinnedTls::new(&host, &ssl)
+                .unwrap()
+                .wrap_stream(tcp)
+                .unwrap();
+            let mut client = SocketStream::Tls(Box::new(tls));
+            client.write_all(b"y").unwrap();
+            client.read_exact(&mut [0; 1]).unwrap();
+            thread::sleep(Duration::from_millis(60));
+            assert_eq!(
+                client.is_idle_alive(|_| false),
+                after == "nothing",
+                "{after}"
+            );
+            drop(client);
+            server.join().unwrap();
+            let _ = std::fs::remove_dir_all(dir);
+        }
     }
 }

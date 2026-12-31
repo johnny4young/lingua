@@ -2094,6 +2094,9 @@ pub struct RunControl {
     cancel_hook: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     cancelled: AtomicBool,
     timed_out: AtomicBool,
+    /// A socket engine sent the statement, so only its server knows how it ends.
+    sent: AtomicBool,
+    writes: AtomicBool,
     settled: Mutex<bool>,
     settled_cv: Condvar,
 }
@@ -2106,6 +2109,8 @@ impl RunControl {
             cancel_hook: Mutex::new(None),
             cancelled: AtomicBool::new(false),
             timed_out: AtomicBool::new(false),
+            sent: AtomicBool::new(false),
+            writes: AtomicBool::new(false),
             settled: Mutex::new(false),
             settled_cv: Condvar::new(),
         }
@@ -2139,10 +2144,6 @@ impl RunControl {
         }
     }
 
-    pub(crate) fn clear_cancel_hook(&self) {
-        *self.cancel_hook.lock().expect("run cancel hook") = None;
-    }
-
     /// Ends the timeout: the run has its first page, or was cancelled.
     fn settle(&self) {
         *self.settled.lock().expect("run settled") = true;
@@ -2173,6 +2174,46 @@ impl RunControl {
         } else {
             Ok(())
         }
+    }
+}
+
+impl RunControl {
+    /// Call before the first byte of the statement, with a cancel hook set that ends its read
+    /// within seconds: from here on a stop waits for the statement's own outcome.
+    pub(crate) fn begin_statement(&self) -> Result<(), SqlDriverError> {
+        // Marked before the check: a stop either prevents the statement or waits for it.
+        self.sent.store(true, Ordering::SeqCst);
+        self.check()
+    }
+
+    /// The run may write, so its rows are one read that ends when the server confirms them.
+    pub(crate) fn writes(&self) -> bool {
+        self.writes.load(Ordering::SeqCst)
+    }
+
+    fn was_sent(&self) -> bool {
+        self.sent.load(Ordering::SeqCst)
+    }
+
+    /// Why the run failed, as far as anyone can know it.
+    pub(crate) fn failure(&self, err: SqlDriverError) -> SqlDriverError {
+        let stopped = self.check().err();
+        if !self.was_sent() {
+            // A stop closes the connection, and the request then fails for that reason alone.
+            return stopped.unwrap_or(err);
+        }
+        if self.writes() && err.step.is_some() {
+            return SqlDriverError::connect(
+                "server",
+                err.fix.unwrap_or("unreachable"),
+                "The connection ended before the server confirmed this statement, so its changes may or may not be saved. Check the data before you run it again.",
+            );
+        }
+        stopped.unwrap_or(SqlDriverError {
+            cancelled: false,
+            timed_out: false,
+            ..err
+        })
     }
 }
 
@@ -2423,12 +2464,21 @@ struct HttpFirstPage {
 struct HttpRowPager {
     rows: crate::sql_http::HttpRows,
     pending: Option<Value>,
+    /// Rows kept of a write that returned more than fit in memory.
+    cut_at: Option<usize>,
 }
 
 impl HttpRowPager {
     fn page(&mut self, limit: usize, max_bytes: usize) -> Result<RowPage, SqlDriverError> {
         let mut next_row = || self.rows.next().transpose();
-        read_page(&mut next_row, &mut self.pending, limit, max_bytes)
+        let (rows, bytes, done) = read_page(&mut next_row, &mut self.pending, limit, max_bytes)?;
+        match self.cut_at {
+            // An error, so the rows kept never pass for the whole result.
+            Some(kept) if done && rows.is_empty() => {
+                Err(SqlDriverError::sql(left_out_message(kept)))
+            }
+            cut => Ok((rows, bytes, done && cut.is_none())),
+        }
     }
 
     /// Answers `fetch` until the rows end or the run is closed.
@@ -2504,6 +2554,7 @@ impl SqlRunManager {
     {
         let started = Instant::now();
         run.control.check()?;
+        run.control.writes.store(writes, Ordering::SeqCst);
         // Close any prior open cursor for the same runId or sessionId.
         {
             let mut state = self.state.lock().expect("sql run state mutex");
@@ -2530,7 +2581,16 @@ impl SqlRunManager {
                 let mut rows = HttpRowPager {
                     rows: answer.rows,
                     pending: None,
+                    cut_at: None,
                 };
+                // The server commits a write when its last row is read, so read them all first.
+                if writes && answer.streamed && control.was_sent() {
+                    let columns = answer.columns.len();
+                    let mut next_row = || rows.rows.next().transpose();
+                    let (kept, cut) = read_written_rows(&mut next_row, columns, MAX_WRITTEN_BYTES)?;
+                    rows.cut_at = cut.then_some(kept.len());
+                    rows.rows = Box::new(kept.into_iter().map(Ok));
+                }
                 let page = rows.page(MAX_RESULT_ROWS, MAX_RESULT_PREVIEW_BYTES)?;
                 let fetch_ms = answer
                     .streamed
@@ -2559,7 +2619,10 @@ impl SqlRunManager {
             match page_rx.recv_timeout(SESSION_WAIT_POLL) {
                 Ok(outcome) => break outcome,
                 Err(mpsc::RecvTimeoutError::Timeout) => {
-                    if let Err(stopped) = run.control.check() {
+                    // The stop is read first, so a statement sent since then is waited for.
+                    if let Err(stopped) = run.control.check()
+                        && !run.control.was_sent()
+                    {
                         break Err(stopped);
                     }
                 }
@@ -2571,8 +2634,11 @@ impl SqlRunManager {
             }
         };
         run.control.settle();
-        // A stop closes the connection, and the request then fails for that reason alone.
-        let first = outcome.map_err(|err| run.control.check().err().unwrap_or(err))?;
+        let first = outcome.map_err(|err| run.control.failure(err))?;
+        // Rows of a stopped read are partial news; a statement without rows did take effect.
+        if run.control.was_sent() && !writes && !first.columns.is_empty() {
+            run.control.check()?;
+        }
 
         let (page_rows, _bytes, done) = first.page;
         let has_more = !done;
@@ -3003,7 +3069,11 @@ fn serve_sqlite_run(
     let mut rows_iter = stmt.query([]).map_err(failed)?;
     // A write commits with its last row, so read them all before reporting any.
     let (written, cut) = if writes {
-        read_written_rows(&mut rows_iter, &col_names, MAX_WRITTEN_BYTES).map_err(failed)?
+        let mut next_row = || {
+            let row = rows_iter.next()?;
+            Ok(row.map(|row| sqlite_row_to_json(row, &col_names)))
+        };
+        read_written_rows(&mut next_row, col_names.len(), MAX_WRITTEN_BYTES).map_err(failed)?
     } else {
         (Vec::new(), false)
     };
@@ -3087,9 +3157,7 @@ fn serve_sqlite_run(
                             "rows": [],
                             "done": true,
                             "bytes": 0,
-                            "errorMessage": format!(
-                                "The statement ran in full, but only its first {kept} rows were kept."
-                            ),
+                            "errorMessage": left_out_message(kept),
                         }));
                         break;
                     }
@@ -3137,23 +3205,26 @@ fn sqlite_row_to_json(row: &rusqlite::Row<'_>, col_names: &[String]) -> Value {
     Value::Object(map)
 }
 
+fn left_out_message(kept: usize) -> String {
+    format!("The statement ran in full, but only its first {kept} rows were kept.")
+}
+
 /// Steps a write to its end and keeps its rows while they take up to about
 /// `max_bytes` of memory; true when some were left out.
-fn read_written_rows(
-    rows: &mut rusqlite::Rows<'_>,
-    col_names: &[String],
+fn read_written_rows<E>(
+    next_row: &mut dyn FnMut() -> Result<Option<Value>, E>,
+    columns: usize,
     max_bytes: usize,
-) -> rusqlite::Result<(Vec<Value>, bool)> {
+) -> Result<(Vec<Value>, bool), E> {
     let mut kept = Vec::new();
     let mut bytes = 0usize;
     let mut cut = false;
-    while let Some(row) = rows.next()? {
+    while let Some(row) = next_row()? {
         if cut {
             continue;
         }
-        let row = sqlite_row_to_json(row, col_names);
         let text = serde_json::to_string(&row).map_or(0, |s| s.len());
-        bytes = bytes.saturating_add(text + col_names.len() * CELL_OVERHEAD_BYTES);
+        bytes = bytes.saturating_add(text + columns * CELL_OVERHEAD_BYTES);
         cut = !kept.is_empty() && bytes > max_bytes;
         if !cut {
             kept.push(row);
@@ -3866,6 +3937,100 @@ mod tests {
         assert_eq!(run_http(true).unwrap()["status"], "too-large");
         assert!(run_http(false).unwrap_err().cancelled);
         assert!(mgr.state.lock().unwrap().open_runs.is_empty());
+    }
+
+    /// Runs a statement of a socket engine that is stopped once it was sent.
+    fn stopped_socket_run(
+        writes: bool,
+        columns: Vec<Value>,
+        failure: Option<SqlDriverError>,
+    ) -> Result<Value, SqlDriverError> {
+        let mgr = SqlRunManager::default();
+        let run = mgr.register("r", "c1");
+        let work = move |control: &RunControl| {
+            control.begin_statement()?;
+            control.cancel();
+            thread::sleep(SESSION_WAIT_POLL * 4);
+            match failure {
+                Some(err) => Err(err),
+                None => Ok(crate::sql_http::HttpQueryResult {
+                    columns,
+                    rows: Box::new(std::iter::empty()),
+                    streamed: false,
+                    affected_rows: Some(3),
+                    execute_ms: 0.0,
+                }),
+            }
+        };
+        mgr.execute_http_run(&run, "postgres", writes, 5_000, work)
+    }
+
+    #[test]
+    fn a_stopped_statement_reports_what_really_happened_to_it() {
+        // Finished before the stop reached it.
+        let written = stopped_socket_run(true, Vec::new(), None).unwrap();
+        assert_eq!(written["affectedRows"], 3);
+        assert!(stopped_socket_run(false, Vec::new(), None).is_ok());
+        let columns = vec![json!({ "name": "n", "type": "INTEGER" })];
+        assert!(
+            stopped_socket_run(false, columns, None)
+                .unwrap_err()
+                .cancelled
+        );
+
+        let by_server = || Some(SqlDriverError::sql("canceling statement"));
+        for writes in [true, false] {
+            let err = stopped_socket_run(writes, Vec::new(), by_server()).unwrap_err();
+            assert!(err.cancelled);
+        }
+        let lost = || Some(SqlDriverError::connect("tcp", "unreachable", "reset"));
+        let err = stopped_socket_run(true, Vec::new(), lost()).unwrap_err();
+        assert!(!err.cancelled && err.message.contains("may or may not be saved"));
+        assert!(
+            stopped_socket_run(false, Vec::new(), lost())
+                .unwrap_err()
+                .cancelled
+        );
+    }
+
+    #[test]
+    fn a_server_that_ends_a_statement_by_itself_is_not_a_stop() {
+        let control = RunControl::new("c1");
+        control.writes.store(true, Ordering::SeqCst);
+        control.begin_statement().unwrap();
+        let err = control.failure(SqlDriverError::cancelled("statement timeout"));
+        assert!(!err.cancelled && !err.timed_out);
+        assert_eq!(err.message, "statement timeout");
+        let lost = SqlDriverError::connect("tcp", "unreachable", "reset");
+        let err = control.failure(lost);
+        assert!(err.message.contains("may or may not be saved"));
+    }
+
+    #[test]
+    fn a_socket_write_is_read_to_its_end_before_its_first_page() {
+        let mgr = SqlRunManager::default();
+        let run = mgr.register("r", "c1");
+        let (done_tx, done) = mpsc::channel();
+        let work = move |control: &RunControl| {
+            control.begin_statement()?;
+            let rows = (0..=MAX_RESULT_ROWS).map(|n| Ok(json!({ "n": n })));
+            let end = std::iter::from_fn(move || {
+                done_tx.send(()).unwrap();
+                None
+            });
+            Ok(crate::sql_http::HttpQueryResult {
+                columns: vec![json!({ "name": "n", "type": "INTEGER" })],
+                rows: Box::new(rows.chain(end)),
+                streamed: true,
+                affected_rows: None,
+                execute_ms: 0.0,
+            })
+        };
+        let answer = mgr
+            .execute_http_run(&run, "postgres", true, 5_000, work)
+            .unwrap();
+        assert_eq!(answer["status"], "too-large");
+        assert!(done.try_recv().is_ok());
     }
 
     #[test]

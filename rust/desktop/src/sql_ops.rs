@@ -36,9 +36,10 @@ use crate::sql_import::{
     default_port_for, env_candidates, import_candidates, is_absolute_local_path, is_client_file,
     read_small_file, sibling_file,
 };
-use crate::sql_mssql::{MssqlClient, MssqlConnectConfig, MssqlSessionPool};
-use crate::sql_mysql::{MysqlClient, MysqlConnectConfig, MysqlSessionPool};
-use crate::sql_postgres::{PgClient, PgConnectConfig, PgSessionPool};
+use crate::sql_mssql::{MssqlClient, MssqlSessionPool};
+use crate::sql_mysql::{MysqlClient, MysqlSessionPool};
+use crate::sql_postgres::{PgClient, PgSessionPool};
+use crate::sql_socket::{SocketClient, SocketConfig};
 
 const CONNECTIONS_FILE: &str = "sql-connections.json";
 const CONNECTIONS_LOCK: &str = "sql-connections.lock";
@@ -1270,21 +1271,21 @@ impl SqlService {
                     match engine_owned.as_str() {
                         "postgres" => pg_sessions.run_query(
                             &session_id,
-                            &prepared.to_pg(),
+                            &prepared.config,
                             &statement,
                             host_read_write,
                             control,
                         ),
                         "mysql" => mysql_sessions.run_query(
                             &session_id,
-                            &prepared.to_mysql(),
+                            &prepared.config,
                             &statement,
                             host_read_write,
                             control,
                         ),
                         "sqlserver" => mssql_sessions.run_query(
                             &session_id,
-                            &prepared.to_mssql(),
+                            &prepared.config,
                             &statement,
                             host_read_write,
                             control,
@@ -1572,7 +1573,7 @@ impl SqlService {
                     return out;
                 }
             };
-            let used_pw = prepared.password.clone();
+            let used_pw = prepared.config.password.clone();
             let res = connect_socket_client(engine, &prepared).and_then(|mut client| {
                 client.set_io_timeout(Some(INTROSPECT_BUDGET));
                 let out = client.introspect(&req);
@@ -1840,7 +1841,7 @@ impl SqlService {
                     return out;
                 }
             };
-            let used_pw = prepared.password.clone();
+            let used_pw = prepared.config.password.clone();
             let mut client = match connect_socket_client(&guarded.engine, &prepared) {
                 Ok(c) => c,
                 Err(mut err) => {
@@ -2134,7 +2135,7 @@ impl SqlService {
                 "id": "resolve",
                 "status": "ok",
                 "ms": prepared.resolve_ms,
-                "detail": format!("{} → {}", prepared.host, prepared.first_addr.ip()),
+                "detail": format!("{} → {}", prepared.config.host, prepared.first_addr.ip()),
             }),
             json!({
                 "id": "policy",
@@ -2160,19 +2161,19 @@ impl SqlService {
                     "id": "tcp",
                     "status": "ok",
                     "ms": conn_ms,
-                    "detail": format!("{}:{}", prepared.first_addr.ip(), prepared.port),
+                    "detail": format!("{}:{}", prepared.first_addr.ip(), prepared.config.port),
                 }));
                 if encrypted {
                     steps.push(json!({
                         "id": "tls",
                         "status": "ok",
-                        "detail": prepared.ssl_mode,
+                        "detail": prepared.config.ssl.mode,
                     }));
                 } else {
                     steps.push(json!({
                         "id": "tls",
                         "status": "skipped",
-                        "detail": prepared.ssl_mode,
+                        "detail": prepared.config.ssl.mode,
                     }));
                 }
                 steps.push(json!({
@@ -2194,7 +2195,7 @@ impl SqlService {
                     "detail": detail,
                 }));
                 if is_saved_target {
-                    self.keep_asked_password(conn, prepared.password.as_deref());
+                    self.keep_asked_password(conn, prepared.config.password.as_deref());
                 }
                 json!({
                     "ok": true,
@@ -2672,7 +2673,7 @@ impl SocketSqlClient {
         }
     }
 
-    fn set_io_timeout(&self, timeout: Option<Duration>) {
+    fn set_io_timeout(&mut self, timeout: Option<Duration>) {
         match self {
             Self::Pg(c) => c.set_io_timeout(timeout),
             Self::Mysql(c) => c.set_io_timeout(timeout),
@@ -2738,12 +2739,12 @@ fn connect_socket_client(
     prepared: &PreparedSocketConfig,
 ) -> Result<SocketSqlClient, SqlDriverError> {
     match engine {
-        "postgres" => Ok(SocketSqlClient::Pg(PgClient::connect(&prepared.to_pg())?)),
+        "postgres" => Ok(SocketSqlClient::Pg(PgClient::connect(&prepared.config)?)),
         "mysql" => Ok(SocketSqlClient::Mysql(MysqlClient::connect(
-            &prepared.to_mysql(),
+            &prepared.config,
         )?)),
         "sqlserver" => Ok(SocketSqlClient::Mssql(MssqlClient::connect(
-            &prepared.to_mssql(),
+            &prepared.config,
         )?)),
         other => Err(SqlDriverError::sql(format!(
             "Unsupported socket SQL engine: {other}"
@@ -2752,65 +2753,10 @@ fn connect_socket_client(
 }
 
 struct PreparedSocketConfig {
-    host: String,
-    port: u16,
-    addrs: Vec<SocketAddr>,
-    database: Option<String>,
-    user: Option<String>,
-    password: Option<String>,
-    ssl: SslConfig,
-    read_only: bool,
-    connect_timeout: Duration,
+    config: SocketConfig,
     first_addr: SocketAddr,
     resolve_ms: u64,
     is_private: bool,
-    allow_private_host: bool,
-    ssl_mode: String,
-}
-
-impl PreparedSocketConfig {
-    fn to_pg(&self) -> PgConnectConfig {
-        PgConnectConfig {
-            host: self.host.clone(),
-            port: self.port,
-            addrs: self.addrs.clone(),
-            database: self.database.clone(),
-            user: self.user.clone(),
-            password: self.password.clone(),
-            ssl: self.ssl.clone(),
-            read_only: self.read_only,
-            connect_timeout: self.connect_timeout,
-        }
-    }
-
-    fn to_mysql(&self) -> MysqlConnectConfig {
-        MysqlConnectConfig {
-            host: self.host.clone(),
-            port: self.port,
-            addrs: self.addrs.clone(),
-            database: self.database.clone(),
-            user: self.user.clone(),
-            password: self.password.clone(),
-            ssl: self.ssl.clone(),
-            read_only: self.read_only,
-            connect_timeout: self.connect_timeout,
-        }
-    }
-
-    fn to_mssql(&self) -> MssqlConnectConfig {
-        MssqlConnectConfig {
-            host: self.host.clone(),
-            port: self.port,
-            addrs: self.addrs.clone(),
-            database: self.database.clone(),
-            user: self.user.clone(),
-            password: self.password.clone(),
-            ssl: self.ssl.clone(),
-            read_only: self.read_only,
-            connect_timeout: self.connect_timeout,
-            allow_private_host: self.allow_private_host,
-        }
-    }
 }
 
 fn ssl_config_from_record(conn: &Value) -> SslConfig {
@@ -2898,22 +2844,22 @@ fn build_socket_config(
         .saturating_sub(resolve_start.elapsed())
         .min(Duration::from_secs(10))
         .max(Duration::from_secs(1));
-    let ssl_mode = ssl.mode.clone();
     Ok(PreparedSocketConfig {
-        host,
-        port,
-        addrs,
-        database: conn["database"].as_str().map(str::to_string),
-        user: conn["user"].as_str().map(str::to_string),
-        password,
-        ssl,
-        read_only,
-        connect_timeout: remaining,
+        config: SocketConfig {
+            host,
+            port,
+            addrs,
+            database: conn["database"].as_str().map(str::to_string),
+            user: conn["user"].as_str().map(str::to_string),
+            password,
+            ssl,
+            read_only,
+            connect_timeout: remaining,
+            allow_private_host: allow_private,
+        },
         first_addr,
         resolve_ms,
         is_private,
-        allow_private_host: allow_private,
-        ssl_mode,
     })
 }
 

@@ -7,28 +7,28 @@
 //! prepared-statement row edits with strict mode and conflict detection.
 
 use std::collections::{BTreeMap, HashMap};
-use std::io::{self, BufReader, Read, Write};
-use std::net::{Shutdown, SocketAddr, TcpStream};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::io::{BufReader, Read, Write};
+use std::net::SocketAddr;
 use std::time::{Duration, Instant};
 
-use rustls::{ClientConnection, StreamOwned};
 use serde_json::{Map, Number, Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::fs_ops::base64_encode;
 use crate::sql_engine::{
     MAX_INTROSPECT_COLUMNS, MAX_INTROSPECT_OBJECTS, RowEditFailure, RowEditStatement, RunControl,
-    SqlDriverError, SqlEditError, SqlIntrospectRequest,
+    SqlDriverError, SqlEditError, SqlIntrospectRequest, may_create_mysql_temporary_table,
 };
-use crate::sql_http::{HttpQueryResult, HttpRows, SslConfig, row_object};
+use crate::sql_http::{HttpQueryResult, row_object};
 use crate::sql_http_tls::{self, PinnedTls};
-use crate::sql_postgres::{connect_pinned_tcp, hex_lower, parse_host_for_tls, tcp_is_alive};
+use crate::sql_socket::{
+    CLOSE_TIMEOUT, ServerRows, SessionPool, SocketClient, SocketConfig, SocketStream, Started,
+    classify_io_error, commit_error, connect_pinned_tcp, driver_to_edit_err, parse_host_for_tls,
+};
 
 const MAX_MYSQL_PACKET_BYTES: usize = 64 * 1024 * 1024;
 const MAX_MYSQL_COLUMNS: u64 = 65_535;
-const SESSION_WAIT_POLL: Duration = Duration::from_millis(20);
+const KILL_TIMEOUT: Duration = Duration::from_secs(3);
 const EDIT_LOCK_WAIT_S: u64 = 10;
 const BINARY_CHARSET: u16 = 63;
 
@@ -40,92 +40,19 @@ const CLIENT_PROTOCOL_41: u32 = 0x0000_0200;
 const CLIENT_SSL: u32 = 0x0000_0800;
 const CLIENT_TRANSACTIONS: u32 = 0x0000_2000;
 const CLIENT_SECURE_CONNECTION: u32 = 0x0000_8000;
+const CLIENT_MULTI_RESULTS: u32 = 0x0002_0000;
 const CLIENT_PLUGIN_AUTH: u32 = 0x0008_0000;
 const CLIENT_PLUGIN_AUTH_LENENC_CLIENT_DATA: u32 = 0x0020_0000;
 const CLIENT_DEPRECATE_EOF: u32 = 0x0100_0000;
+
+const SERVER_STATUS_IN_TRANS: u16 = 0x0001;
+const SERVER_MORE_RESULTS_EXISTS: u16 = 0x0008;
 
 const COM_QUIT: u8 = 0x01;
 const COM_QUERY: u8 = 0x03;
 const COM_STMT_PREPARE: u8 = 0x16;
 const COM_STMT_EXECUTE: u8 = 0x17;
 const COM_STMT_CLOSE: u8 = 0x19;
-
-// ------------------------------------------------------------ Config & Stream
-
-#[derive(Debug, Clone)]
-pub struct MysqlConnectConfig {
-    pub host: String,
-    pub port: u16,
-    pub addrs: Vec<SocketAddr>,
-    pub database: Option<String>,
-    pub user: Option<String>,
-    pub password: Option<String>,
-    pub ssl: SslConfig,
-    pub read_only: bool,
-    pub connect_timeout: Duration,
-}
-
-impl MysqlConnectConfig {
-    /// SHA-256 fingerprint so passwords never sit in plaintext as pool keys.
-    pub fn fingerprint(&self) -> String {
-        let mut hasher = Sha256::new();
-        let fields = json!({
-            "host": self.host,
-            "port": self.port,
-            "database": self.database,
-            "user": self.user,
-            "password": self.password,
-            "sslMode": self.ssl.mode,
-            "caPath": self.ssl.ca_path,
-            "certPath": self.ssl.cert_path,
-            "keyPath": self.ssl.key_path,
-            "readOnly": self.read_only,
-        });
-        hasher.update(fields.to_string().as_bytes());
-        hex_lower(&hasher.finalize())
-    }
-}
-
-enum MysqlStream {
-    Plain(TcpStream),
-    Tls(Box<StreamOwned<ClientConnection, TcpStream>>),
-}
-
-impl MysqlStream {
-    fn set_timeouts(&self, timeout: Option<Duration>) {
-        let sock = match self {
-            Self::Plain(s) => s,
-            Self::Tls(s) => s.get_ref(),
-        };
-        let _ = sock.set_read_timeout(timeout);
-        let _ = sock.set_write_timeout(timeout);
-    }
-}
-
-impl Read for MysqlStream {
-    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        match self {
-            Self::Plain(s) => s.read(buf),
-            Self::Tls(s) => s.read(buf),
-        }
-    }
-}
-
-impl Write for MysqlStream {
-    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        match self {
-            Self::Plain(s) => s.write(buf),
-            Self::Tls(s) => s.write(buf),
-        }
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        match self {
-            Self::Plain(s) => s.flush(),
-            Self::Tls(s) => s.flush(),
-        }
-    }
-}
 
 // ------------------------------------------------------------------ Client
 
@@ -156,10 +83,12 @@ impl MysqlServerError {
     }
 
     fn into_query_error(self) -> SqlDriverError {
-        match self.code {
-            1317 | 3024 => SqlDriverError::cancelled(self.message),
-            _ => SqlDriverError::sql(self.message),
-        }
+        SqlDriverError::sql(self.message)
+    }
+
+    /// The server closes the session after these: shutdown, KILL, idle too long.
+    fn ends_session(&self) -> bool {
+        matches!(self.code, 1053 | 1079 | 1927 | 3169 | 4031)
     }
 }
 
@@ -172,18 +101,19 @@ struct InitialHandshake {
 }
 
 pub struct MysqlClient {
-    reader: BufReader<MysqlStream>,
-    raw_sock: Option<TcpStream>,
+    reader: BufReader<SocketStream>,
+    peer_addr: SocketAddr,
     connection_id: u32,
     server_version_greeting: String,
     capabilities: u32,
     encrypted: bool,
     healthy: bool,
     made_temporary: bool,
+    in_transaction: bool,
 }
 
 impl MysqlClient {
-    pub fn connect(config: &MysqlConnectConfig) -> Result<Self, SqlDriverError> {
+    pub fn connect(config: &SocketConfig) -> Result<Self, SqlDriverError> {
         sql_http_tls::check_settings(&config.ssl)?;
         let pinned_tls = if config.ssl.mode != "disable" {
             let parsed_host = parse_host_for_tls(&config.host)?;
@@ -192,9 +122,8 @@ impl MysqlClient {
             None
         };
 
-        let (tcp, _peer_addr) = connect_pinned_tcp(&config.addrs, config.connect_timeout)?;
-        let raw_sock = tcp.try_clone().ok();
-        let mut reader = BufReader::new(MysqlStream::Plain(tcp));
+        let (tcp, peer_addr) = connect_pinned_tcp(&config.addrs, config.connect_timeout)?;
+        let mut reader = BufReader::new(SocketStream::Plain(tcp));
 
         // 1. Read Initial Handshake v10 packet (seq 0).
         let (pkt, mut seq) = read_mysql_packet(&mut reader)?;
@@ -210,6 +139,7 @@ impl MysqlClient {
             | CLIENT_PROTOCOL_41
             | CLIENT_TRANSACTIONS
             | CLIENT_SECURE_CONNECTION
+            | CLIENT_MULTI_RESULTS
             | CLIENT_PLUGIN_AUTH;
         if (hs.capabilities & CLIENT_PLUGIN_AUTH_LENENC_CLIENT_DATA) != 0 {
             client_caps |= CLIENT_PLUGIN_AUTH_LENENC_CLIENT_DATA;
@@ -232,11 +162,11 @@ impl MysqlClient {
                 ssl_req.extend_from_slice(&[0u8; 23]);
                 write_mysql_packet(reader.get_mut(), seq, &ssl_req)?;
 
-                let MysqlStream::Plain(sock) = reader.into_inner() else {
+                let SocketStream::Plain(sock) = reader.into_inner() else {
                     unreachable!();
                 };
                 let wrapped = tls.wrap_stream(sock)?;
-                reader = BufReader::new(MysqlStream::Tls(Box::new(wrapped)));
+                reader = BufReader::new(SocketStream::Tls(Box::new(wrapped)));
                 true
             } else if config.ssl.mode == "prefer" {
                 false
@@ -253,38 +183,27 @@ impl MysqlClient {
 
         let mut client = Self {
             reader,
-            raw_sock,
+            peer_addr,
             connection_id: hs.connection_id,
             server_version_greeting: hs.server_version,
             capabilities: client_caps,
             encrypted,
             healthy: true,
             made_temporary: false,
+            in_transaction: false,
         };
 
         // 3. Send HandshakeResponse41 and complete auth exchange.
         client.authenticate(config, &hs.scramble, &hs.auth_plugin, seq)?;
-        client.set_io_timeout(None);
         if config.read_only {
             client.exec_query_discard("SET SESSION TRANSACTION READ ONLY")?;
         }
+        client.set_io_timeout(None);
         Ok(client)
     }
 
     pub fn is_encrypted(&self) -> bool {
         self.encrypted
-    }
-
-    pub fn is_healthy(&self) -> bool {
-        self.healthy
-    }
-
-    pub fn is_idle_alive(&self) -> bool {
-        self.healthy
-            && self
-                .raw_sock
-                .as_ref()
-                .is_none_or(|s| tcp_is_alive(s, self.encrypted, false))
     }
 
     pub fn name_context(&mut self) -> Result<String, SqlDriverError> {
@@ -297,29 +216,39 @@ impl MysqlClient {
         Ok(json!([db, self.made_temporary]).to_string())
     }
 
-    fn drain_remaining_text_rows(&mut self, deadline: Instant) -> Result<(), SqlDriverError> {
-        loop {
+    /// Ends the read-only transaction; the session is not reused when that fails.
+    fn roll_back(&mut self) {
+        if self.exec_query_discard("ROLLBACK").is_err() {
+            self.healthy = false;
+        }
+    }
+
+    /// Reads what a killed statement still sends; the session is not reused if that takes too long.
+    fn drain_remaining_text_rows(&mut self, deadline: Instant) {
+        while let Ok((pkt, _)) = self.read_pkt() {
+            if pkt.first() == Some(&0xff) {
+                return;
+            }
+            if is_result_end(&pkt) {
+                let _ = self.skip_more_results(pkt);
+                return;
+            }
             if Instant::now() > deadline {
                 self.healthy = false;
-                return Err(SqlDriverError::timed_out());
-            }
-            let (pkt, _) = self.read_pkt()?;
-            if pkt.is_empty() || (pkt[0] == 0xfe && pkt.len() < 0x0100_0000) || pkt[0] == 0xff {
-                return Ok(());
+                return;
             }
         }
     }
 
-    pub fn connection_id(&self) -> u32 {
-        self.connection_id
-    }
-
-    pub fn raw_socket_clone(&self) -> Option<TcpStream> {
-        self.raw_sock.as_ref().and_then(|s| s.try_clone().ok())
-    }
-
-    pub fn set_io_timeout(&self, timeout: Option<Duration>) {
-        self.reader.get_ref().set_timeouts(timeout);
+    /// Reaches the server that runs this session, even if its name now means another one.
+    fn side_config(&self, config: &SocketConfig) -> SocketConfig {
+        SocketConfig {
+            addrs: vec![self.peer_addr],
+            database: None,
+            read_only: false,
+            connect_timeout: KILL_TIMEOUT,
+            ..config.clone()
+        }
     }
 
     pub fn version(&mut self) -> Result<String, SqlDriverError> {
@@ -428,7 +357,7 @@ impl MysqlClient {
                 return Err(RowEditFailure::TooSlow.into());
             }
             self.exec_query_discard("COMMIT")
-                .map_err(driver_to_edit_err)?;
+                .map_err(|err| commit_error(err, self.healthy))?;
             Ok(statements.len())
         })();
         if res.is_err() {
@@ -445,7 +374,7 @@ impl MysqlClient {
 
     fn authenticate(
         &mut self,
-        config: &MysqlConnectConfig,
+        config: &SocketConfig,
         initial_scramble: &[u8],
         initial_plugin: &str,
         mut seq: u8,
@@ -487,7 +416,7 @@ impl MysqlClient {
             self.healthy = false;
             return Err(SqlDriverError::connect(
                 "auth",
-                "auth",
+                "unknown",
                 "Authentication payload exceeds 255 bytes and server does not support length-encoded auth data.",
             ));
         }
@@ -554,7 +483,7 @@ impl MysqlClient {
                     self.healthy = false;
                     return Err(SqlDriverError::connect(
                         "auth",
-                        "auth",
+                        "unknown",
                         format!("Unsupported MySQL auth continuation byte (0x{marker:02x})."),
                     ));
                 }
@@ -562,7 +491,7 @@ impl MysqlClient {
                     self.healthy = false;
                     return Err(SqlDriverError::connect(
                         "auth",
-                        "auth",
+                        "unknown",
                         format!("Unexpected MySQL auth packet ({other:?})."),
                     ));
                 }
@@ -604,11 +533,12 @@ impl MysqlClient {
         match pkt.first().copied() {
             Some(0x00) => {
                 let (affected, _) = read_lenenc_int(&pkt[1..]).unwrap_or((0, 0));
+                self.skip_more_results(pkt)?;
                 Ok(TextQueryStart::Ok {
                     affected_rows: affected,
                 })
             }
-            Some(0xff) => Err(parse_err_packet(&pkt).into_query_error()),
+            Some(0xff) => Err(self.server_error(&pkt).into_query_error()),
             Some(0xfb) => {
                 self.healthy = false;
                 Err(SqlDriverError::sql(
@@ -637,7 +567,7 @@ impl MysqlClient {
                 if (self.capabilities & CLIENT_DEPRECATE_EOF) == 0 {
                     let (eof_pkt, _) = self.read_pkt()?;
                     if eof_pkt.first() == Some(&0xff) {
-                        return Err(parse_err_packet(&eof_pkt).into_query_error());
+                        return Err(self.server_error(&eof_pkt).into_query_error());
                     }
                 }
                 let columns: Vec<Value> = defs
@@ -651,8 +581,62 @@ impl MysqlClient {
                     names,
                 })
             }
-            None => Err(SqlDriverError::sql("Empty MySQL response packet.")),
+            None => {
+                self.healthy = false;
+                Err(SqlDriverError::sql("Empty MySQL response packet."))
+            }
         }
+    }
+
+    /// Notes whether the session is in a transaction; true when another result follows.
+    fn end_result(&mut self, end: &[u8]) -> bool {
+        let status = if end[0] == 0xfe && (self.capabilities & CLIENT_DEPRECATE_EOF) == 0 {
+            // EOF: marker, warnings, status.
+            end.get(3..5)
+        } else {
+            // OK: marker, affected rows, last insert id, status.
+            skip_lenenc_int(end, 1)
+                .and_then(|pos| skip_lenenc_int(end, pos))
+                .and_then(|pos| end.get(pos..pos + 2))
+        };
+        let status = status.map_or(0, |b| u16::from_le_bytes([b[0], b[1]]));
+        self.in_transaction = status & SERVER_STATUS_IN_TRANS != 0;
+        status & SERVER_MORE_RESULTS_EXISTS != 0
+    }
+
+    fn server_error(&mut self, pkt: &[u8]) -> MysqlServerError {
+        let err = parse_err_packet(pkt);
+        self.healthy &= !err.ends_session();
+        err
+    }
+
+    /// A procedure can return several results and always ends with a status; the grid shows the
+    /// first result, so the others are read and dropped.
+    fn skip_more_results(&mut self, mut end: Vec<u8>) -> Result<(), SqlDriverError> {
+        while self.end_result(&end) {
+            let mut pkt = self.read_pkt()?.0;
+            if !matches!(pkt.first(), Some(0x00 | 0xff)) {
+                let (columns, _) = read_lenenc_int(&pkt).ok_or_else(|| {
+                    self.healthy = false;
+                    SqlDriverError::sql("Malformed MySQL resultset column count.")
+                })?;
+                let eof = u64::from((self.capabilities & CLIENT_DEPRECATE_EOF) == 0);
+                for _ in 0..columns.saturating_add(eof) {
+                    self.read_pkt()?;
+                }
+                loop {
+                    pkt = self.read_pkt()?.0;
+                    if pkt.first() == Some(&0xff) || is_result_end(&pkt) {
+                        break;
+                    }
+                }
+            }
+            if pkt.first() == Some(&0xff) {
+                return Err(self.server_error(&pkt).into_query_error());
+            }
+            end = pkt;
+        }
+        Ok(())
     }
 
     fn read_next_text_row(
@@ -662,23 +646,20 @@ impl MysqlClient {
     ) -> Result<Option<Value>, SqlDriverError> {
         let (pkt, _) = self.read_pkt()?;
         if pkt.is_empty() {
-            return Ok(None);
+            self.healthy = false;
+            return Err(SqlDriverError::sql("Empty MySQL row packet."));
         }
         if pkt[0] == 0xff {
-            return Err(parse_err_packet(&pkt).into_query_error());
+            return Err(self.server_error(&pkt).into_query_error());
         }
-        // EOF / OK-EOF terminator packet (0xfe; a real text row starting with 0xfe encodes a >= 16 MiB field).
-        if pkt[0] == 0xfe && pkt.len() < 0x0100_0000 {
+        if is_result_end(&pkt) {
+            self.skip_more_results(pkt)?;
             return Ok(None);
         }
         let mut pos = 0usize;
         let mut vals = Vec::with_capacity(defs.len());
         for def in defs {
-            if pos >= pkt.len() {
-                vals.push(Value::Null);
-                continue;
-            }
-            if pkt[pos] == 0xfb {
+            if pkt.get(pos) == Some(&0xfb) {
                 pos += 1;
                 vals.push(Value::Null);
             } else {
@@ -728,7 +709,7 @@ impl MysqlClient {
 
         let (pkt, _) = self.read_pkt().map_err(MysqlExecError::Driver)?;
         if pkt.first() == Some(&0xff) {
-            return Err(MysqlExecError::Server(parse_err_packet(&pkt)));
+            return Err(MysqlExecError::Server(self.server_error(&pkt)));
         }
         if pkt.len() < 12 || pkt[0] != 0x00 {
             self.healthy = false;
@@ -808,9 +789,11 @@ impl MysqlClient {
         match pkt.first().copied() {
             Some(0x00) => {
                 let (affected, _) = read_lenenc_int(&pkt[1..]).unwrap_or((0, 0));
+                self.skip_more_results(pkt)
+                    .map_err(MysqlExecError::Driver)?;
                 Ok((Vec::new(), Vec::new(), Some(affected)))
             }
-            Some(0xff) => Err(MysqlExecError::Server(parse_err_packet(&pkt))),
+            Some(0xff) => Err(MysqlExecError::Server(self.server_error(&pkt))),
             Some(_) => {
                 let (col_count, _) = read_lenenc_int(&pkt).ok_or_else(|| {
                     self.healthy = false;
@@ -836,7 +819,7 @@ impl MysqlClient {
                 if (self.capabilities & CLIENT_DEPRECATE_EOF) == 0 {
                     let (eof_pkt, _) = self.read_pkt().map_err(MysqlExecError::Driver)?;
                     if eof_pkt.first() == Some(&0xff) {
-                        return Err(MysqlExecError::Server(parse_err_packet(&eof_pkt)));
+                        return Err(MysqlExecError::Server(self.server_error(&eof_pkt)));
                     }
                 }
                 let columns: Vec<Value> = defs
@@ -847,11 +830,12 @@ impl MysqlClient {
                 let mut rows = Vec::new();
                 loop {
                     let (rp, _) = self.read_pkt().map_err(MysqlExecError::Driver)?;
-                    if rp.is_empty() || (rp[0] == 0xfe && rp.len() < 0x0100_0000) {
+                    if is_result_end(&rp) {
+                        self.skip_more_results(rp).map_err(MysqlExecError::Driver)?;
                         break;
                     }
-                    if rp[0] == 0xff {
-                        return Err(MysqlExecError::Server(parse_err_packet(&rp)));
+                    if rp.first() == Some(&0xff) {
+                        return Err(MysqlExecError::Server(self.server_error(&rp)));
                     }
                     let row = parse_binary_row(&rp, &defs, &names).map_err(|e| {
                         self.healthy = false;
@@ -861,9 +845,12 @@ impl MysqlClient {
                 }
                 Ok((columns, rows, None))
             }
-            None => Err(MysqlExecError::Driver(SqlDriverError::sql(
-                "Empty prepared statement response.",
-            ))),
+            None => {
+                self.healthy = false;
+                Err(MysqlExecError::Driver(SqlDriverError::sql(
+                    "Empty prepared statement response.",
+                )))
+            }
         }
     }
 
@@ -898,471 +885,151 @@ enum TextQueryStart {
     },
 }
 
-/// Sends `KILL QUERY <connection_id>` over a fresh short-lived connection.
-/// Returns `true` if the server acknowledged the kill statement.
-pub fn send_kill_query(config: &MysqlConnectConfig, connection_id: u32) -> bool {
-    let mut side_cfg = config.clone();
-    side_cfg.read_only = false;
-    side_cfg.connect_timeout = Duration::from_secs(3);
-    let Ok(mut side) = MysqlClient::connect(&side_cfg) else {
+/// Sends `KILL QUERY` over a short connection; true once the server has carried it out.
+fn send_kill_query(side: &SocketConfig, connection_id: u32) -> bool {
+    let Ok(mut side) = MysqlClient::connect(side) else {
         return false;
     };
-    side.set_io_timeout(Some(Duration::from_secs(3)));
-    let ok = side
-        .exec_query_discard(&format!("KILL QUERY {connection_id}"))
-        .is_ok();
+    side.set_io_timeout(Some(KILL_TIMEOUT));
+    let killed = side.exec_query_discard(&format!("KILL QUERY {connection_id}"));
     side.quit();
-    ok
+    killed.is_ok()
 }
 
 // ------------------------------------------------------ Persistent sessions
 
-#[derive(Default)]
-struct MysqlSlotState {
-    busy: bool,
-    fingerprint: String,
-    client: Option<MysqlClient>,
-    active_raw: Option<TcpStream>,
-}
+impl SocketClient for MysqlClient {
+    fn connect(config: &SocketConfig) -> Result<Self, SqlDriverError> {
+        Self::connect(config)
+    }
 
-#[derive(Default)]
-struct MysqlSessionSlot {
-    state: Mutex<MysqlSlotState>,
-    ready: Condvar,
-}
+    fn stream(&self) -> &SocketStream {
+        self.reader.get_ref()
+    }
 
-#[derive(Default)]
-pub struct MysqlSessionPool {
-    slots: Mutex<HashMap<String, Arc<MysqlSessionSlot>>>,
-}
+    fn is_healthy(&self) -> bool {
+        self.healthy
+    }
 
-struct MysqlSessionLease {
-    slot: Arc<MysqlSessionSlot>,
-    client: Option<MysqlClient>,
-    hook_active: Arc<AtomicBool>,
-    alive: bool,
-}
+    fn is_idle_alive(&mut self) -> bool {
+        // An idle server only speaks to say goodbye.
+        self.healthy
+            && self.reader.buffer().is_empty()
+            && self.reader.get_mut().is_idle_alive(|_| false)
+    }
 
-impl MysqlSessionLease {
-    fn client_mut(&mut self) -> &mut MysqlClient {
-        self.client.as_mut().expect("leased MysqlClient present")
+    fn in_transaction(&self) -> bool {
+        self.in_transaction
+    }
+
+    fn name_context(&mut self) -> Result<String, SqlDriverError> {
+        Self::name_context(self)
+    }
+
+    fn canceller(&self, config: &SocketConfig) -> Box<dyn FnMut() -> bool + Send> {
+        let (side, id) = (self.side_config(config), self.connection_id);
+        Box::new(move || send_kill_query(&side, id))
+    }
+
+    /// A KILL that came too late ends the next statement instead, so give it one.
+    fn settle_cancel(&mut self) {
+        let _ = self.exec_query_discard("DO 0");
+    }
+
+    fn close(self) {
+        self.quit();
     }
 }
 
-impl Drop for MysqlSessionLease {
-    fn drop(&mut self) {
-        self.hook_active.store(false, Ordering::SeqCst);
-        let client = self.client.take();
-        let mut state = self.slot.state.lock().expect("mysql slot mutex");
-        state.active_raw = None;
-        match client {
-            Some(c) if self.alive && c.is_healthy() => state.client = Some(c),
-            Some(c) => c.quit(),
-            None => {}
-        }
-        state.busy = false;
-        self.slot.ready.notify_all();
-    }
-}
-
-struct MysqlStreamRows {
-    lease: MysqlSessionLease,
-    kill_config: MysqlConnectConfig,
+struct MysqlTextRows {
+    side: SocketConfig,
     defs: Vec<MysqlColumnDef>,
     names: Vec<String>,
-    done: bool,
     guarded_ro: bool,
 }
 
-impl Iterator for MysqlStreamRows {
-    type Item = Result<Value, SqlDriverError>;
-
-    fn next(&mut self) -> Option<Self::Item> {
-        if self.done {
-            return None;
+impl ServerRows<MysqlClient> for MysqlTextRows {
+    fn next_row(&mut self, client: &mut MysqlClient) -> Result<Option<Value>, SqlDriverError> {
+        let row = client.read_next_text_row(&self.defs, &self.names);
+        if self.guarded_ro && !matches!(row, Ok(Some(_))) && client.healthy {
+            client.roll_back();
         }
-        match self
-            .lease
-            .client_mut()
-            .read_next_text_row(&self.defs, &self.names)
-        {
-            Ok(Some(row)) => Some(Ok(row)),
-            Ok(None) => {
-                self.done = true;
-                if self.guarded_ro
-                    && self
-                        .lease
-                        .client_mut()
-                        .exec_query_discard("ROLLBACK")
-                        .is_err()
-                {
-                    self.lease.alive = false;
-                }
-                None
-            }
-            Err(err) => {
-                self.done = true;
-                if !self.lease.client_mut().is_healthy()
-                    || (self.guarded_ro
-                        && self
-                            .lease
-                            .client_mut()
-                            .exec_query_discard("ROLLBACK")
-                            .is_err())
-                {
-                    self.lease.alive = false;
-                }
-                Some(Err(err))
-            }
+        row
+    }
+
+    fn close(&mut self, client: &mut MysqlClient) {
+        send_kill_query(&self.side, client.connection_id);
+        client.drain_remaining_text_rows(Instant::now() + CLOSE_TIMEOUT);
+        if client.healthy {
+            client.settle_cancel();
+        }
+        if self.guarded_ro && client.healthy {
+            client.roll_back();
         }
     }
 }
 
-impl Drop for MysqlStreamRows {
-    fn drop(&mut self) {
-        if !self.done {
-            self.done = true;
-            if !self.lease.client_mut().is_healthy() {
-                self.lease.alive = false;
-                return;
-            }
-            // Kill synchronously before the lease drops so the side-connect never hits a later query.
-            let conn_id = self.lease.client_mut().connection_id();
-            if conn_id != 0 {
-                send_kill_query(&self.kill_config, conn_id);
-            }
-            self.lease
-                .client_mut()
-                .set_io_timeout(Some(Duration::from_secs(3)));
-            let drained = self
-                .lease
-                .client_mut()
-                .drain_remaining_text_rows(Instant::now() + Duration::from_secs(3));
-            self.lease.client_mut().set_io_timeout(None);
-            if drained.is_err()
-                || (self.guarded_ro
-                    && self
-                        .lease
-                        .client_mut()
-                        .exec_query_discard("ROLLBACK")
-                        .is_err())
-            {
-                self.lease.alive = false;
-            }
-        }
-    }
-}
+pub type MysqlSessionPool = SessionPool<MysqlClient>;
 
-impl MysqlSessionPool {
-    fn slot_for(&self, session_id: &str) -> Arc<MysqlSessionSlot> {
-        let mut slots = self.slots.lock().expect("mysql session pool mutex");
-        Arc::clone(
-            slots
-                .entry(session_id.to_string())
-                .or_insert_with(|| Arc::new(MysqlSessionSlot::default())),
-        )
-    }
-
-    pub fn drop_session(&self, conn_id: &str) {
-        let keys = [conn_id.to_string(), format!("{conn_id}#xro")];
-        let removed: Vec<Arc<MysqlSessionSlot>> = {
-            let mut slots = self.slots.lock().expect("mysql session pool mutex");
-            keys.iter().filter_map(|k| slots.remove(k)).collect()
-        };
-        for slot in removed {
-            let mut state = slot.state.lock().expect("mysql slot mutex");
-            if let Some(c) = state.client.take() {
-                c.quit();
-            }
-            if let Some(sock) = state.active_raw.take() {
-                let _ = sock.shutdown(Shutdown::Both);
-            }
-        }
-    }
-
-    pub fn stop_all(&self) {
-        let removed: Vec<Arc<MysqlSessionSlot>> = {
-            let mut slots = self.slots.lock().expect("mysql session pool mutex");
-            slots.drain().map(|(_, s)| s).collect()
-        };
-        for slot in removed {
-            let mut state = slot.state.lock().expect("mysql slot mutex");
-            if let Some(c) = state.client.take() {
-                c.quit();
-            }
-            if let Some(sock) = state.active_raw.take() {
-                let _ = sock.shutdown(Shutdown::Both);
-            }
-        }
-    }
-
-    pub fn editor_name_context(&self, conn_id: &str) -> Option<Result<String, SqlDriverError>> {
-        let slot = {
-            let slots = self.slots.lock().expect("mysql session pool mutex");
-            slots.get(conn_id).cloned()?
-        };
-        let mut client = {
-            let mut state = slot.state.lock().expect("mysql slot mutex");
-            let deadline = Instant::now() + Duration::from_millis(200);
-            while state.busy {
-                let rem = deadline.saturating_duration_since(Instant::now());
-                if rem.is_zero() {
-                    return Some(Err(SqlDriverError::sql("Editor session busy.")));
-                }
-                let (next, _) = slot
-                    .ready
-                    .wait_timeout(state, rem.min(SESSION_WAIT_POLL))
-                    .expect("mysql slot condvar");
-                state = next;
-            }
-            let c = state.client.take()?;
-            if !c.is_idle_alive() {
-                c.quit();
-                return None;
-            }
-            state.busy = true;
-            c
-        };
-        client.set_io_timeout(Some(Duration::from_secs(3)));
-        let res = client.name_context();
-        client.set_io_timeout(None);
-        {
-            let mut state = slot.state.lock().expect("mysql slot mutex");
-            if client.is_healthy() {
-                state.client = Some(client);
-            } else {
-                client.quit();
-            }
-            state.busy = false;
-            slot.ready.notify_all();
-        }
-        Some(res)
-    }
-
-    fn acquire(
-        &self,
-        session_id: &str,
-        config: &MysqlConnectConfig,
-        control: &RunControl,
-    ) -> Result<MysqlSessionLease, SqlDriverError> {
-        let slot = self.slot_for(session_id);
-        let fp = config.fingerprint();
-        let existing = {
-            let mut state = slot.state.lock().expect("mysql slot mutex");
-            while state.busy {
-                control.check()?;
-                let (next, _) = slot
-                    .ready
-                    .wait_timeout(state, SESSION_WAIT_POLL)
-                    .expect("mysql slot condvar");
-                state = next;
-            }
-            control.check()?;
-            state.busy = true;
-            if state.fingerprint == fp
-                && state
-                    .client
-                    .as_ref()
-                    .is_some_and(MysqlClient::is_idle_alive)
-            {
-                state.client.take()
-            } else {
-                if let Some(old) = state.client.take() {
-                    old.quit();
-                }
-                state.fingerprint = fp;
-                None
-            }
-        };
-
-        let client = match existing {
-            Some(c) => c,
-            None => match MysqlClient::connect(config) {
-                Ok(c) => c,
-                Err(err) => {
-                    let mut state = slot.state.lock().expect("mysql slot mutex");
-                    state.busy = false;
-                    slot.ready.notify_all();
-                    return Err(err);
-                }
-            },
-        };
-
-        {
-            let mut state = slot.state.lock().expect("mysql slot mutex");
-            state.active_raw = client.raw_socket_clone();
-        }
-        Ok(MysqlSessionLease {
-            slot,
-            client: Some(client),
-            hook_active: Arc::new(AtomicBool::new(false)),
-            alive: true,
-        })
-    }
-
+impl SessionPool<MysqlClient> {
     pub fn run_query(
         &self,
         session_id: &str,
-        config: &MysqlConnectConfig,
+        config: &SocketConfig,
         sql: &str,
         host_read_write: bool,
         control: &RunControl,
     ) -> Result<HttpQueryResult, SqlDriverError> {
-        let mut lease = self.acquire(session_id, config, control)?;
-        if crate::sql_engine::may_create_mysql_temporary_table(sql) {
-            lease.client_mut().made_temporary = true;
-        }
-        let hook_active = Arc::clone(&lease.hook_active);
-        hook_active.store(true, Ordering::SeqCst);
-        let fallback_sock = lease.client_mut().raw_socket_clone();
-        let conn_id = lease.client_mut().connection_id();
-        if conn_id != 0 {
-            let kill_cfg = config.clone();
-            let active = Arc::clone(&hook_active);
-            control.set_cancel_hook(Box::new(move || {
-                if !active.load(Ordering::SeqCst) {
-                    return;
-                }
-                let sent = send_kill_query(&kill_cfg, conn_id);
-                if !sent {
-                    if let Some(sock) = fallback_sock {
-                        let _ = sock.shutdown(Shutdown::Both);
-                    }
-                    return;
-                }
-                for _ in 0..25 {
-                    if !active.load(Ordering::SeqCst) {
-                        return;
-                    }
-                    std::thread::sleep(Duration::from_millis(10));
-                }
-                if active.load(Ordering::SeqCst)
-                    && let Some(sock) = fallback_sock
-                {
-                    let _ = sock.shutdown(Shutdown::Both);
-                }
-            }));
-        } else if let Some(sock) = fallback_sock {
-            let active = Arc::clone(&hook_active);
-            control.set_cancel_hook(Box::new(move || {
-                if active.load(Ordering::SeqCst) {
-                    let _ = sock.shutdown(Shutdown::Both);
-                }
-            }));
-        }
-
-        let started = Instant::now();
-        if config.read_only && host_read_write {
-            let client = lease.client_mut();
-            let outcome = (|| -> Result<HttpQueryResult, SqlDriverError> {
+        self.run(session_id, config, control, |client| {
+            client.made_temporary |= may_create_mysql_temporary_table(sql);
+            if config.read_only && host_read_write {
                 client.exec_query_discard("SET SESSION TRANSACTION READ WRITE")?;
-                let res = client.query_all(sql);
-                if client.is_healthy()
+                let outcome = client.query_all(sql);
+                if client.healthy
                     && client
                         .exec_query_discard("SET SESSION TRANSACTION READ ONLY")
                         .is_err()
                 {
                     client.healthy = false;
                 }
-                let (columns, rows, affected_rows) = res?;
-                let execute_ms = started.elapsed().as_secs_f64() * 1000.0;
-                Ok(HttpQueryResult {
+                let (columns, rows, affected_rows) = outcome?;
+                return Ok(Started::Whole {
                     columns,
-                    rows: Box::new(rows.into_iter().map(Ok)),
-                    streamed: false,
+                    rows,
                     affected_rows,
-                    execute_ms,
-                })
-            })();
-            control.clear_cancel_hook();
-            hook_active.store(false, Ordering::SeqCst);
-            if outcome.is_err()
-                && let Err(stop_err) = control.check()
-            {
-                lease.alive = false;
-                return Err(stop_err);
-            }
-            return outcome;
-        }
-
-        let guarded_ro = config.read_only;
-        if guarded_ro {
-            let client = lease.client_mut();
-            let prep = client
-                .exec_query_discard("SET SESSION TRANSACTION READ ONLY")
-                .and_then(|_| client.exec_query_discard("START TRANSACTION READ ONLY"));
-            if let Err(err) = prep {
-                control.clear_cancel_hook();
-                hook_active.store(false, Ordering::SeqCst);
-                if let Err(stop_err) = control.check() {
-                    lease.alive = false;
-                    return Err(stop_err);
-                }
-                return Err(err);
-            }
-        }
-
-        let start = match lease.client_mut().start_text_query(sql) {
-            Ok(s) => s,
-            Err(err) => {
-                if guarded_ro
-                    && lease.client_mut().is_healthy()
-                    && lease.client_mut().exec_query_discard("ROLLBACK").is_err()
-                {
-                    lease.client_mut().healthy = false;
-                }
-                control.clear_cancel_hook();
-                hook_active.store(false, Ordering::SeqCst);
-                if let Err(stop_err) = control.check() {
-                    lease.alive = false;
-                    return Err(stop_err);
-                }
-                return Err(err);
-            }
-        };
-        let execute_ms = started.elapsed().as_secs_f64() * 1000.0;
-        match start {
-            TextQueryStart::Ok { affected_rows } => {
-                if guarded_ro
-                    && lease.client_mut().is_healthy()
-                    && lease.client_mut().exec_query_discard("ROLLBACK").is_err()
-                {
-                    lease.client_mut().healthy = false;
-                }
-                control.clear_cancel_hook();
-                hook_active.store(false, Ordering::SeqCst);
-                Ok(HttpQueryResult {
-                    columns: Vec::new(),
-                    rows: Box::new(std::iter::empty()),
-                    streamed: false,
-                    affected_rows: Some(affected_rows),
-                    execute_ms,
-                })
-            }
-            TextQueryStart::Rows {
-                defs,
-                columns,
-                names,
-            } => {
-                control.clear_cancel_hook();
-                hook_active.store(false, Ordering::SeqCst);
-                let iter: HttpRows = Box::new(MysqlStreamRows {
-                    lease,
-                    kill_config: config.clone(),
-                    defs,
-                    names,
-                    done: false,
-                    guarded_ro,
                 });
-                Ok(HttpQueryResult {
-                    columns,
-                    rows: iter,
-                    streamed: true,
-                    affected_rows: None,
-                    execute_ms,
-                })
             }
-        }
+
+            if config.read_only {
+                client.exec_query_discard("SET SESSION TRANSACTION READ ONLY")?;
+                client.exec_query_discard("START TRANSACTION READ ONLY")?;
+            }
+            let start = client.start_text_query(sql);
+            let has_rows = matches!(start, Ok(TextQueryStart::Rows { .. }));
+            if config.read_only && !has_rows && client.healthy {
+                client.roll_back();
+            }
+            Ok(match start? {
+                TextQueryStart::Ok { affected_rows } => Started::Whole {
+                    columns: Vec::new(),
+                    rows: Vec::new(),
+                    affected_rows: Some(affected_rows),
+                },
+                TextQueryStart::Rows {
+                    defs,
+                    columns,
+                    names,
+                } => Started::Rows {
+                    columns,
+                    rows: MysqlTextRows {
+                        side: client.side_config(config),
+                        defs,
+                        names,
+                        guarded_ro: config.read_only,
+                    },
+                },
+            })
+        })
     }
 }
 
@@ -1681,6 +1348,15 @@ fn read_lenenc_int(buf: &[u8]) -> Option<(u64, usize)> {
         )),
         _ => None,
     }
+}
+
+/// EOF or OK packet after the last row; a row that starts with 0xfe holds a value of 16 MiB or more.
+fn is_result_end(pkt: &[u8]) -> bool {
+    pkt.first() == Some(&0xfe) && pkt.len() < 0x0100_0000
+}
+
+fn skip_lenenc_int(buf: &[u8], pos: usize) -> Option<usize> {
+    read_lenenc_int(buf.get(pos..)?).map(|(_, used)| pos + used)
 }
 
 fn skip_lenenc_str(buf: &[u8], pos: &mut usize) -> Option<String> {
@@ -2156,31 +1832,6 @@ fn format_mysql_binary_time(slice: &[u8]) -> String {
     format!("{sign}{hh:02}:{mm:02}:{ss:02}")
 }
 
-fn classify_io_error(err: &io::Error) -> SqlDriverError {
-    if matches!(
-        err.kind(),
-        io::ErrorKind::ConnectionRefused
-            | io::ErrorKind::TimedOut
-            | io::ErrorKind::HostUnreachable
-            | io::ErrorKind::NetworkUnreachable
-            | io::ErrorKind::ConnectionReset
-            | io::ErrorKind::UnexpectedEof
-            | io::ErrorKind::BrokenPipe
-    ) {
-        SqlDriverError::connect("tcp", "unreachable", err.to_string())
-    } else {
-        SqlDriverError::connect("server", "unknown", err.to_string())
-    }
-}
-
-fn driver_to_edit_err(err: SqlDriverError) -> SqlEditError {
-    SqlEditError {
-        message: err.message,
-        fix: err.fix,
-        edit: None,
-    }
-}
-
 // ------------------------------------------------ Auth scramble & SHA-1
 
 fn compute_auth_response(
@@ -2211,12 +1862,12 @@ fn compute_auth_response(
             let s3: [u8; 32] = h.finalize().into();
             Ok(s1.iter().zip(s3.iter()).map(|(a, b)| a ^ b).collect())
         }
-        "mysql_clear_password" => {
+        "mysql_clear_password" | "sha256_password" => {
             if !encrypted {
                 return Err(SqlDriverError::connect(
                     "auth",
                     "tls-unsupported",
-                    "mysql_clear_password requires TLS.",
+                    format!("{plugin} requires TLS."),
                 ));
             }
             let mut out = password.as_bytes().to_vec();
@@ -2225,7 +1876,7 @@ fn compute_auth_response(
         }
         other => Err(SqlDriverError::connect(
             "auth",
-            "auth",
+            "unknown",
             format!("Unsupported MySQL authentication plugin: {other}"),
         )),
     }
@@ -2296,11 +1947,16 @@ fn sha1_digest(input: &[u8]) -> [u8; 20] {
 #[cfg(test)]
 pub(crate) mod tests {
     use std::net::TcpListener;
+    use std::net::{Shutdown, TcpStream};
+    use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
     use std::sync::mpsc;
     use std::thread;
 
     use super::*;
+    use crate::sql_http::SslConfig;
+    use crate::sql_postgres::hex_lower;
+    use std::io;
 
     fn write_lenenc_str(buf: &mut Vec<u8>, s: &str) {
         write_lenenc_int(buf, s.len() as u64);
@@ -2675,8 +2331,8 @@ pub(crate) mod tests {
         let _ = TcpStream::connect_timeout(&addr, Duration::from_secs(1));
     }
 
-    fn cfg(addr: SocketAddr, pw: &str, ssl_mode: &str) -> MysqlConnectConfig {
-        MysqlConnectConfig {
+    fn cfg(addr: SocketAddr, pw: &str, ssl_mode: &str) -> SocketConfig {
+        SocketConfig {
             host: "127.0.0.1".into(),
             port: addr.port(),
             addrs: vec![addr],
@@ -2689,6 +2345,7 @@ pub(crate) mod tests {
             },
             read_only: false,
             connect_timeout: Duration::from_secs(5),
+            allow_private_host: true,
         }
     }
 
@@ -2796,7 +2453,7 @@ pub(crate) mod tests {
             .err()
             .unwrap();
         cancel_t.join().unwrap();
-        assert!(err.cancelled);
+        assert!(ctl2.failure(err).cancelled);
         assert!(kill_rx.recv_timeout(Duration::from_secs(2)).is_ok());
 
         pool.stop_all();
@@ -3127,6 +2784,10 @@ pub(crate) mod tests {
             write_mysql_packet(&mut ks, 1, &[0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00]).unwrap();
             let _ = read_mysql_packet(&mut kr); // COM_QUIT
 
+            // A statement that absorbs the KILL if it came late.
+            let _ = read_mysql_packet(&mut r1).unwrap();
+            write_mysql_packet(&mut s1, 1, &[0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00]).unwrap();
+
             // Same Connection 1 serves CREATE TEMPORARY TABLE + name_context (SELECT DATABASE()).
             let _ = read_mysql_packet(&mut r1).unwrap();
             write_mysql_packet(&mut s1, 1, &[0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00]).unwrap();
@@ -3188,5 +2849,92 @@ pub(crate) mod tests {
         assert!(pool.run_query("my-drain", &c, "DO 1", false, &ctl3).is_ok());
         pool.stop_all();
         srv.join().unwrap();
+    }
+
+    /// Signs in one client, answers each packet with the next of `replies`, and returns the last
+    /// packet it read.
+    fn scripted_mysql(
+        replies: Vec<Vec<Vec<u8>>>,
+    ) -> (SocketAddr, std::thread::JoinHandle<Vec<u8>>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = thread::spawn(move || {
+            let caps = CLIENT_PROTOCOL_41
+                | CLIENT_SECURE_CONNECTION
+                | CLIENT_PLUGIN_AUTH
+                | CLIENT_DEPRECATE_EOF;
+            let (mut sock, _) = listener.accept().unwrap();
+            let greeting = mock_handshake_v10(caps, "mysql_native_password");
+            write_mysql_packet(&mut sock, 0, &greeting).unwrap();
+            let mut reader = BufReader::new(sock.try_clone().unwrap());
+            read_mysql_packet(&mut reader).unwrap();
+            write_mysql_packet(&mut sock, 2, &ok_status(0x0002)).unwrap();
+            for reply in replies {
+                read_mysql_packet(&mut reader).unwrap();
+                for (i, packet) in reply.iter().enumerate() {
+                    write_mysql_packet(&mut sock, i as u8 + 1, packet).unwrap();
+                }
+            }
+            read_mysql_packet(&mut reader).map_or(Vec::new(), |p| p.0)
+        });
+        (addr, server)
+    }
+
+    fn ok_status(status: u16) -> Vec<u8> {
+        let [low, high] = status.to_le_bytes();
+        vec![0x00, 0, 0, low, high, 0, 0]
+    }
+
+    fn one_column(value: &str, status: u16) -> Vec<Vec<u8>> {
+        let mut row = Vec::new();
+        write_lenenc_str_test(&mut row, value.as_bytes());
+        let mut end = ok_status(status);
+        end[0] = 0xfe;
+        vec![vec![1], mock_col_def("n", 0xfd), row, end]
+    }
+
+    #[test]
+    fn a_procedure_shows_its_first_result_and_leaves_no_reply_behind() {
+        let mut call = one_column("first", 0x000A);
+        call.extend(one_column("second", 0x000A));
+        call.push(ok_status(0x0002));
+        let (addr, server) = scripted_mysql(vec![call, one_column("next", 0x0002)]);
+        let mut client = MysqlClient::connect(&cfg(addr, "", "disable")).unwrap();
+        let (_, rows, _) = client.query_all("CALL two_results()").unwrap();
+        assert_eq!(rows, [json!({ "n": "first" })]);
+        let (_, rows, _) = client.query_all("SELECT n").unwrap();
+        assert_eq!(rows, [json!({ "n": "next" })]);
+        client.quit();
+        assert_eq!(server.join().unwrap(), [COM_QUIT]);
+    }
+
+    #[test]
+    fn the_session_knows_its_transaction_and_when_the_server_ends_it() {
+        let killed = vec![mock_err_pkt(3169, "Session was killed")];
+        let replies = vec![vec![ok_status(0x0003)], vec![ok_status(0x0002)], killed];
+        let (addr, server) = scripted_mysql(replies);
+        let mut client = MysqlClient::connect(&cfg(addr, "", "disable")).unwrap();
+        client.query_all("BEGIN").unwrap();
+        assert!(client.in_transaction());
+        client.query_all("COMMIT").unwrap();
+        assert!(!client.in_transaction());
+        assert!(client.query_all("SELECT 1").is_err());
+        assert!(!client.is_healthy());
+        client.quit();
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn a_kill_goes_to_the_server_that_runs_the_session() {
+        let (addr, server) = scripted_mysql(Vec::new());
+        let config = cfg(addr, "", "disable");
+        let client = MysqlClient::connect(&config).unwrap();
+        let moved = SocketConfig {
+            addrs: vec!["127.0.0.2:1".parse().unwrap()],
+            ..config
+        };
+        assert_eq!(client.side_config(&moved).addrs, [addr]);
+        client.quit();
+        server.join().unwrap();
     }
 }
