@@ -213,6 +213,25 @@ function parseSsl(value: unknown): SqlConnectionSsl | null {
   return { mode: value.mode, ...(ca ? { caPath: ca } : {}), ...(cert ? { certPath: cert } : {}), ...(key ? { keyPath: key } : {}) };
 }
 
+/** What is wrong with a connection's TLS files; each is also the fix hint the test report shows. */
+export type SqlSslProblem = 'tls-ca-needed' | 'tls-client-pair';
+
+export const SSL_PROBLEM_MESSAGE: Readonly<Record<SqlSslProblem, string>> = {
+  'tls-ca-needed': 'verify-ca needs a CA file. Choose one, or use verify-full.',
+  'tls-client-pair': 'Choose both the client certificate and its key, or neither.',
+};
+
+/**
+ * TLS settings no connection may be opened with. The parser still takes them,
+ * so a connection saved with them stays listed and can be fixed.
+ */
+export function sslProblem({ engine, ssl }: Pick<SqlConnectionDraft, 'engine' | 'ssl'>): SqlSslProblem | null {
+  if (!ssl || ssl.mode === 'disable') return null;
+  // Without the host name, the public roots would accept anyone's certificate. SQL Server always checks the name.
+  if (ssl.mode === 'verify-ca' && !ssl.caPath && engine !== 'sqlserver') return 'tls-ca-needed';
+  return Boolean(ssl.certPath) === Boolean(ssl.keyPath) ? null : 'tls-client-pair';
+}
+
 /**
  * Strict parser for a draft: every field is rebuilt, so an unknown key from
  * the renderer never reaches the catalog. Returns null on any mismatch.
@@ -610,6 +629,24 @@ const sameHops = (a: SqlSshHop[] = [], b: SqlSshHop[] = []) =>
 export function sameSshTarget(a: SqlConnectionDraft['ssh'], b: SqlConnectionDraft['ssh']): boolean {
   if (!a || !b) return !a && !b;
   return a.host === b.host && a.port === b.port && a.user === b.user && a.auth === b.auth && a.keyPath === b.keyPath && sameHops(a.jumps, b.jumps);
+}
+
+/** A saved password belongs to one target; another host, user or TLS mode must be given it again. */
+export function sameConnectionTarget(a: SqlConnectionDraft, b: SqlConnectionDraft): boolean {
+  return (
+    a.engine === b.engine &&
+    a.host === b.host &&
+    a.port === b.port &&
+    a.database === b.database &&
+    a.user === b.user &&
+    a.path === b.path &&
+    a.d1?.accountId === b.d1?.accountId &&
+    a.d1?.databaseId === b.d1?.databaseId &&
+    a.ssl?.mode === b.ssl?.mode &&
+    a.ssl?.caPath === b.ssl?.caPath &&
+    // A tunnel decides which machine answers for the database host.
+    sameSshTarget(a.ssh, b.ssh)
+  );
 }
 
 /** Secret-store id of a connection's password; only main reads it. */

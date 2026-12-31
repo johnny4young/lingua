@@ -268,6 +268,11 @@ describe('DataGrip import', () => {
     ]);
   });
 
+  it('keeps verify-ca without a CA file as it is, never as a weaker or stronger mode', () => {
+    const bare = local.replace('<ca-cert>$USER_HOME$/ca.pem</ca-cert>', '').replace('VERIFY_FULL', 'VERIFY_CA');
+    expect(dataGripCandidates(xml, bare, { projectDir: '/work/app', home: HOME })!.found[0]!.draft.ssl).toEqual({ mode: 'verify-ca' });
+  });
+
   it('leaves out a project-relative SQLite file when the project is unknown, and refuses other XML', () => {
     expect(dataGripCandidates(xml, null, { home: HOME })!.found.map((candidate) => candidate.draft.name)).toEqual(['shop', 'maria', 'behind bastion']);
     expect(dataGripCandidates('<project/>', null, { home: HOME })).toBeNull();

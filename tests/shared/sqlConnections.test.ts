@@ -7,6 +7,7 @@ import {
   parseConnectionDraft,
   parseConnectionUrl,
   sameSshTarget,
+  sslProblem,
   takeUrlPassword,
   withoutUrlPassword,
 } from '../../src/shared/sqlConnections';
@@ -260,6 +261,24 @@ describe('HTTP engines', () => {
     });
     expect(parseConnectionUrl('libsql://127.0.0.1?tls=0')).toMatchObject({ draft: { host: '127.0.0.1', port: 8080, ssl: { mode: 'disable' }, passwordMode: 'none' } });
     expect(withoutUrlPassword(`libsql://orders-acme.turso.io?authToken=${token}&tls=1`)).toBe('libsql://orders-acme.turso.io?tls=1');
+  });
+
+  it.each([
+    ['postgres', { mode: 'verify-ca' }, 'tls-ca-needed'],
+    ['mysql', { mode: 'verify-ca' }, 'tls-ca-needed'],
+    ['clickhouse', { mode: 'verify-ca', certPath: '/c.pem' }, 'tls-ca-needed'],
+    ['postgres', { mode: 'verify-ca', caPath: '/ca.pem' }, null],
+    ['sqlserver', { mode: 'verify-ca' }, null],
+    ['sqlserver', { mode: 'verify-full', certPath: '/c.pem' }, 'tls-client-pair'],
+    ['mysql', { mode: 'prefer', keyPath: '/k.pem' }, 'tls-client-pair'],
+    ['mysql', { mode: 'require', certPath: '/c.pem', keyPath: '/k.pem' }, null],
+    // Nothing is encrypted, so no file is read.
+    ['postgres', { mode: 'disable', certPath: '/c.pem' }, null],
+    ['postgres', { mode: 'verify-full' }, null],
+  ] as const)('checks the TLS files of %s with %o, and still parses it', (engine, ssl, problem) => {
+    const draft = { name: 'orders', engine, host: 'db.example.com', port: 5432, ssl, readOnly: false, passwordMode: 'keychain' as const };
+    expect(sslProblem(draft)).toBe(problem);
+    expect(parseConnectionDraft(draft)?.ssl).toEqual(ssl);
   });
 
   it('keeps libSQL to TLS on or off, with no database, user or tunnel', () => {

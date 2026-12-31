@@ -30,6 +30,7 @@ use crate::sql_http::{
     ClickHouseClient, D1Client, HttpQueryResult, LibsqlClient, NeonClient, PinnedHttpTransport,
     SslConfig, fresh_clickhouse_query_id,
 };
+use crate::sql_http_tls::check_settings;
 use crate::sql_import::{
     ENV_FILES, LINGUA_EXPORT_FORMAT, MAX_ENV_BYTES, MAX_IMPORT_BYTES, checked_candidates,
     default_port_for, env_candidates, import_candidates, is_absolute_local_path, is_client_file,
@@ -1586,6 +1587,8 @@ impl SqlService {
         conn: &Value,
         explicit: Option<&str>,
     ) -> Result<Option<String>, SqlDriverError> {
+        // A connection refused for its settings never opens the keychain.
+        http_endpoint_for(conn)?;
         if let Some(pw) = explicit {
             return Ok(Some(pw.to_string()));
         }
@@ -2162,20 +2165,18 @@ fn http_endpoint_for(conn: &Value) -> Result<(String, u16, bool, SslConfig), Sql
         .and_then(Value::as_str)
         .unwrap_or("verify-full")
         .to_string();
+    let file = |key: &str| {
+        ssl_obj
+            .and_then(|s| s.get(key))
+            .and_then(Value::as_str)
+            .filter(|path| !path.is_empty())
+            .map(str::to_string)
+    };
     let ssl = SslConfig {
         mode: ssl_mode.clone(),
-        ca_path: ssl_obj
-            .and_then(|s| s.get("caPath"))
-            .and_then(Value::as_str)
-            .map(str::to_string),
-        cert_path: ssl_obj
-            .and_then(|s| s.get("certPath"))
-            .and_then(Value::as_str)
-            .map(str::to_string),
-        key_path: ssl_obj
-            .and_then(|s| s.get("keyPath"))
-            .and_then(Value::as_str)
-            .map(str::to_string),
+        ca_path: file("caPath"),
+        cert_path: file("certPath"),
+        key_path: file("keyPath"),
     };
     match engine {
         "d1" => Ok((
@@ -2225,6 +2226,7 @@ fn http_endpoint_for(conn: &Value) -> Result<(String, u16, bool, SslConfig), Sql
                 .as_u64()
                 .and_then(valid_port)
                 .unwrap_or(if secure { 8443 } else { 8123 });
+            check_settings(&ssl)?;
             Ok((host.to_string(), port, secure, ssl))
         }
         _ => Err(SqlDriverError::sql(format!(
@@ -3345,6 +3347,107 @@ Match host other
         assert_eq!(on_disk["connections"][1], newer);
         shutdown_mock(addr);
         server.join().unwrap();
+        let _ = fs::remove_dir_all(&user_data);
+    }
+
+    #[test]
+    fn tls_settings_that_cannot_be_checked_are_refused_before_anything_is_sent() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        listener.set_nonblocking(true).unwrap();
+        let user_data = env::temp_dir().join(format!("lingua-sql-ssl-{}", generate_uuid_v4()));
+        fs::create_dir_all(&user_data).unwrap();
+        let cert = env::temp_dir()
+            .join("client.pem")
+            .to_string_lossy()
+            .into_owned();
+        let needs_ca = "verify-ca needs a CA file. Choose one, or use verify-full.";
+        let needs_pair = "Choose both the client certificate and its key, or neither.";
+        let saved = [
+            (json!({ "mode": "verify-ca" }), "tls-ca-needed", needs_ca),
+            (
+                json!({ "mode": "require", "certPath": cert }),
+                "tls-client-pair",
+                needs_pair,
+            ),
+            (
+                json!({ "mode": "verify-full", "keyPath": cert }),
+                "tls-client-pair",
+                needs_pair,
+            ),
+        ];
+        // Saved by a version that still accepted these settings.
+        let stored: Vec<Value> = saved
+            .iter()
+            .enumerate()
+            .map(|(i, (ssl, ..))| {
+                json!({ "version": 1, "id": format!("c_{i}"), "engine": "clickhouse", "name": "CH",
+                    "host": "127.0.0.1", "port": port, "ssl": ssl, "readOnly": false,
+                    "passwordMode": "session", "createdAt": "2026-10-21T00:00:00.000Z",
+                    "updatedAt": "2026-10-21T00:00:00.000Z" })
+            })
+            .collect();
+        let file = user_data.join(CONNECTIONS_FILE);
+        let text = json!({ "version": 1, "connections": stored }).to_string();
+        fs::write(&file, &text).unwrap();
+        let svc = free_service(&user_data);
+
+        for (i, (ssl, fix, message)) in saved.iter().enumerate() {
+            let id = json!(format!("c_{i}"));
+            svc.session_password(&[id.clone(), json!("fake-password")]);
+            let tested = svc
+                .handle_invoke("sql-db:test", &[json!({ "connectionId": id })])
+                .unwrap()
+                .unwrap();
+            let step = json!({ "id": "tls", "status": "failed", "detail": message, "fix": fix });
+            assert_eq!(tested["steps"], json!([step]));
+            let options = json!({ "timeoutMs": 5000 });
+            let run = svc.execute(&[json!("r"), id.clone(), json!("SELECT 1"), options]);
+            assert_eq!(run["status"], "connection-failed", "{run}");
+            assert_eq!(
+                (&run["errorMessage"], &run["fix"]),
+                (&json!(message), &json!(fix))
+            );
+            let explored = svc.introspect(&[id, json!({ "level": "schemas" })]);
+            assert_eq!(explored, json!({ "errorMessage": message, "fix": fix }));
+            let listed = svc.handle_invoke("sql-db:catalog", &[]).unwrap().unwrap();
+            assert_eq!(&listed["connections"][i]["ssl"], ssl);
+        }
+        assert_eq!(
+            listener.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+        assert_eq!(fs::read_to_string(&file).unwrap(), text);
+        // An old connection still takes an edit that leaves its settings alone.
+        let mut renamed = stored[0].clone();
+        renamed["name"] = json!("Renamed");
+        let edited = svc.save(&[renamed, json!("c_0")]).unwrap();
+        assert_eq!(edited["connection"]["name"], "Renamed", "{edited}");
+        assert_eq!(edited["connection"]["ssl"], json!({ "mode": "verify-ca" }));
+        let _ = fs::remove_dir_all(&user_data);
+    }
+
+    #[test]
+    fn tls_settings_that_cannot_be_checked_never_reach_the_keychain() {
+        let (user_data, mock) = keychain_profile("ssl-kr");
+        let svc = keychain_service(&user_data, &mock);
+        let ssl = json!({ "mode": "verify-ca" });
+        let draft = json!({ "engine": "clickhouse", "name": "CH", "host": "127.0.0.1", "port": 1,
+            "ssl": ssl, "readOnly": false, "passwordMode": "keychain" });
+        let saved = svc.save(&[draft, Value::Null, json!("fake-password")]);
+        let id = saved.unwrap()["connection"]["id"].clone();
+        assert_eq!(mock.values(), ["fake-password"]);
+        mock.calls.lock().unwrap().clear();
+
+        let options = json!({ "timeoutMs": 5000 });
+        let tested = svc.handle_invoke("sql-db:test", &[json!({ "connectionId": id })]);
+        assert_eq!(tested.unwrap().unwrap()["steps"][0]["fix"], "tls-ca-needed");
+        let run = svc.execute(&[json!("r"), id.clone(), json!("SELECT 1"), options]);
+        assert_eq!(run["fix"], "tls-ca-needed", "{run}");
+        let explored = svc.introspect(&[id.clone(), json!({ "level": "schemas" })]);
+        assert_eq!(explored["fix"], "tls-ca-needed", "{explored}");
+        let _ = svc.handle_invoke("sql-db:estimate", &[id, json!("SELECT 1")]);
+        assert_eq!(*mock.calls.lock().unwrap(), Vec::<String>::new());
         let _ = fs::remove_dir_all(&user_data);
     }
 
