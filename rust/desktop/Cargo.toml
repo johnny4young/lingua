@@ -50,6 +50,11 @@ winapi-util = "0.1"
 [target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
 keyring = { version = "3", features = ["sync-secret-service", "crypto-rust"] }
 
+# Strip C++ debug symbols from the bundled DuckDB amalgamation in dev/test builds
+# so CI and local checks stay fast and small without changing runtime behavior.
+[profile.dev.package.libduckdb-sys]
+debug = false
+
 [profile.release]
 lto = true
 codegen-units = 1

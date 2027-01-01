@@ -35,6 +35,8 @@ export function buildRustDesktopCheckSteps(root = repoRoot) {
         '--manifest-path',
         manifest,
         '--all-targets',
+        '--profile',
+        'test',
         '--',
         '-D',
         'warnings',

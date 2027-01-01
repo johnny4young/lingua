@@ -16,6 +16,18 @@ describe('check-rust-desktop', () => {
       path.join('scripts', 'build-rust-desktop-bridge.mjs'),
       '--check',
     ]);
+    expect(steps[2]?.args).toEqual([
+      'clippy',
+      '--locked',
+      '--manifest-path',
+      path.join('rust', 'desktop', 'Cargo.toml'),
+      '--all-targets',
+      '--profile',
+      'test',
+      '--',
+      '-D',
+      'warnings',
+    ]);
     expect(steps.at(-1)?.args).toEqual([
       'test',
       '--locked',
