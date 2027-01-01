@@ -13,13 +13,21 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use url::Host;
 
-use crate::sql_engine::{RunControl, SqlDriverError, SqlEditError};
+use crate::sql_engine::{RowEditFailure, RunControl, SqlDriverError, SqlEditError};
 use crate::sql_http::{HttpQueryResult, SslConfig};
 use crate::sql_postgres::hex_lower;
 
 const SESSION_WAIT_POLL: Duration = Duration::from_millis(20);
-/// How long a server may take to end a statement after it accepted a cancel.
-const CANCEL_GRACE: Duration = Duration::from_millis(if cfg!(test) { 400 } else { 5_000 });
+/// A stop that takes longer than this is answered while the server is still ending the statement.
+pub(crate) const STOP_ANSWER: Duration =
+    Duration::from_millis(if cfg!(test) { 400 } else { 5_000 });
+/// Undoing a statement can take as long as it ran. Closing the socket before the server is done
+/// would undo the whole transaction, so that waits much longer.
+const STOP_LIMIT: Duration = if cfg!(test) {
+    Duration::from_secs(3)
+} else {
+    Duration::from_mins(30)
+};
 /// A cancel that arrives between two statements of a run does nothing, so it is sent again.
 const CANCEL_RETRY: Duration = Duration::from_millis(if cfg!(test) { 100 } else { 1_000 });
 /// Bounds the network work that closes a result nobody reads any more.
@@ -168,34 +176,129 @@ fn tls_is_idle(
     }
 }
 
-pub(crate) fn connect_pinned_tcp(
-    addrs: &[SocketAddr],
-    timeout: Duration,
-) -> Result<(TcpStream, SocketAddr), SqlDriverError> {
-    let deadline = Instant::now() + timeout;
-    let mut last_err: Option<io::Error> = None;
-    for &addr in addrs {
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        if remaining.is_zero() {
-            break;
-        }
-        match TcpStream::connect_timeout(&addr, remaining) {
-            Ok(sock) => {
-                let _ = sock.set_nodelay(true);
-                let rw = deadline
-                    .saturating_duration_since(Instant::now())
-                    .max(Duration::from_millis(1));
-                let _ = sock.set_read_timeout(Some(rw));
-                let _ = sock.set_write_timeout(Some(rw));
-                return Ok((sock, addr));
-            }
-            Err(err) => last_err = Some(err),
+/// One deadline for a whole sign-in. It holds by closing the socket, so no loop that reads from the
+/// server can outlast it, and a stop ends the sign-in the same way.
+pub(crate) struct SignIn {
+    deadline: Instant,
+    state: Mutex<SignInState>,
+    over: Condvar,
+}
+
+#[derive(Default)]
+struct SignInState {
+    sock: Option<TcpStream>,
+    watched: bool,
+    over: bool,
+    late: bool,
+    stopped: bool,
+}
+
+impl SignInState {
+    fn close_socket(&self) {
+        if let Some(sock) = &self.sock {
+            let _ = sock.shutdown(Shutdown::Both);
         }
     }
-    let detail = last_err
-        .map(|e| e.to_string())
-        .unwrap_or_else(|| "Connection timed out.".to_string());
-    Err(SqlDriverError::connect("tcp", "unreachable", detail))
+}
+
+impl SignIn {
+    pub(crate) fn new(budget: Duration) -> Arc<Self> {
+        Arc::new(Self {
+            deadline: Instant::now() + budget,
+            state: Mutex::default(),
+            over: Condvar::new(),
+        })
+    }
+
+    fn state(&self) -> MutexGuard<'_, SignInState> {
+        self.state.lock().expect("sql sign-in")
+    }
+
+    pub(crate) fn time_left(&self) -> Duration {
+        self.deadline.saturating_duration_since(Instant::now())
+    }
+
+    /// Connects to the first address that answers and watches that socket.
+    pub(crate) fn connect(
+        self: &Arc<Self>,
+        addrs: &[SocketAddr],
+    ) -> Result<TcpStream, SqlDriverError> {
+        let sock = crate::sql_ops::connect_any(addrs, self.time_left())
+            .map_err(|err| SqlDriverError::connect("tcp", "unreachable", err.to_string()))?;
+        let _ = sock.set_nodelay(true);
+        let left = self.time_left().max(Duration::from_millis(1));
+        let _ = sock.set_read_timeout(Some(left));
+        let _ = sock.set_write_timeout(Some(left));
+        let mut state = self.state();
+        if state.stopped {
+            return Err(SqlDriverError::cancelled("Query cancelled"));
+        }
+        state.sock = Some(sock.try_clone().map_err(|err| classify_io_error(&err))?);
+        if !std::mem::replace(&mut state.watched, true) {
+            let watch = Arc::clone(self);
+            std::thread::spawn(move || {
+                let left = watch.time_left();
+                let waited = watch
+                    .over
+                    .wait_timeout_while(watch.state(), left, |s| !s.over);
+                let mut state = waited.expect("sql sign-in").0;
+                if !state.over {
+                    state.late = true;
+                    state.close_socket();
+                }
+            });
+        }
+        Ok(sock)
+    }
+
+    fn stop(&self) {
+        let mut state = self.state();
+        if !state.over {
+            state.stopped = true;
+            state.close_socket();
+        }
+    }
+
+    /// Ends the watch; a socket closed on purpose reports why.
+    pub(crate) fn finish<T>(
+        &self,
+        outcome: Result<T, SqlDriverError>,
+    ) -> Result<T, SqlDriverError> {
+        let mut state = self.state();
+        state.over = true;
+        state.sock = None;
+        self.over.notify_all();
+        if state.stopped {
+            return Err(SqlDriverError::cancelled("Query cancelled"));
+        }
+        if state.late {
+            return Err(classify_io_error(&io::ErrorKind::TimedOut.into()));
+        }
+        outcome
+    }
+}
+
+/// Signs in within the connection's time; `control` can stop it.
+pub(crate) fn sign_in<C: SocketClient>(
+    config: &SocketConfig,
+    control: Option<&RunControl>,
+) -> Result<C, SqlDriverError> {
+    let sign_in = SignIn::new(config.connect_timeout);
+    if let Some(control) = control {
+        let watched = Arc::clone(&sign_in);
+        control.set_cancel_hook(Box::new(move || watched.stop()));
+    }
+    let client = C::open(config, &sign_in);
+    sign_in.finish(client)
+}
+
+/// Reads past data that is too large to keep.
+pub(crate) fn skip_bytes(from: &mut impl Read, len: u64) -> io::Result<()> {
+    let skipped = io::copy(&mut from.by_ref().take(len), &mut io::sink())?;
+    if skipped < len {
+        return Err(io::ErrorKind::UnexpectedEof.into());
+    }
+    Ok(())
 }
 
 pub(crate) fn classify_io_error(err: &io::Error) -> SqlDriverError {
@@ -225,12 +328,25 @@ pub(crate) fn classify_io_error(err: &io::Error) -> SqlDriverError {
     }
 }
 
+/// An error before COMMIT, so nothing was saved.
 pub(crate) fn driver_to_edit_err(err: SqlDriverError) -> SqlEditError {
+    if err.timed_out {
+        return RowEditFailure::TooSlow.into();
+    }
     SqlEditError {
         message: err.message,
         fix: err.fix,
         edit: None,
     }
+}
+
+/// What is left of a row edit's time, for the next read.
+pub(crate) fn edit_time_left(deadline: Instant) -> Result<Duration, SqlEditError> {
+    let left = deadline.saturating_duration_since(Instant::now());
+    if left.is_zero() {
+        return Err(RowEditFailure::TooSlow.into());
+    }
+    Ok(left)
 }
 
 /// The error of a COMMIT: a refused one rolled back, but without an answer in step nobody knows.
@@ -258,11 +374,22 @@ pub(crate) struct StopGate {
 #[derive(Default)]
 struct GateState {
     reading: bool,
-    stopped: bool,
+    stopped_at: Option<Instant>,
     /// A cancel is on its way to the server.
     asking: bool,
-    /// The cancel failed or was not obeyed, so the socket was closed.
+    accepted: bool,
+    /// The session cannot be used again, so the socket was closed or will be.
     broken: bool,
+}
+
+/// What became of a request to cancel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Asked {
+    Accepted,
+    /// The server never got it, or refused it.
+    Refused,
+    /// It was sent without an answer, so it could still reach the next statement of the session.
+    Unconfirmed,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -280,7 +407,7 @@ impl StopGate {
 
     fn enter(&self) -> Result<(), SqlDriverError> {
         let mut state = self.state();
-        if state.stopped {
+        if state.stopped_at.is_some() {
             return Err(SqlDriverError::cancelled("Query cancelled"));
         }
         state.reading = true;
@@ -296,7 +423,7 @@ impl StopGate {
             .changed
             .wait_while(state, |s| s.asking)
             .expect("stop gate");
-        match (state.stopped, state.broken) {
+        match (state.accepted, state.broken) {
             (_, true) => Left::Broken,
             (true, false) => Left::Cancelled,
             (false, false) => Left::Undisturbed,
@@ -306,36 +433,57 @@ impl StopGate {
     /// True once the statement being read should end.
     pub(crate) fn wants_cancel(&self) -> bool {
         let state = self.state();
-        state.stopped && state.reading
+        state.stopped_at.is_some() && state.reading
     }
 
-    /// Cancel hook: `ask` asks the server to cancel and says whether it took the request. The
-    /// socket is closed when it did not, or when the read does not end within the grace period.
+    /// True when the server has been ending the stopped statement for so long that nobody waits.
+    fn is_overdue(&self) -> bool {
+        let stopped_at = self.state().stopped_at;
+        stopped_at.is_some_and(|at| at.elapsed() > STOP_ANSWER)
+    }
+
+    /// Cancel hook: `ask` asks the server to cancel. The socket is closed when the server did not
+    /// accept that, or when it does not end the statement for a very long time.
     fn hook(
         self: &Arc<Self>,
         sock: TcpStream,
-        mut ask: Box<dyn FnMut() -> bool + Send>,
+        mut ask: Box<dyn FnMut() -> Asked + Send>,
     ) -> Box<dyn FnOnce() + Send> {
         let gate = Arc::clone(self);
         Box::new(move || {
             let started = Instant::now();
             let mut state = gate.state();
-            state.stopped = true;
+            state.stopped_at = Some(started);
             while state.reading {
-                state.asking = true;
-                drop(state);
-                let taken = ask();
-                state = gate.state();
-                state.asking = false;
-                state.broken = !taken || started.elapsed() > CANCEL_GRACE;
-                gate.changed.notify_all();
-                if state.broken {
+                // Only a cancel sent early can have missed the statement.
+                if !state.accepted || started.elapsed() < STOP_ANSWER {
+                    state.asking = true;
+                    drop(state);
+                    let asked = ask();
+                    state = gate.state();
+                    state.asking = false;
+                    match asked {
+                        Asked::Accepted => state.accepted = true,
+                        // A statement that ended meanwhile leaves a session in step.
+                        Asked::Refused => state.broken |= state.reading && !state.accepted,
+                        Asked::Unconfirmed => state.broken = true,
+                    }
+                    gate.changed.notify_all();
+                }
+                let late = started.elapsed() > STOP_LIMIT;
+                state.broken |= late;
+                if late || (state.broken && !state.accepted) {
                     let _ = sock.shutdown(Shutdown::Both);
                     return;
                 }
+                let wait = if started.elapsed() < STOP_ANSWER {
+                    CANCEL_RETRY
+                } else {
+                    STOP_LIMIT.saturating_sub(started.elapsed()) + CANCEL_RETRY
+                };
                 state = gate
                     .changed
-                    .wait_timeout_while(state, CANCEL_RETRY, |s| s.reading)
+                    .wait_timeout_while(state, wait, |s| s.reading)
                     .expect("stop gate")
                     .0;
             }
@@ -347,7 +495,8 @@ impl StopGate {
 
 /// One signed-in connection of an engine.
 pub trait SocketClient: Sized + Send + 'static {
-    fn connect(config: &SocketConfig) -> Result<Self, SqlDriverError>;
+    /// Connects through `sign_in`, which bounds everything up to the first statement.
+    fn open(config: &SocketConfig, sign_in: &Arc<SignIn>) -> Result<Self, SqlDriverError>;
     fn stream(&self) -> &SocketStream;
     fn set_io_timeout(&mut self, timeout: Option<Duration>) {
         self.stream().set_timeouts(timeout);
@@ -359,12 +508,33 @@ pub trait SocketClient: Sized + Send + 'static {
     /// What decides which table a bare name means, to compare two sessions.
     fn name_context(&mut self) -> Result<String, SqlDriverError>;
     /// Asks the server that runs this session to cancel its statement.
-    fn canceller(&self, config: &SocketConfig) -> Box<dyn FnMut() -> bool + Send>;
+    fn canceller(&self, config: &SocketConfig) -> Box<dyn FnMut() -> Asked + Send>;
     /// For an engine whose cancel travels on the session's own socket.
     fn watch(&mut self, _gate: Option<Arc<StopGate>>) {}
     /// Takes in what a cancel may still leave behind.
     fn settle_cancel(&mut self) {}
+    /// Why a value of the last reads could not be shown. The reply was still read in step.
+    fn take_value_error(&mut self) -> Option<SqlDriverError>;
     fn close(self);
+}
+
+/// How a run may use its session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Access {
+    ReadWrite,
+    ReadOnly,
+    /// One confirmed write on a read-only connection.
+    ConfirmedWrite,
+}
+
+impl Access {
+    pub(crate) fn of(config: &SocketConfig, host_read_write: bool) -> Self {
+        match (config.read_only, host_read_write) {
+            (false, _) => Self::ReadWrite,
+            (true, false) => Self::ReadOnly,
+            (true, true) => Self::ConfirmedWrite,
+        }
+    }
 }
 
 /// The rows of a statement that are still on the server.
@@ -392,6 +562,8 @@ struct SlotState<C> {
     fingerprint: String,
     client: Option<C>,
     active_raw: Option<TcpStream>,
+    /// The stop of the run that holds the session.
+    gate: Option<Arc<StopGate>>,
     /// The session ended inside the user's transaction and nobody was told yet.
     lost_transaction: bool,
 }
@@ -409,6 +581,7 @@ impl<C> Default for SessionSlot<C> {
                 fingerprint: String::new(),
                 client: None,
                 active_raw: None,
+                gate: None,
                 lost_transaction: false,
             }),
             ready: Condvar::new(),
@@ -464,12 +637,50 @@ impl<C: SocketClient> SessionLease<C> {
             Left::Cancelled => {
                 let client = self.client();
                 if client.is_healthy() {
-                    client.set_io_timeout(Some(CLOSE_TIMEOUT));
+                    // SQL Server answers its cancel only after it has undone the statement.
+                    client.set_io_timeout(Some(STOP_LIMIT));
                     client.settle_cancel();
                     client.set_io_timeout(None);
                 }
             }
             Left::Broken => self.broken = true,
+        }
+    }
+
+    /// The error of a result with a value that cannot be shown. A write is read to its end, so its
+    /// error can say that it finished; any other result is left.
+    fn leave_unshown<R: ServerRows<C>>(
+        &mut self,
+        rows: Option<&mut R>,
+        reason: SqlDriverError,
+        writes: bool,
+    ) -> SqlDriverError {
+        let client = self.client();
+        if let Some(rows) = rows {
+            if writes {
+                loop {
+                    match rows.next_row(client) {
+                        Ok(Some(_)) => {}
+                        Ok(None) => break,
+                        Err(err) => return err,
+                    }
+                }
+            } else {
+                client.set_io_timeout(Some(CLOSE_TIMEOUT));
+                rows.close(client);
+                client.set_io_timeout(None);
+            }
+            client.take_value_error();
+        }
+        if !writes {
+            return reason;
+        }
+        SqlDriverError {
+            explained: true,
+            ..SqlDriverError::sql(format!(
+                "The statement finished, but its result cannot be shown. {}",
+                reason.message
+            ))
         }
     }
 }
@@ -480,6 +691,7 @@ impl<C: SocketClient> Drop for SessionLease<C> {
         let client = self.client.take();
         let mut state = self.slot.state();
         state.active_raw = None;
+        state.gate = None;
         if let Some(mut client) = client {
             client.watch(None);
             if client.is_healthy() && !self.broken {
@@ -515,6 +727,12 @@ impl<C: SocketClient, R: ServerRows<C>> Iterator for SessionRows<C, R> {
             return Some(Err(stopped));
         }
         let mut row = self.rows.next_row(self.lease.client());
+        if row.is_ok()
+            && let Some(reason) = self.lease.client().take_value_error()
+        {
+            let rest = matches!(row, Ok(Some(_))).then_some(&mut self.rows);
+            row = Err(self.lease.leave_unshown(rest, reason, self.whole));
+        }
         self.done = !matches!(row, Ok(Some(_)));
         if self.done || !self.whole {
             self.lease.end_read(row.as_mut().err(), !self.done);
@@ -533,6 +751,12 @@ impl<C: SocketClient, R: ServerRows<C>> Drop for SessionRows<C, R> {
         self.rows.close(client);
         client.set_io_timeout(None);
     }
+}
+
+fn still_ending() -> SqlDriverError {
+    SqlDriverError::sql(
+        "The server is still ending a statement that was stopped on this connection, so this statement was not run. Run it again when the server has finished.",
+    )
 }
 
 fn lost_transaction() -> SqlDriverError {
@@ -638,6 +862,9 @@ impl<C: SocketClient> SessionPool<C> {
         let mut state = slot.state();
         while state.busy {
             control.check()?;
+            if state.gate.as_ref().is_some_and(|gate| gate.is_overdue()) {
+                return Err(still_ending());
+            }
             state = slot
                 .ready
                 .wait_timeout(state, SESSION_WAIT_POLL)
@@ -666,10 +893,13 @@ impl<C: SocketClient> SessionPool<C> {
             broken: false,
         };
         if lease.client.is_none() {
-            lease.client = Some(C::connect(config)?);
+            lease.client = Some(sign_in(config, Some(control))?);
         }
         let raw = lease.client().stream().sock().try_clone();
-        lease.slot.state().active_raw = Some(raw.map_err(|err| classify_io_error(&err))?);
+        let mut state = lease.slot.state();
+        state.active_raw = Some(raw.map_err(|err| classify_io_error(&err))?);
+        state.gate = Some(Arc::clone(&lease.gate));
+        drop(state);
         Ok(lease)
     }
 
@@ -692,7 +922,17 @@ impl<C: SocketClient> SessionPool<C> {
         control.begin_statement()?;
         gate.enter()?;
         let started = Instant::now();
+        client.take_value_error();
         let mut outcome = work(client);
+        if let Ok(begun) = &mut outcome
+            && let Some(reason) = client.take_value_error()
+        {
+            let rest = match begun {
+                Started::Rows { rows, .. } => Some(rows),
+                Started::Whole { .. } => None,
+            };
+            outcome = Err(lease.leave_unshown(rest, reason, control.writes()));
+        }
         let more = matches!(outcome, Ok(Started::Rows { .. }));
         let whole = more && control.writes();
         if !whole {
@@ -739,6 +979,13 @@ mod tests {
     struct Script {
         /// Whether the server takes a cancel, which then ends the read.
         obeys: bool,
+        /// What a cancel reports, when that differs from what the server does.
+        asked: Option<Asked>,
+        /// Ends a read that ignored its cancel.
+        undone: bool,
+        /// Connects and then says nothing.
+        silent: bool,
+        value_error: Option<SqlDriverError>,
         connects: usize,
         cancels: usize,
         settled: usize,
@@ -771,6 +1018,9 @@ mod tests {
                     *lock.lock().unwrap() = false;
                     return SqlDriverError::sql("cancelled by the server");
                 }
+                if self.script.lock().unwrap().undone {
+                    return SqlDriverError::sql("undone by the server");
+                }
                 if !self.stream.is_idle_alive(|_| true) {
                     self.healthy = false;
                     return SqlDriverError::connect("tcp", "unreachable", "socket closed");
@@ -780,8 +1030,8 @@ mod tests {
     }
 
     impl SocketClient for Fake {
-        fn connect(config: &SocketConfig) -> Result<Self, SqlDriverError> {
-            let (tcp, _) = connect_pinned_tcp(&config.addrs, config.connect_timeout)?;
+        fn open(config: &SocketConfig, sign_in: &Arc<SignIn>) -> Result<Self, SqlDriverError> {
+            let mut tcp = sign_in.connect(&config.addrs)?;
             let scripts = SCRIPTS.lock().unwrap();
             let script = &scripts.iter().find(|(p, _)| *p == config.port).unwrap().1;
             let mut seen = script.lock().unwrap();
@@ -789,7 +1039,12 @@ mod tests {
             if let Some(run) = seen.stop_on_connect.take() {
                 run.cancel();
             }
+            let silent = seen.silent;
             drop(seen);
+            if silent {
+                tcp.read_exact(&mut [0])
+                    .map_err(|err| classify_io_error(&err))?;
+            }
             Ok(Self {
                 stream: SocketStream::Plain(tcp),
                 script: Arc::clone(script),
@@ -812,20 +1067,33 @@ mod tests {
         fn name_context(&mut self) -> Result<String, SqlDriverError> {
             Ok(String::new())
         }
-        fn canceller(&self, _: &SocketConfig) -> Box<dyn FnMut() -> bool + Send> {
+        fn canceller(&self, _: &SocketConfig) -> Box<dyn FnMut() -> Asked + Send> {
             let (script, cancelled) = (Arc::clone(&self.script), Arc::clone(&self.cancelled));
             Box::new(move || {
                 let mut script = script.lock().unwrap();
                 script.cancels += 1;
-                if script.obeys {
+                let obeys = script.obeys;
+                let by_deed = if obeys {
+                    Asked::Accepted
+                } else {
+                    Asked::Refused
+                };
+                let asked = script.asked.unwrap_or(by_deed);
+                drop(script);
+                if obeys {
                     *cancelled.0.lock().unwrap() = true;
                     cancelled.1.notify_all();
+                    // The read may end before the answer about its cancel arrives.
+                    thread::sleep(Duration::from_millis(20));
                 }
-                script.obeys
+                asked
             })
         }
         fn settle_cancel(&mut self) {
             self.script.lock().unwrap().settled += 1;
+        }
+        fn take_value_error(&mut self) -> Option<SqlDriverError> {
+            self.script.lock().unwrap().value_error.take()
         }
         fn close(self) {}
     }
@@ -925,6 +1193,185 @@ mod tests {
     }
 
     #[test]
+    fn a_long_undo_keeps_its_session_and_gives_later_runs_a_reason() {
+        for ends in [true, false] {
+            let (pool, config, script) = setup(false);
+            script.lock().unwrap().asked = Some(Asked::Accepted);
+            let control = Arc::new(RunControl::new("c"));
+            let stop = stop_when_it_hangs(&control, &script);
+            thread::scope(|scope| {
+                let run = scope
+                    .spawn(|| pool.run("c", &config, &control, |c| -> Outcome { Err(c.hang()) }));
+                stop.join().unwrap();
+                let waits = pool.run("c", &config, &RunControl::new("c"), |_| whole());
+                let reason = waits.err().unwrap().message;
+                assert!(reason.contains("still ending"), "{reason}");
+                assert!(!run.is_finished());
+                script.lock().unwrap().undone = ends;
+                assert!(run.join().unwrap().is_err());
+            });
+            script.lock().unwrap().undone = true;
+            pool.run("c", &config, &RunControl::new("c"), |_| whole())
+                .unwrap();
+            assert_eq!(script.lock().unwrap().connects, if ends { 1 } else { 2 });
+        }
+    }
+
+    #[test]
+    fn a_stop_is_answered_while_the_server_still_undoes_the_statement() {
+        for writes in [false, true] {
+            let (pool, config, script) = setup(false);
+            script.lock().unwrap().asked = Some(Asked::Accepted);
+            let manager = crate::sql_engine::SqlRunManager::default();
+            let run = manager.register("r", "c");
+            let stopper = Arc::clone(&script);
+            let work = move |control: &RunControl| {
+                let session = pool.run("c", &config, control, |c| -> Outcome { Err(c.hang()) });
+                stopper.lock().unwrap().closed_rows = 1;
+                session
+            };
+            let answer = thread::scope(|scope| {
+                scope.spawn(|| {
+                    while !script.lock().unwrap().hanging {
+                        thread::sleep(Duration::from_millis(2));
+                    }
+                    manager.cancel("r");
+                });
+                manager.execute_http_run(&run, "mysql", writes, 60_000, work)
+            });
+            let err = answer.unwrap_err();
+            assert!(
+                err.message.contains("not finished ending"),
+                "{}",
+                err.message
+            );
+            assert_eq!(err.cancelled, !writes);
+            assert_eq!(err.message.contains("may or may not"), writes);
+            // The run itself still waits for the server.
+            assert_eq!(script.lock().unwrap().closed_rows, 0);
+            script.lock().unwrap().undone = true;
+        }
+    }
+
+    #[test]
+    fn a_cancel_that_fails_after_the_read_ended_only_ends_a_session_it_could_still_reach() {
+        for (asked, connects) in [(Asked::Refused, 1), (Asked::Unconfirmed, 2)] {
+            let (pool, config, script) = setup(true);
+            script.lock().unwrap().asked = Some(asked);
+            let control = Arc::new(RunControl::new("c"));
+            let stop = stop_when_it_hangs(&control, &script);
+            let run = pool.run("c", &config, &control, |c| -> Outcome { Err(c.hang()) });
+            stop.join().unwrap();
+            assert!(run.is_err());
+            pool.run("c", &config, &RunControl::new("c"), |_| whole())
+                .unwrap();
+            assert_eq!(script.lock().unwrap().connects, connects, "{asked:?}");
+        }
+    }
+
+    #[test]
+    fn a_stop_ends_a_sign_in_that_waits_for_the_server() {
+        let (pool, config, script) = setup(true);
+        script.lock().unwrap().silent = true;
+        let control = Arc::new(RunControl::new("c"));
+        let (stopper, seen) = (Arc::clone(&control), Arc::clone(&script));
+        let started = Instant::now();
+        let stop = thread::spawn(move || {
+            while seen.lock().unwrap().connects == 0 {
+                thread::sleep(Duration::from_millis(2));
+            }
+            stopper.cancel();
+        });
+        let run = pool.run("c", &config, &control, |_| whole());
+        stop.join().unwrap();
+        assert!(run.err().unwrap().cancelled);
+        assert!(started.elapsed() < Duration::from_secs(3));
+    }
+
+    /// A server that sends one byte at a time, so no single read ever times out.
+    fn dripping(start: &'static [u8], rest: &'static [u8]) -> SocketConfig {
+        let (_, mut config, _) = setup(true);
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        config.addrs = vec![listener.local_addr().unwrap()];
+        config.connect_timeout = Duration::from_millis(400);
+        config.ssl.mode = "disable".into();
+        thread::spawn(move || {
+            let mut sock = listener.accept().unwrap().0;
+            for byte in start.iter().chain(rest.iter().cycle()) {
+                if sock.write_all(&[*byte]).is_err() {
+                    return;
+                }
+                thread::sleep(Duration::from_millis(5));
+            }
+        });
+        config
+    }
+
+    #[test]
+    fn a_server_that_keeps_talking_cannot_outlast_the_sign_in_deadline() {
+        let notice = b"N\0\0\0\x05\0";
+        let started = Instant::now();
+        let ends = [
+            sign_in::<crate::sql_postgres::PgClient>(&dripping(b"", notice), None).err(),
+            sign_in::<crate::sql_mysql::MysqlClient>(&dripping(b"\0\0\x7f\0", b"\x0a"), None).err(),
+            sign_in::<crate::sql_mssql::MssqlClient>(
+                &dripping(b"\x04\x01\x7f\0\0\0\0\0", b"\0"),
+                None,
+            )
+            .err(),
+        ];
+        for err in ends {
+            let err = err.unwrap();
+            assert!(err.timed_out, "{err:?}");
+        }
+        assert!(started.elapsed() < Duration::from_secs(4));
+    }
+
+    #[test]
+    fn one_silent_address_leaves_time_for_the_next() {
+        let (_, config, _) = setup(true);
+        // Nothing answers in these documentation networks.
+        let mut addrs: Vec<SocketAddr> = vec!["192.0.2.1:5432".parse().unwrap()];
+        addrs.push(config.addrs[0]);
+        let connected = SignIn::new(Duration::from_millis(1_000)).connect(&addrs);
+        assert_eq!(connected.unwrap().peer_addr().unwrap(), config.addrs[0]);
+
+        let started = Instant::now();
+        let silent = ["192.0.2.1:1", "198.51.100.1:1", "203.0.113.1:1"];
+        let addrs: Vec<SocketAddr> = silent.iter().map(|a| a.parse().unwrap()).collect();
+        let err = SignIn::new(Duration::from_millis(250)).connect(&addrs);
+        assert_eq!(err.err().unwrap().step, Some("tcp"));
+        assert!(started.elapsed() < Duration::from_millis(900));
+    }
+
+    #[test]
+    fn a_value_that_cannot_be_shown_gives_its_reason_and_keeps_the_session() {
+        for writes in [false, true] {
+            let (pool, config, script) = setup(true);
+            let control = RunControl::new("c");
+            control.set_writes(writes);
+            script.lock().unwrap().value_error = None;
+            let mut started = pool
+                .run("c", &config, &control, |_| {
+                    Ok(Started::Rows {
+                        columns: Vec::new(),
+                        rows: Written(0),
+                    })
+                })
+                .unwrap();
+            script.lock().unwrap().value_error = Some(SqlDriverError::sql("too large"));
+            let err = control.failure(started.rows.next().unwrap().unwrap_err());
+            assert!(err.message.contains("too large"), "{}", err.message);
+            assert_eq!(err.message.contains("The statement finished"), writes);
+            assert!(started.rows.next().is_none());
+            drop(started);
+            pool.run("c", &config, &RunControl::new("c"), |_| whole())
+                .unwrap();
+            assert_eq!(script.lock().unwrap().connects, 1);
+        }
+    }
+
+    #[test]
     fn a_stop_reaches_a_later_page_and_never_a_session_that_was_given_back() {
         let (pool, config, script) = setup(true);
         let control = Arc::new(RunControl::new("c"));
@@ -991,6 +1438,66 @@ mod tests {
         let script = script.lock().unwrap();
         assert!(script.cancels > 0);
         assert_eq!(script.settled, 1);
+    }
+
+    /// Rows that never end; a page of them takes a moment.
+    struct Endless(usize);
+
+    impl ServerRows<Fake> for Endless {
+        fn next_row(&mut self, client: &mut Fake) -> Result<Option<Value>, SqlDriverError> {
+            client.script.lock().unwrap().hanging = true;
+            self.0 += 1;
+            if self.0.is_multiple_of(1_000) {
+                thread::sleep(Duration::from_millis(15));
+            }
+            Ok(Some(json!({ "n": 1 })))
+        }
+        fn close(&mut self, client: &mut Fake) {
+            client.script.lock().unwrap().closed_rows += 1;
+        }
+    }
+
+    #[test]
+    fn a_waiting_run_ends_an_idle_open_result_but_not_a_page_being_read() {
+        let (pool, config, script) = setup(true);
+        let pool = Arc::new(pool);
+        let manager = crate::sql_engine::SqlRunManager::default();
+        let select = |id: &str| {
+            let run = manager.register(id, "c");
+            let (pool, config) = (Arc::clone(&pool), config.clone());
+            manager.execute_http_run(&run, "postgres", false, 5_000, move |control| {
+                pool.run("c", &config, control, |_| {
+                    Ok(Started::Rows {
+                        columns: vec![json!({ "name": "n", "type": "INTEGER" })],
+                        rows: Endless(0),
+                    })
+                })
+            })
+        };
+        let reading = || {
+            script.lock().unwrap().hanging = false;
+            while !script.lock().unwrap().hanging {
+                thread::sleep(Duration::from_millis(1));
+            }
+        };
+        thread::scope(|scope| {
+            // The second run starts while the first one still reads its first page.
+            let first = scope.spawn(|| select("a"));
+            reading();
+            let second = select("b");
+            assert_eq!(first.join().unwrap().unwrap()["hasMore"], true);
+            assert_eq!(second.unwrap()["hasMore"], true);
+            assert_eq!(script.lock().unwrap().closed_rows, 1);
+
+            // The third one starts while a page of the second is on its way.
+            let page = scope.spawn(|| manager.fetch("b", 5_000, 1_000_000));
+            reading();
+            assert_eq!(select("d").unwrap()["hasMore"], true);
+            let page = page.join().unwrap();
+            assert_eq!(page["rows"].as_array().unwrap().len(), 5_000);
+            assert_eq!(script.lock().unwrap().closed_rows, 2);
+            assert_eq!(script.lock().unwrap().cancels, 0);
+        });
     }
 
     #[test]

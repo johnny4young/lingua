@@ -9,6 +9,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::io::{BufReader, Read, Write};
 use std::net::SocketAddr;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde_json::{Map, Number, Value, json};
@@ -22,8 +23,9 @@ use crate::sql_engine::{
 use crate::sql_http::{HttpQueryResult, row_object};
 use crate::sql_http_tls::{self, PinnedTls};
 use crate::sql_socket::{
-    CLOSE_TIMEOUT, ServerRows, SessionPool, SocketClient, SocketConfig, SocketStream, Started,
-    classify_io_error, commit_error, connect_pinned_tcp, driver_to_edit_err, parse_host_for_tls,
+    Access, Asked, CLOSE_TIMEOUT, ServerRows, SessionPool, SignIn, SocketClient, SocketConfig,
+    SocketStream, Started, classify_io_error, commit_error, driver_to_edit_err, edit_time_left,
+    parse_host_for_tls, sign_in, skip_bytes,
 };
 
 const MAX_MYSQL_PACKET_BYTES: usize = 64 * 1024 * 1024;
@@ -110,10 +112,15 @@ pub struct MysqlClient {
     healthy: bool,
     made_temporary: bool,
     in_transaction: bool,
+    value_error: Option<SqlDriverError>,
 }
 
 impl MysqlClient {
     pub fn connect(config: &SocketConfig) -> Result<Self, SqlDriverError> {
+        sign_in(config, None)
+    }
+
+    fn open_with(config: &SocketConfig, sign_in: &Arc<SignIn>) -> Result<Self, SqlDriverError> {
         sql_http_tls::check_settings(&config.ssl)?;
         let pinned_tls = if config.ssl.mode != "disable" {
             let parsed_host = parse_host_for_tls(&config.host)?;
@@ -122,11 +129,12 @@ impl MysqlClient {
             None
         };
 
-        let (tcp, peer_addr) = connect_pinned_tcp(&config.addrs, config.connect_timeout)?;
+        let tcp = sign_in.connect(&config.addrs)?;
+        let peer_addr = tcp.peer_addr().map_err(|err| classify_io_error(&err))?;
         let mut reader = BufReader::new(SocketStream::Plain(tcp));
 
         // 1. Read Initial Handshake v10 packet (seq 0).
-        let (pkt, mut seq) = read_mysql_packet(&mut reader)?;
+        let (pkt, mut seq) = read_mysql_packet(&mut reader)?.ok_or_else(packet_too_large)?;
         if pkt.first() == Some(&0xff) {
             return Err(parse_err_packet(&pkt).into_connect_error());
         }
@@ -191,6 +199,7 @@ impl MysqlClient {
             healthy: true,
             made_temporary: false,
             in_transaction: false,
+            value_error: None,
         };
 
         // 3. Send HandshakeResponse41 and complete auth exchange.
@@ -216,9 +225,14 @@ impl MysqlClient {
         Ok(json!([db, self.made_temporary]).to_string())
     }
 
-    /// Ends the read-only transaction; the session is not reused when that fails.
-    fn roll_back(&mut self) {
-        if self.exec_query_discard("ROLLBACK").is_err() {
+    /// Puts the session of a read-only connection back in order after a statement.
+    fn end_access(&mut self, access: Access) {
+        let sql = match access {
+            Access::ReadWrite => return,
+            Access::ReadOnly => "ROLLBACK",
+            Access::ConfirmedWrite => "SET SESSION TRANSACTION READ ONLY",
+        };
+        if self.healthy && self.exec_query_discard(sql).is_err() {
             self.healthy = false;
         }
     }
@@ -320,6 +334,7 @@ impl MysqlClient {
         statements: &[RowEditStatement],
         deadline: Instant,
     ) -> Result<usize, SqlEditError> {
+        self.set_io_timeout(Some(edit_time_left(deadline)?));
         self.exec_query_discard(&format!(
             "SET SESSION innodb_lock_wait_timeout = {EDIT_LOCK_WAIT_S}, lock_wait_timeout = {EDIT_LOCK_WAIT_S}"
         ))
@@ -332,9 +347,7 @@ impl MysqlClient {
             .map_err(driver_to_edit_err)?;
         let res = (|| -> Result<usize, SqlEditError> {
             for (idx, stmt) in statements.iter().enumerate() {
-                if Instant::now() > deadline {
-                    return Err(RowEditFailure::TooSlow.into());
-                }
+                self.set_io_timeout(Some(edit_time_left(deadline)?));
                 let (_, _, affected) = self
                     .prepared_query_raw_err(&stmt.sql, &stmt.params)
                     .map_err(|err| match err {
@@ -353,14 +366,14 @@ impl MysqlClient {
                     .into());
                 }
             }
-            if Instant::now() > deadline {
-                return Err(RowEditFailure::TooSlow.into());
-            }
+            self.set_io_timeout(Some(edit_time_left(deadline)?));
             self.exec_query_discard("COMMIT")
                 .map_err(|err| commit_error(err, self.healthy))?;
             Ok(statements.len())
         })();
-        if res.is_err() {
+        // A server that stopped answering will not answer this either.
+        if res.is_err() && self.healthy {
+            self.set_io_timeout(Some(CLOSE_TIMEOUT));
             let _ = self.exec_query_discard("ROLLBACK");
         }
         res
@@ -395,12 +408,17 @@ impl MysqlClient {
             ));
         }
         let pw = config.password.as_deref().unwrap_or("");
-        let plugin = if initial_plugin.is_empty() {
-            "mysql_native_password"
-        } else {
-            initial_plugin
-        };
-        let auth_resp = compute_auth_response(plugin, pw, initial_scramble, self.encrypted)?;
+        // The greeting names the server's default plugin, not this user's, so the server still asks
+        // for the right one when that default cannot be used here.
+        let native = "mysql_native_password";
+        let (plugin, auth_resp) =
+            match compute_auth_response(initial_plugin, pw, initial_scramble, self.encrypted) {
+                Ok(resp) if !initial_plugin.is_empty() => (initial_plugin, resp),
+                _ => (
+                    native,
+                    compute_auth_response(native, pw, initial_scramble, self.encrypted)?,
+                ),
+            };
 
         let mut payload = Vec::new();
         payload.extend_from_slice(&self.capabilities.to_le_bytes());
@@ -518,6 +536,9 @@ impl MysqlClient {
                 while let Some(row) = self.read_next_text_row(&defs, &names)? {
                     rows.push(row);
                 }
+                if let Some(reason) = self.value_error.take() {
+                    return Err(reason);
+                }
                 Ok((columns, rows, None))
             }
         }
@@ -607,12 +628,30 @@ impl MysqlClient {
     fn server_error(&mut self, pkt: &[u8]) -> MysqlServerError {
         let err = parse_err_packet(pkt);
         self.healthy &= !err.ends_session();
+        // An error carries no status, and one such as a deadlock rolls the transaction back.
+        if self.in_transaction && self.healthy {
+            let asked = self
+                .write_pkt(0, b"\x03DO 0")
+                .and_then(|()| self.read_pkt());
+            if let Ok((end, _)) = asked
+                && end.first() == Some(&0x00)
+            {
+                self.end_result(&end);
+            }
+        }
         err
     }
 
     /// A procedure can return several results and always ends with a status; the grid shows the
     /// first result, so the others are read and dropped.
-    fn skip_more_results(&mut self, mut end: Vec<u8>) -> Result<(), SqlDriverError> {
+    fn skip_more_results(&mut self, end: Vec<u8>) -> Result<(), SqlDriverError> {
+        let shown = self.value_error.take();
+        let skipped = self.read_more_results(end);
+        self.value_error = shown;
+        skipped
+    }
+
+    fn read_more_results(&mut self, mut end: Vec<u8>) -> Result<(), SqlDriverError> {
         while self.end_result(&end) {
             let mut pkt = self.read_pkt()?.0;
             if !matches!(pkt.first(), Some(0x00 | 0xff)) {
@@ -644,7 +683,7 @@ impl MysqlClient {
         defs: &[MysqlColumnDef],
         names: &[String],
     ) -> Result<Option<Value>, SqlDriverError> {
-        let (pkt, _) = self.read_pkt()?;
+        let (pkt, _) = self.read_row_pkt()?;
         if pkt.is_empty() {
             self.healthy = false;
             return Err(SqlDriverError::sql("Empty MySQL row packet."));
@@ -829,9 +868,12 @@ impl MysqlClient {
                 let names: Vec<String> = defs.iter().map(|d| d.name.clone()).collect();
                 let mut rows = Vec::new();
                 loop {
-                    let (rp, _) = self.read_pkt().map_err(MysqlExecError::Driver)?;
+                    let (rp, _) = self.read_row_pkt().map_err(MysqlExecError::Driver)?;
                     if is_result_end(&rp) {
                         self.skip_more_results(rp).map_err(MysqlExecError::Driver)?;
+                        if let Some(reason) = self.value_error.take() {
+                            return Err(MysqlExecError::Driver(reason));
+                        }
                         break;
                     }
                     if rp.first() == Some(&0xff) {
@@ -860,10 +902,25 @@ impl MysqlClient {
         })
     }
 
+    /// A packet over the size limit is read past and comes back empty; `value_error` says why.
     fn read_pkt(&mut self) -> Result<(Vec<u8>, u8), SqlDriverError> {
-        read_mysql_packet(&mut self.reader).inspect_err(|_| {
+        let pkt = read_mysql_packet(&mut self.reader).inspect_err(|_| {
             self.healthy = false;
-        })
+        })?;
+        Ok(pkt.unwrap_or_else(|| {
+            self.value_error.get_or_insert_with(packet_too_large);
+            (Vec::new(), 0)
+        }))
+    }
+
+    /// The next row that fits, or the end of the result.
+    fn read_row_pkt(&mut self) -> Result<(Vec<u8>, u8), SqlDriverError> {
+        loop {
+            let pkt = self.read_pkt()?;
+            if !pkt.0.is_empty() || self.value_error.is_none() {
+                return Ok(pkt);
+            }
+        }
     }
 }
 
@@ -885,22 +942,27 @@ enum TextQueryStart {
     },
 }
 
-/// Sends `KILL QUERY` over a short connection; true once the server has carried it out.
-fn send_kill_query(side: &SocketConfig, connection_id: u32) -> bool {
+/// Sends `KILL QUERY` over a short connection and waits until the server has carried it out.
+fn send_kill_query(side: &SocketConfig, connection_id: u32) -> Asked {
     let Ok(mut side) = MysqlClient::connect(side) else {
-        return false;
+        return Asked::Refused;
     };
     side.set_io_timeout(Some(KILL_TIMEOUT));
     let killed = side.exec_query_discard(&format!("KILL QUERY {connection_id}"));
+    let answered = side.healthy;
     side.quit();
-    killed.is_ok()
+    match killed {
+        Ok(_) => Asked::Accepted,
+        Err(_) if answered => Asked::Refused,
+        Err(_) => Asked::Unconfirmed,
+    }
 }
 
 // ------------------------------------------------------ Persistent sessions
 
 impl SocketClient for MysqlClient {
-    fn connect(config: &SocketConfig) -> Result<Self, SqlDriverError> {
-        Self::connect(config)
+    fn open(config: &SocketConfig, sign_in: &Arc<SignIn>) -> Result<Self, SqlDriverError> {
+        Self::open_with(config, sign_in)
     }
 
     fn stream(&self) -> &SocketStream {
@@ -926,7 +988,7 @@ impl SocketClient for MysqlClient {
         Self::name_context(self)
     }
 
-    fn canceller(&self, config: &SocketConfig) -> Box<dyn FnMut() -> bool + Send> {
+    fn canceller(&self, config: &SocketConfig) -> Box<dyn FnMut() -> Asked + Send> {
         let (side, id) = (self.side_config(config), self.connection_id);
         Box::new(move || send_kill_query(&side, id))
     }
@@ -934,6 +996,10 @@ impl SocketClient for MysqlClient {
     /// A KILL that came too late ends the next statement instead, so give it one.
     fn settle_cancel(&mut self) {
         let _ = self.exec_query_discard("DO 0");
+    }
+
+    fn take_value_error(&mut self) -> Option<SqlDriverError> {
+        self.value_error.take()
     }
 
     fn close(self) {
@@ -945,27 +1011,29 @@ struct MysqlTextRows {
     side: SocketConfig,
     defs: Vec<MysqlColumnDef>,
     names: Vec<String>,
-    guarded_ro: bool,
+    access: Access,
 }
 
 impl ServerRows<MysqlClient> for MysqlTextRows {
     fn next_row(&mut self, client: &mut MysqlClient) -> Result<Option<Value>, SqlDriverError> {
         let row = client.read_next_text_row(&self.defs, &self.names);
-        if self.guarded_ro && !matches!(row, Ok(Some(_))) && client.healthy {
-            client.roll_back();
+        if !matches!(row, Ok(Some(_))) {
+            client.end_access(self.access);
         }
         row
     }
 
     fn close(&mut self, client: &mut MysqlClient) {
-        send_kill_query(&self.side, client.connection_id);
+        if send_kill_query(&self.side, client.connection_id) == Asked::Unconfirmed {
+            // It could still end the next statement of this session.
+            client.healthy = false;
+            return;
+        }
         client.drain_remaining_text_rows(Instant::now() + CLOSE_TIMEOUT);
         if client.healthy {
             client.settle_cancel();
         }
-        if self.guarded_ro && client.healthy {
-            client.roll_back();
-        }
+        client.end_access(self.access);
     }
 }
 
@@ -982,32 +1050,20 @@ impl SessionPool<MysqlClient> {
     ) -> Result<HttpQueryResult, SqlDriverError> {
         self.run(session_id, config, control, |client| {
             client.made_temporary |= may_create_mysql_temporary_table(sql);
-            if config.read_only && host_read_write {
-                client.exec_query_discard("SET SESSION TRANSACTION READ WRITE")?;
-                let outcome = client.query_all(sql);
-                if client.healthy
-                    && client
-                        .exec_query_discard("SET SESSION TRANSACTION READ ONLY")
-                        .is_err()
-                {
-                    client.healthy = false;
+            let access = Access::of(config, host_read_write);
+            match access {
+                Access::ReadWrite => {}
+                Access::ReadOnly => {
+                    client.exec_query_discard("SET SESSION TRANSACTION READ ONLY")?;
+                    client.exec_query_discard("START TRANSACTION READ ONLY")?;
                 }
-                let (columns, rows, affected_rows) = outcome?;
-                return Ok(Started::Whole {
-                    columns,
-                    rows,
-                    affected_rows,
-                });
-            }
-
-            if config.read_only {
-                client.exec_query_discard("SET SESSION TRANSACTION READ ONLY")?;
-                client.exec_query_discard("START TRANSACTION READ ONLY")?;
+                Access::ConfirmedWrite => {
+                    client.exec_query_discard("SET SESSION TRANSACTION READ WRITE")?;
+                }
             }
             let start = client.start_text_query(sql);
-            let has_rows = matches!(start, Ok(TextQueryStart::Rows { .. }));
-            if config.read_only && !has_rows && client.healthy {
-                client.roll_back();
+            if !matches!(start, Ok(TextQueryStart::Rows { .. })) {
+                client.end_access(access);
             }
             Ok(match start? {
                 TextQueryStart::Ok { affected_rows } => Started::Whole {
@@ -1025,7 +1081,7 @@ impl SessionPool<MysqlClient> {
                         side: client.side_config(config),
                         defs,
                         names,
-                        guarded_ro: config.read_only,
+                        access,
                     },
                 },
             })
@@ -1394,22 +1450,29 @@ fn write_mysql_packet<W: Write>(
     w.flush().map_err(|e| classify_io_error(&e))
 }
 
-fn read_mysql_packet<R: Read>(r: &mut R) -> Result<(Vec<u8>, u8), SqlDriverError> {
+fn packet_too_large() -> SqlDriverError {
+    SqlDriverError::sql(format!(
+        "A MySQL packet exceeded the {} MB limit.",
+        MAX_MYSQL_PACKET_BYTES / (1024 * 1024)
+    ))
+}
+
+/// `None` for a packet over the size limit, which is read to its end so the next one is in step.
+fn read_mysql_packet<R: Read>(r: &mut R) -> Result<Option<(Vec<u8>, u8)>, SqlDriverError> {
     const MAX_CHUNK: usize = 0xff_ffff;
     let mut out = Vec::new();
+    let mut too_large = false;
     let last_seq = loop {
         let mut hdr = [0u8; 4];
         r.read_exact(&mut hdr).map_err(|e| classify_io_error(&e))?;
         let len = u32::from_le_bytes([hdr[0], hdr[1], hdr[2], 0]) as usize;
-        if out.len() + len > MAX_MYSQL_PACKET_BYTES {
-            return Err(SqlDriverError::sql(format!(
-                "A MySQL packet exceeded the {} MB limit.",
-                MAX_MYSQL_PACKET_BYTES / (1024 * 1024)
-            )));
-        }
-        let start = out.len();
-        out.resize(start + len, 0);
-        if len > 0 {
+        too_large |= out.len() + len > MAX_MYSQL_PACKET_BYTES;
+        if too_large {
+            out = Vec::new();
+            skip_bytes(r, len as u64).map_err(|e| classify_io_error(&e))?;
+        } else if len > 0 {
+            let start = out.len();
+            out.resize(start + len, 0);
             r.read_exact(&mut out[start..])
                 .map_err(|e| classify_io_error(&e))?;
         }
@@ -1417,7 +1480,7 @@ fn read_mysql_packet<R: Read>(r: &mut R) -> Result<(Vec<u8>, u8), SqlDriverError
             break hdr[3];
         }
     };
-    Ok((out, last_seq))
+    Ok((!too_large).then_some((out, last_seq)))
 }
 
 fn parse_initial_handshake(pkt: &[u8]) -> Result<InitialHandshake, SqlDriverError> {
@@ -1954,6 +2017,10 @@ pub(crate) mod tests {
     use std::thread;
 
     use super::*;
+
+    fn read_packet<R: Read>(r: &mut R) -> Result<(Vec<u8>, u8), SqlDriverError> {
+        read_mysql_packet(r)?.ok_or_else(packet_too_large)
+    }
     use crate::sql_http::SslConfig;
     use crate::sql_postgres::hex_lower;
     use std::io;
@@ -2110,7 +2177,7 @@ pub(crate) mod tests {
             return;
         }
 
-        let Ok((auth_pkt, seq)) = read_mysql_packet(&mut stream) else {
+        let Ok((auth_pkt, seq)) = read_packet(&mut stream) else {
             return;
         };
         if auth_pkt.len() < 34 {
@@ -2135,7 +2202,7 @@ pub(crate) mod tests {
         let mut prepared_sql = HashMap::<u32, String>::new();
         let mut next_stmt = 1u32;
 
-        while let Ok((pkt, _)) = read_mysql_packet(&mut stream) {
+        while let Ok((pkt, _)) = read_packet(&mut stream) {
             let Some(&cmd) = pkt.first() else { break };
             match cmd {
                 COM_QUIT => return,
@@ -2538,7 +2605,7 @@ pub(crate) mod tests {
             )
             .unwrap();
             let mut r = BufReader::new(s.try_clone().unwrap());
-            let (auth_pkt, _) = read_mysql_packet(&mut r).unwrap();
+            let (auth_pkt, _) = read_packet(&mut r).unwrap();
             let sent_caps =
                 u32::from_le_bytes([auth_pkt[0], auth_pkt[1], auth_pkt[2], auth_pkt[3]]);
             assert_ne!(sent_caps & CLIENT_FOUND_ROWS, 0);
@@ -2546,7 +2613,7 @@ pub(crate) mod tests {
             write_mysql_packet(&mut s, 2, &[0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00]).unwrap();
 
             // Text query returning 1 row + 12-byte 0xfe OK-EOF with info string.
-            let _ = read_mysql_packet(&mut r).unwrap();
+            let _ = read_packet(&mut r).unwrap();
             write_mysql_packet(&mut s, 1, &[1]).unwrap();
             write_mysql_packet(&mut s, 2, &mock_col_def("name", 0xfd)).unwrap();
             let mut row = Vec::new();
@@ -2555,24 +2622,24 @@ pub(crate) mod tests {
             write_mysql_packet(&mut s, 4, &mock_ok_eof_with_info("info-ok")).unwrap();
 
             // Query 1044 -> query error (step: None).
-            let _ = read_mysql_packet(&mut r).unwrap();
+            let _ = read_packet(&mut r).unwrap();
             write_mysql_packet(&mut s, 1, &mock_err_pkt(1044, "Access denied to db")).unwrap();
 
             // Prepared statement returning 1 binary row + 12-byte 0xfe OK-EOF.
-            let _ = read_mysql_packet(&mut r).unwrap(); // COM_STMT_PREPARE
+            let _ = read_packet(&mut r).unwrap(); // COM_STMT_PREPARE
             write_mysql_packet(&mut s, 1, &[0x00, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0]).unwrap();
             write_mysql_packet(&mut s, 2, &mock_col_def("v", 0xfd)).unwrap();
-            let _ = read_mysql_packet(&mut r).unwrap(); // COM_STMT_EXECUTE
+            let _ = read_packet(&mut r).unwrap(); // COM_STMT_EXECUTE
             write_mysql_packet(&mut s, 1, &[1]).unwrap();
             write_mysql_packet(&mut s, 2, &mock_col_def("v", 0xfd)).unwrap();
             let mut brow = vec![0x00, 0x00]; // header + null bitmap
             write_lenenc_str_test(&mut brow, b"bin");
             write_mysql_packet(&mut s, 3, &brow).unwrap();
             write_mysql_packet(&mut s, 4, &mock_ok_eof_with_info("bin-info")).unwrap();
-            let _ = read_mysql_packet(&mut r).unwrap(); // COM_STMT_CLOSE
+            let _ = read_packet(&mut r).unwrap(); // COM_STMT_CLOSE
 
             // OOM column count packet (0xfe + u64::MAX) must fail cleanly without panic.
-            let _ = read_mysql_packet(&mut r).unwrap();
+            let _ = read_packet(&mut r).unwrap();
             write_mysql_packet(
                 &mut s,
                 1,
@@ -2631,7 +2698,7 @@ pub(crate) mod tests {
             )
             .unwrap();
             let mut r = BufReader::new(s.try_clone().unwrap());
-            let _ = read_mysql_packet(&mut r).unwrap();
+            let _ = read_packet(&mut r).unwrap();
             write_mysql_packet(&mut s, 2, &[0x01, 0x04]).unwrap();
         });
         let err = MysqlClient::connect(&cfg(addr, "pw", "disable"))
@@ -2751,11 +2818,11 @@ pub(crate) mod tests {
             )
             .unwrap();
             let mut r1 = BufReader::new(s1.try_clone().unwrap());
-            let _ = read_mysql_packet(&mut r1).unwrap();
+            let _ = read_packet(&mut r1).unwrap();
             write_mysql_packet(&mut s1, 2, &[0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00]).unwrap();
 
             // Query 1: send 20 text rows + OK-EOF (client drops after reading 1 row).
-            let _ = read_mysql_packet(&mut r1).unwrap();
+            let _ = read_packet(&mut r1).unwrap();
             write_mysql_packet(&mut s1, 1, &[1]).unwrap();
             write_mysql_packet(&mut s1, 2, &mock_col_def("n", 0xfd)).unwrap();
             let mut seq = 3u8;
@@ -2776,22 +2843,22 @@ pub(crate) mod tests {
             )
             .unwrap();
             let mut kr = BufReader::new(ks.try_clone().unwrap());
-            let _ = read_mysql_packet(&mut kr).unwrap();
+            let _ = read_packet(&mut kr).unwrap();
             write_mysql_packet(&mut ks, 2, &[0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00]).unwrap();
-            let (kill_pkt, _) = read_mysql_packet(&mut kr).unwrap();
+            let (kill_pkt, _) = read_packet(&mut kr).unwrap();
             let kill_sql = String::from_utf8_lossy(&kill_pkt[1..]).into_owned();
             kill_tx.send(kill_sql).unwrap();
             write_mysql_packet(&mut ks, 1, &[0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00]).unwrap();
-            let _ = read_mysql_packet(&mut kr); // COM_QUIT
+            let _ = read_packet(&mut kr); // COM_QUIT
 
             // A statement that absorbs the KILL if it came late.
-            let _ = read_mysql_packet(&mut r1).unwrap();
+            let _ = read_packet(&mut r1).unwrap();
             write_mysql_packet(&mut s1, 1, &[0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00]).unwrap();
 
             // Same Connection 1 serves CREATE TEMPORARY TABLE + name_context (SELECT DATABASE()).
-            let _ = read_mysql_packet(&mut r1).unwrap();
+            let _ = read_packet(&mut r1).unwrap();
             write_mysql_packet(&mut s1, 1, &[0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00]).unwrap();
-            let _ = read_mysql_packet(&mut r1).unwrap();
+            let _ = read_packet(&mut r1).unwrap();
             write_mysql_packet(&mut s1, 1, &[1]).unwrap();
             write_mysql_packet(&mut s1, 2, &mock_col_def("db", 0xfd)).unwrap();
             let mut db_row = Vec::new();
@@ -2810,11 +2877,11 @@ pub(crate) mod tests {
             )
             .unwrap();
             let mut r2 = BufReader::new(s2.try_clone().unwrap());
-            let _ = read_mysql_packet(&mut r2).unwrap();
+            let _ = read_packet(&mut r2).unwrap();
             write_mysql_packet(&mut s2, 2, &[0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00]).unwrap();
-            let _ = read_mysql_packet(&mut r2).unwrap();
+            let _ = read_packet(&mut r2).unwrap();
             write_mysql_packet(&mut s2, 1, &[0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00]).unwrap();
-            let _ = read_mysql_packet(&mut r2); // COM_QUIT
+            let _ = read_packet(&mut r2); // COM_QUIT
         });
 
         let pool = MysqlSessionPool::default();
@@ -2867,15 +2934,18 @@ pub(crate) mod tests {
             let greeting = mock_handshake_v10(caps, "mysql_native_password");
             write_mysql_packet(&mut sock, 0, &greeting).unwrap();
             let mut reader = BufReader::new(sock.try_clone().unwrap());
-            read_mysql_packet(&mut reader).unwrap();
+            read_packet(&mut reader).unwrap();
             write_mysql_packet(&mut sock, 2, &ok_status(0x0002)).unwrap();
             for reply in replies {
-                read_mysql_packet(&mut reader).unwrap();
+                read_packet(&mut reader).unwrap();
                 for (i, packet) in reply.iter().enumerate() {
                     write_mysql_packet(&mut sock, i as u8 + 1, packet).unwrap();
                 }
             }
-            read_mysql_packet(&mut reader).map_or(Vec::new(), |p| p.0)
+            // Then it only listens, until the client goes.
+            let last = read_packet(&mut reader).map_or(Vec::new(), |p| p.0);
+            let _ = reader.read(&mut [0; 1]);
+            last
         });
         (addr, server)
     }
@@ -2891,6 +2961,195 @@ pub(crate) mod tests {
         let mut end = ok_status(status);
         end[0] = 0xfe;
         vec![vec![1], mock_col_def("n", 0xfd), row, end]
+    }
+
+    #[test]
+    fn a_geometry_stays_base64_however_large_or_nested_it_is() {
+        let mut column = parse_column_def(&mock_col_def("g", 0xff)).unwrap();
+        column.charset = BINARY_CHARSET;
+        // A line of a million points would take far more memory as one object per point.
+        let line = [
+            &[0, 0, 0, 0, 1, 2, 0, 0, 0],
+            1_000_000_u32.to_le_bytes().as_slice(),
+        ]
+        .concat();
+        let large = [line, vec![0; 16_000_000]].concat();
+        let nested = [vec![0; 4], [1, 7, 0, 0, 0, 1, 0, 0, 0].repeat(100_000)].concat();
+        for raw in [large, nested] {
+            assert_eq!(decode_mysql_text_cell(&raw, &column), base64_encode(&raw));
+        }
+    }
+
+    #[test]
+    fn a_row_over_the_limit_keeps_the_session_and_its_transaction() {
+        let mut large = one_column("fits", 0x0003);
+        large.insert(3, vec![b'x'; MAX_MYSQL_PACKET_BYTES + 1]);
+        let started = vec![ok_status(0x0003)];
+        let (addr, server) = scripted_mysql(vec![
+            started,
+            large.clone(),
+            one_column("next", 0x0003),
+            large,
+        ]);
+        let pool = MysqlSessionPool::default();
+        let config = cfg(addr, "", "disable");
+        let run = |sql: &str| {
+            let control = RunControl::new("c");
+            control.set_writes(true);
+            let started = pool.run_query("c", &config, sql, false, &control);
+            let rows = started.and_then(|answer| answer.rows.collect::<Result<Vec<_>, _>>());
+            rows.map_err(|err| control.failure(err).message)
+        };
+        run("START TRANSACTION").unwrap();
+        let reason = run("SELECT n FROM t FOR UPDATE").unwrap_err();
+        assert!(
+            reason.contains("The statement finished") && reason.contains("64 MB"),
+            "{reason}"
+        );
+        assert_eq!(run("SELECT n").unwrap(), [json!({ "n": "next" })]);
+        run("SELECT n FROM t FOR UPDATE").unwrap_err();
+        pool.stop_all();
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn an_error_that_ends_the_transaction_is_noticed() {
+        for (status, still_open) in [(0x0002, false), (0x0003, true)] {
+            let (addr, server) = scripted_mysql(vec![
+                vec![ok_status(0x0003)],
+                vec![mock_err_pkt(1213, "Deadlock found")],
+                vec![ok_status(status)],
+            ]);
+            let mut client = MysqlClient::connect(&cfg(addr, "", "disable")).unwrap();
+            client.exec_query_discard("BEGIN").unwrap();
+            let err = client.exec_query_discard("UPDATE t SET a = 1").unwrap_err();
+            assert_eq!(err.message, "Deadlock found");
+            assert_eq!(client.in_transaction(), still_open);
+            client.quit();
+            assert_eq!(server.join().unwrap(), [COM_QUIT]);
+        }
+    }
+
+    #[test]
+    fn a_server_that_stalls_after_sign_in_does_not_hang_a_read_only_connection() {
+        let (addr, server) = scripted_mysql(Vec::new());
+        let config = SocketConfig {
+            read_only: true,
+            connect_timeout: Duration::from_millis(300),
+            ..cfg(addr, "", "disable")
+        };
+        let started = Instant::now();
+        assert!(MysqlClient::connect(&config).err().unwrap().timed_out);
+        assert!(started.elapsed() < Duration::from_secs(3));
+        assert_eq!(server.join().unwrap()[0], COM_QUERY);
+    }
+
+    #[test]
+    fn a_confirmed_write_streams_its_rows_and_then_goes_back_to_read_only() {
+        let ok = || vec![ok_status(0x0002)];
+        let (addr, server) = scripted_mysql(vec![ok(), ok(), one_column("deleted", 0x0002), ok()]);
+        let mut config = cfg(addr, "", "disable");
+        config.read_only = true;
+        let pool = MysqlSessionPool::default();
+        let sql = "DELETE FROM t RETURNING n";
+        let mut answer = pool
+            .run_query("c", &config, sql, true, &RunControl::new("c"))
+            .unwrap();
+        assert!(!server.is_finished());
+        assert_eq!(
+            answer.rows.next().unwrap().unwrap(),
+            json!({ "n": "deleted" })
+        );
+        assert!(answer.rows.next().is_none());
+        drop(answer);
+        pool.stop_all();
+        // All four statements were sent before the goodbye, the last one to end the write access.
+        assert_eq!(server.join().unwrap(), [COM_QUIT]);
+    }
+
+    #[test]
+    fn an_edit_on_a_silent_server_ends_at_its_deadline() {
+        let ok = || vec![ok_status(0x0003)];
+        let (addr, server) = scripted_mysql(vec![ok(), ok(), ok()]);
+        let mut client = MysqlClient::connect(&cfg(addr, "", "disable")).unwrap();
+        let edit = RowEditStatement {
+            sql: "UPDATE t SET a = ?".into(),
+            params: vec![Some("1".into())],
+        };
+        let started = Instant::now();
+        let err = client.apply_edits(&[edit], started + Duration::from_millis(300));
+        assert!(matches!(
+            err.unwrap_err().edit,
+            Some(RowEditFailure::TooSlow)
+        ));
+        assert!(started.elapsed() < Duration::from_secs(3));
+        assert!(!client.is_healthy());
+        drop(client);
+        assert_eq!(server.join().unwrap()[0], COM_STMT_PREPARE);
+    }
+
+    /// Signs in clients of a server whose default plugin is `greeting`; each user has `plugin`.
+    /// Returns the plugin of the first answer and the answer to the switch.
+    fn switched_sign_in(
+        greeting: &'static str,
+        plugin: &'static str,
+    ) -> (Vec<u8>, Option<Vec<u8>>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = thread::spawn(move || {
+            let caps = CLIENT_PROTOCOL_41 | CLIENT_SECURE_CONNECTION | CLIENT_PLUGIN_AUTH;
+            let (mut sock, _) = listener.accept().unwrap();
+            write_mysql_packet(&mut sock, 0, &mock_handshake_v10(caps, greeting)).unwrap();
+            let (first, _) = read_packet(&mut sock).unwrap();
+            let switch = [b"\xfe", plugin.as_bytes(), b"\0", &[7; 20], b"\0"].concat();
+            write_mysql_packet(&mut sock, 2, &switch).unwrap();
+            let second = read_packet(&mut sock).ok().map(|p| p.0);
+            let _ = write_mysql_packet(&mut sock, 4, &ok_status(0x0002));
+            let _ = sock.read(&mut [0; 1]);
+            (first, second)
+        });
+        let _ = MysqlClient::connect(&cfg(addr, "pw-in-clear", "disable"));
+        server.join().unwrap()
+    }
+
+    #[test]
+    fn a_greeting_plugin_that_cannot_be_used_waits_for_the_one_of_the_user() {
+        for greeting in ["sha256_password", "authentication_ldap_sasl", ""] {
+            let (first, second) = switched_sign_in(greeting, "caching_sha2_password");
+            assert!(first.ends_with(b"mysql_native_password\0"), "{greeting}");
+            let hash =
+                compute_auth_response("caching_sha2_password", "pw-in-clear", &[7; 20], false);
+            assert_eq!(second, hash.ok());
+            // Without TLS the password itself never goes out, whoever asks for it.
+            for clear in ["sha256_password", "mysql_clear_password"] {
+                let (first, second) = switched_sign_in(greeting, clear);
+                assert!(!first.windows(11).any(|w| w == b"pw-in-clear"));
+                assert_eq!(second, None);
+            }
+        }
+    }
+
+    #[test]
+    fn a_result_whose_kill_was_not_confirmed_ends_its_session() {
+        let (addr, server) = scripted_mysql(vec![one_column("first", 0x0002)]);
+        let mut client = MysqlClient::connect(&cfg(addr, "", "disable")).unwrap();
+        let start = client.start_text_query("SELECT n").unwrap();
+        let TextQueryStart::Rows { defs, names, .. } = start else {
+            panic!("expected rows");
+        };
+        // Takes the KILL and never says what became of it.
+        let (side, killer) = scripted_mysql(Vec::new());
+        let mut rows = MysqlTextRows {
+            side: cfg(side, "", "disable"),
+            defs,
+            names,
+            access: Access::ReadWrite,
+        };
+        rows.close(&mut client);
+        assert!(!client.is_healthy());
+        drop(client);
+        server.join().unwrap();
+        assert!(killer.join().unwrap().starts_with(b"\x03KILL QUERY"));
     }
 
     #[test]

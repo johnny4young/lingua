@@ -23,8 +23,8 @@ use crate::sql_engine::{
     GuardedConnection, MAX_PAGE_BYTES, MAX_PAGE_ROWS, MAX_QUERY_BYTES, ROW_EDIT_BUDGET_MS,
     RunControl, SqlDriver, SqlDriverError, SqlIntrospectRequest, SqlRunManager, SqliteAccess,
     SqliteDriver, build_row_edit_statements, closed_sql_result, edit_guard, failed_sql_run,
-    is_valid_run_id, parse_introspect_request, parse_row_edit_changes, parse_run_options,
-    row_edit_problem, row_edit_table_from_detail, run_guard,
+    is_socket_sql_engine, is_valid_run_id, parse_introspect_request, parse_row_edit_changes,
+    parse_run_options, row_edit_problem, row_edit_table_from_detail, run_guard,
 };
 use crate::sql_http::{
     ClickHouseClient, D1Client, HttpQueryResult, LibsqlClient, NeonClient, PinnedHttpTransport,
@@ -1789,6 +1789,7 @@ impl SqlService {
                         fix: err.fix,
                         cancelled: false,
                         timed_out: false,
+                        explained: false,
                     };
                     self.forget_refused_password(&conn, &mut driver_err);
                     let mut out = json!({
@@ -1909,6 +1910,7 @@ impl SqlService {
                         fix: err.fix,
                         cancelled: false,
                         timed_out: false,
+                        explained: false,
                     };
                     self.forget_refused_password(&conn, &mut driver_err);
                     let mut out = json!({
@@ -2149,19 +2151,20 @@ impl SqlService {
         let outcome = connect_socket_client(engine, &prepared).and_then(|mut client| {
             client.set_io_timeout(Some(Duration::from_secs(15)));
             let encrypted = client.is_encrypted();
+            let peer = client.peer_ip().unwrap_or(prepared.first_addr.ip());
             let ver = client.version();
             client.close();
-            ver.map(|v| (encrypted, v))
+            ver.map(|v| (encrypted, peer, v))
         });
         let conn_ms = conn_start.elapsed().as_millis() as u64;
 
         match outcome {
-            Ok((encrypted, server_version)) => {
+            Ok((encrypted, peer, server_version)) => {
                 steps.push(json!({
                     "id": "tcp",
                     "status": "ok",
                     "ms": conn_ms,
-                    "detail": format!("{}:{}", prepared.first_addr.ip(), prepared.config.port),
+                    "detail": format!("{peer}:{}", prepared.config.port),
                 }));
                 if encrypted {
                     steps.push(json!({
@@ -2654,10 +2657,6 @@ fn is_http_sql_engine(engine: &str) -> bool {
     matches!(engine, "d1" | "libsql" | "neon" | "clickhouse")
 }
 
-fn is_socket_sql_engine(engine: &str) -> bool {
-    matches!(engine, "postgres" | "mysql" | "sqlserver")
-}
-
 enum SocketSqlClient {
     Pg(PgClient),
     Mysql(MysqlClient),
@@ -2671,6 +2670,16 @@ impl SocketSqlClient {
             Self::Mysql(c) => c.is_encrypted(),
             Self::Mssql(c) => c.is_encrypted(),
         }
+    }
+
+    /// The address that answered, which need not be the first one.
+    fn peer_ip(&self) -> Option<std::net::IpAddr> {
+        let stream = match self {
+            Self::Pg(c) => c.stream(),
+            Self::Mysql(c) => c.stream(),
+            Self::Mssql(c) => c.stream(),
+        };
+        stream.sock().peer_addr().ok().map(|addr| addr.ip())
     }
 
     fn set_io_timeout(&mut self, timeout: Option<Duration>) {
@@ -3036,7 +3045,7 @@ fn is_broad_mount_root(path: &Path) -> bool {
 }
 
 /// Try each address in turn. One that never answers uses only its share of the time left.
-fn connect_any(addrs: &[SocketAddr], budget: Duration) -> std::io::Result<TcpStream> {
+pub(crate) fn connect_any(addrs: &[SocketAddr], budget: Duration) -> std::io::Result<TcpStream> {
     let deadline = Instant::now() + budget;
     let mut last = Err(std::io::ErrorKind::AddrNotAvailable.into());
     for (index, addr) in addrs.iter().enumerate() {
@@ -5897,7 +5906,7 @@ Match host other
                 &[json!({
                     "engine": "postgres",
                     "name": "Local PG",
-                    "host": "127.0.0.1",
+                    "host": "localhost",
                     "port": addr.port(),
                     "database": "app",
                     "user": "postgres",
@@ -5939,6 +5948,9 @@ Match host other
             .unwrap();
         assert_eq!(ok_test["ok"], true, "{ok_test}");
         assert_eq!(ok_test["serverVersion"], "PostgreSQL 16.4");
+        // The name can also mean ::1, where nobody listens.
+        let connected = format!("127.0.0.1:{}", addr.port());
+        assert_eq!(ok_test["steps"][2]["detail"], connected, "{ok_test}");
 
         // Execute returns typed columns and rows.
         let run = svc

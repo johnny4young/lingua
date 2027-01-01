@@ -19,6 +19,7 @@ use serde_json::{Map, Number, Value, json};
 
 use crate::fs_ops::base64_encode;
 use crate::sql_ops::utf16_len;
+use crate::sql_socket::STOP_ANSWER;
 
 pub const MAX_QUERY_BYTES: usize = 256 * 1024;
 pub const MAX_QUERY_TIMEOUT_MS: u64 = 5 * 60 * 1000;
@@ -62,6 +63,8 @@ pub struct SqlDriverError {
     pub fix: Option<&'static str>,
     pub cancelled: bool,
     pub timed_out: bool,
+    /// The message already says what became of a write.
+    pub explained: bool,
 }
 
 impl SqlDriverError {
@@ -72,6 +75,7 @@ impl SqlDriverError {
             fix: None,
             cancelled: false,
             timed_out: false,
+            explained: false,
         }
     }
 
@@ -82,6 +86,7 @@ impl SqlDriverError {
             fix: Some(fix),
             cancelled: false,
             timed_out: false,
+            explained: false,
         }
     }
 
@@ -92,6 +97,7 @@ impl SqlDriverError {
             fix: Some(fix),
             cancelled: false,
             timed_out: false,
+            explained: false,
         }
     }
 
@@ -102,6 +108,7 @@ impl SqlDriverError {
             fix: None,
             cancelled: true,
             timed_out: false,
+            explained: false,
         }
     }
 
@@ -112,6 +119,7 @@ impl SqlDriverError {
             fix: None,
             cancelled: false,
             timed_out: true,
+            explained: false,
         }
     }
 }
@@ -2191,7 +2199,12 @@ impl RunControl {
         self.writes.load(Ordering::SeqCst)
     }
 
-    fn was_sent(&self) -> bool {
+    #[cfg(test)]
+    pub(crate) fn set_writes(&self, writes: bool) {
+        self.writes.store(writes, Ordering::SeqCst);
+    }
+
+    pub(crate) fn was_sent(&self) -> bool {
         self.sent.load(Ordering::SeqCst)
     }
 
@@ -2202,11 +2215,17 @@ impl RunControl {
             // A stop closes the connection, and the request then fails for that reason alone.
             return stopped.unwrap_or(err);
         }
+        if err.explained && self.writes() {
+            return err;
+        }
         if self.writes() && err.step.is_some() {
             return SqlDriverError::connect(
                 "server",
                 err.fix.unwrap_or("unreachable"),
-                "The connection ended before the server confirmed this statement, so its changes may or may not be saved. Check the data before you run it again.",
+                format!(
+                    "The connection ended before the server confirmed this statement, so its changes may or may not be saved. Check the data before you run it again. ({})",
+                    err.message
+                ),
             );
         }
         stopped.unwrap_or(SqlDriverError {
@@ -2215,6 +2234,28 @@ impl RunControl {
             ..err
         })
     }
+
+    /// The answer to a stop that the server needs long for, such as undoing a large write.
+    fn still_ending(&self) -> SqlDriverError {
+        const ENDING: &str = "The statement was stopped, but the server has not finished ending it. This connection can run nothing else until then.";
+        if self.writes() {
+            return SqlDriverError::connect(
+                "server",
+                "unknown",
+                format!(
+                    "{ENDING} Its changes may or may not be saved. Check the data before you run it again."
+                ),
+            );
+        }
+        SqlDriverError {
+            message: ENDING.to_string(),
+            ..self.check().err().unwrap_or_else(SqlDriverError::timed_out)
+        }
+    }
+}
+
+pub(crate) fn is_socket_sql_engine(engine: &str) -> bool {
+    matches!(engine, "postgres" | "mysql" | "sqlserver")
 }
 
 type FileHandle = (Connection, Option<(u64, u64)>);
@@ -2341,6 +2382,10 @@ impl Drop for SessionLease {
 
 struct OpenStreamRun {
     control: Arc<RunControl>,
+    /// Pages being read right now.
+    fetching: usize,
+    /// Ends after those pages, because another run waits for the session.
+    leaving: bool,
     /// The statement changed the database before its first page was ready.
     wrote: bool,
     /// The run left a transaction open, which rolls back if its session is dropped.
@@ -2358,6 +2403,15 @@ impl OpenStreamRun {
     fn abort(self) {
         self.control.cancel();
         let _ = self.cmd_tx.try_send(StreamCommand::Close);
+    }
+
+    /// Lets a page being read arrive first; true when the result can be forgotten now.
+    fn leave_session(&mut self) -> bool {
+        self.leaving = true;
+        if self.cmd_tx.try_send(StreamCommand::Close).is_err() {
+            self.control.cancel();
+        }
+        self.fetching == 0
     }
 }
 
@@ -2558,10 +2612,15 @@ impl SqlRunManager {
         // Close any prior open cursor for the same runId or sessionId.
         {
             let mut state = self.state.lock().expect("sql run state mutex");
+            let shares_session = is_socket_sql_engine(engine);
             let closed: Vec<OpenStreamRun> = state
                 .open_runs
                 .extract_if(|id, open| {
-                    *id == run.id || open.control.session_id == run.control.session_id
+                    if *id == run.id {
+                        return true;
+                    }
+                    open.control.session_id == run.control.session_id
+                        && (!shares_session || open.leave_session())
                 })
                 .map(|(_, open)| open)
                 .collect();
@@ -2615,15 +2674,20 @@ impl SqlRunManager {
             }
         });
 
+        let mut stopped_at = None;
         let outcome = loop {
             match page_rx.recv_timeout(SESSION_WAIT_POLL) {
                 Ok(outcome) => break outcome,
                 Err(mpsc::RecvTimeoutError::Timeout) => {
                     // The stop is read first, so a statement sent since then is waited for.
-                    if let Err(stopped) = run.control.check()
-                        && !run.control.was_sent()
-                    {
-                        break Err(stopped);
+                    if let Err(stopped) = run.control.check() {
+                        if !run.control.was_sent() {
+                            break Err(stopped);
+                        }
+                        let since = *stopped_at.get_or_insert_with(Instant::now);
+                        if since.elapsed() > STOP_ANSWER {
+                            return Err(run.control.still_ending());
+                        }
                     }
                 }
                 Err(mpsc::RecvTimeoutError::Disconnected) => {
@@ -2659,16 +2723,30 @@ impl SqlRunManager {
         }
 
         if has_more {
-            let open_run = OpenStreamRun {
+            let mut open_run = OpenStreamRun {
                 control: Arc::clone(&run.control),
+                fetching: 0,
+                leaving: false,
                 wrote: writes,
                 in_transaction: false,
                 cmd_tx,
             };
             let mut state = self.state.lock().expect("sql run state mutex");
             let current = state.take_inflight(&run.id, &run.control);
+            // The session is lent to one run at a time, so one that sent nothing yet waits for it.
+            let awaited = run.control.was_sent()
+                && !writes
+                && state.inflight.values().any(|other| {
+                    other.session_id == run.control.session_id
+                        && !other.was_sent()
+                        && !other.is_stopped()
+                });
             if current && !run.control.is_stopped() {
-                state.open_runs.insert(run.id.clone(), open_run);
+                if awaited {
+                    open_run.leave_session();
+                } else {
+                    state.open_runs.insert(run.id.clone(), open_run);
+                }
             } else {
                 drop(state);
                 let stopped = run.control.check();
@@ -2855,10 +2933,13 @@ impl SqlRunManager {
 
     pub fn fetch(&self, run_id: &str, limit: usize, max_bytes: usize) -> Value {
         let (control, cmd_tx) = {
-            let state = self.state.lock().expect("sql run state mutex");
-            match state.open_runs.get(run_id) {
-                Some(run) => (Arc::clone(&run.control), run.cmd_tx.clone()),
-                None => return closed_sql_result(),
+            let mut state = self.state.lock().expect("sql run state mutex");
+            match state.open_runs.get_mut(run_id) {
+                Some(run) if !run.leaving => {
+                    run.fetching += 1;
+                    (Arc::clone(&run.control), run.cmd_tx.clone())
+                }
+                _ => return closed_sql_result(),
             }
         };
         let (reply_tx, reply_rx) = mpsc::sync_channel(1);
@@ -2869,9 +2950,19 @@ impl SqlRunManager {
                 reply: reply_tx,
             })
             .ok()
-            .and_then(|()| reply_rx.recv().ok())
+            .and_then(|()| receive_page(&reply_rx, &control))
             .unwrap_or_else(closed_sql_result);
-        if page["done"] == true {
+        let mut state = self.state.lock().expect("sql run state mutex");
+        let left = state
+            .open_runs
+            .get_mut(run_id)
+            .filter(|run| Arc::ptr_eq(&run.control, &control))
+            .is_some_and(|run| {
+                run.fetching -= 1;
+                run.leaving && run.fetching == 0
+            });
+        drop(state);
+        if left || page["done"] == true {
             self.remove_open_run_if_same(run_id, &control);
         }
         page
@@ -2988,6 +3079,24 @@ fn run_sqlite_worker(
 ) {
     if let Err(err) = serve_sqlite_run(session, sql, access, control, reply_tx) {
         let _ = reply_tx.send(Err(err));
+    }
+}
+
+/// A page, or `None` when it was stopped and the server takes long to end it.
+fn receive_page(pages: &mpsc::Receiver<Value>, control: &RunControl) -> Option<Value> {
+    let mut stopped_at = None;
+    loop {
+        match pages.recv_timeout(SESSION_WAIT_POLL) {
+            Ok(page) => return Some(page),
+            Err(mpsc::RecvTimeoutError::Disconnected) => return None,
+            Err(mpsc::RecvTimeoutError::Timeout) if control.is_stopped() => {
+                let since = *stopped_at.get_or_insert_with(Instant::now);
+                if since.elapsed() > STOP_ANSWER {
+                    return None;
+                }
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+        }
     }
 }
 
@@ -3128,6 +3237,8 @@ fn serve_sqlite_run(
     let (cmd_tx, cmd_rx) = mpsc::sync_channel::<StreamCommand>(4);
     let open_run = OpenStreamRun {
         control: Arc::clone(control),
+        fetching: 0,
+        leaving: false,
         wrote: writes,
         in_transaction,
         cmd_tx,
@@ -3659,6 +3770,8 @@ mod tests {
                     control: Arc::clone(&run.control),
                     wrote,
                     in_transaction: false,
+                    fetching: 0,
+                    leaving: false,
                     cmd_tx: mpsc::sync_channel(1).0,
                 }),
                 in_transaction: false,
@@ -4004,6 +4117,7 @@ mod tests {
         let lost = SqlDriverError::connect("tcp", "unreachable", "reset");
         let err = control.failure(lost);
         assert!(err.message.contains("may or may not be saved"));
+        assert!(err.message.ends_with("(reset)"));
     }
 
     #[test]

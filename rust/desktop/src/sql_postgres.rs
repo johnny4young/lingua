@@ -7,8 +7,9 @@
 //! row edits with `lock_timeout` / `statement_timeout` and conflict detection.
 
 use std::collections::VecDeque;
-use std::io::{BufReader, Read, Write};
+use std::io::{self, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpStream};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
@@ -25,13 +26,16 @@ use crate::sql_http::{
 };
 use crate::sql_http_tls::{self, PinnedTls};
 use crate::sql_socket::{
-    ServerRows, SessionPool, SocketClient, SocketConfig, SocketStream, Started, classify_io_error,
-    commit_error, connect_pinned_tcp, driver_to_edit_err, parse_host_for_tls,
+    Access, Asked, CLOSE_TIMEOUT, ServerRows, SessionPool, SignIn, SocketClient, SocketConfig,
+    SocketStream, Started, classify_io_error, commit_error, driver_to_edit_err, edit_time_left,
+    parse_host_for_tls, sign_in, skip_bytes,
 };
 
-const MAX_PG_MESSAGE_BYTES: usize = 64 * 1024 * 1024;
+const MAX_PG_MESSAGE_BYTES: usize = if cfg!(test) { 4 } else { 64 } * 1024 * 1024;
 const PORTAL_BATCH_ROWS: u32 = 500;
-const CANCEL_CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
+const CANCEL_TIMEOUT: Duration = Duration::from_secs(3);
+/// Stands for a row that was too large to keep; no server message has this type.
+const SKIPPED_ROW: u8 = 0;
 const EDIT_LOCK_WAIT_S: u64 = 10;
 const MAX_SCRAM_ITERATIONS: u32 = 1_000_000;
 
@@ -93,10 +97,15 @@ pub struct PgClient {
     healthy: bool,
     server_version_param: Option<String>,
     tx_status: u8,
+    value_error: Option<SqlDriverError>,
 }
 
 impl PgClient {
     pub fn connect(config: &SocketConfig) -> Result<Self, SqlDriverError> {
+        sign_in(config, None)
+    }
+
+    fn open_with(config: &SocketConfig, sign_in: &Arc<SignIn>) -> Result<Self, SqlDriverError> {
         sql_http_tls::check_settings(&config.ssl)?;
         let pinned_tls = if config.ssl.mode != "disable" {
             let parsed_host = parse_host_for_tls(&config.host)?;
@@ -105,40 +114,21 @@ impl PgClient {
             None
         };
 
-        let (mut tcp, peer_addr) = connect_pinned_tcp(&config.addrs, config.connect_timeout)?;
-
-        let (stream, encrypted) = if let Some(tls) = pinned_tls {
-            // PostgreSQL SSLRequest: length 8 + magic 80877103 (0x04d2162f).
-            let ssl_req: [u8; 8] = [0, 0, 0, 8, 0x04, 0xd2, 0x16, 0x2f];
-            tcp.write_all(&ssl_req)
-                .and_then(|()| tcp.flush())
-                .map_err(|e| SqlDriverError::connect("tls", "unreachable", e.to_string()))?;
-            let mut reply = [0u8; 1];
-            tcp.read_exact(&mut reply)
-                .map_err(|e| classify_io_error(&e))?;
-            match reply[0] {
-                b'S' => {
-                    let wrapped = tls.wrap_stream(tcp)?;
-                    (SocketStream::Tls(Box::new(wrapped)), true)
-                }
-                b'N' if config.ssl.mode == "prefer" => (SocketStream::Plain(tcp), false),
-                b'N' => {
+        let tcp = sign_in.connect(&config.addrs)?;
+        let peer_addr = tcp.peer_addr().map_err(|err| classify_io_error(&err))?;
+        let (stream, encrypted) = match pinned_tls {
+            None => (SocketStream::Plain(tcp), false),
+            Some(tls) => match request_tls(tcp, &tls)? {
+                Ok(tls) => (tls, true),
+                Err(tcp) if config.ssl.mode == "prefer" => (SocketStream::Plain(tcp), false),
+                Err(_) => {
                     return Err(SqlDriverError::connect(
                         "tls",
                         "tls-unsupported",
                         "The server does not support SSL connections.",
                     ));
                 }
-                other => {
-                    return Err(SqlDriverError::connect(
-                        "tls",
-                        "tls-unsupported",
-                        format!("Unexpected SSL negotiation response byte 0x{other:02x}."),
-                    ));
-                }
-            }
-        } else {
-            (SocketStream::Plain(tcp), false)
+            },
         };
 
         let mut client = Self {
@@ -150,6 +140,7 @@ impl PgClient {
             healthy: true,
             server_version_param: None,
             tx_status: b'I',
+            value_error: None,
         };
 
         client.startup_and_auth(config)?;
@@ -230,6 +221,7 @@ impl PgClient {
         statements: &[RowEditStatement],
         deadline: Instant,
     ) -> Result<usize, SqlEditError> {
+        self.set_io_timeout(Some(edit_time_left(deadline)?));
         self.exec_simple("BEGIN").map_err(driver_to_edit_err)?;
         let res = (|| -> Result<usize, SqlEditError> {
             self.exec_simple(&format!("SET LOCAL lock_timeout = '{EDIT_LOCK_WAIT_S}s'"))
@@ -240,9 +232,7 @@ impl PgClient {
             ))
             .map_err(driver_to_edit_err)?;
             for (idx, stmt) in statements.iter().enumerate() {
-                if Instant::now() > deadline {
-                    return Err(RowEditFailure::TooSlow.into());
-                }
+                self.set_io_timeout(Some(edit_time_left(deadline)?));
                 let (_, _, affected) = self.query_params_raw_err(&stmt.sql, &stmt.params).map_err(
                     |err| match err {
                         PgExecError::Server(se)
@@ -263,34 +253,39 @@ impl PgClient {
                     .into());
                 }
             }
-            if Instant::now() > deadline {
-                return Err(RowEditFailure::TooSlow.into());
-            }
-            self.exec_simple("COMMIT")
+            self.set_io_timeout(Some(edit_time_left(deadline)?));
+            self.commit()
                 .map_err(|err| commit_error(err, self.healthy))?;
             Ok(statements.len())
         })();
-        if res.is_err() {
+        // A server that stopped answering will not answer this either.
+        if res.is_err() && self.healthy {
+            self.set_io_timeout(Some(CLOSE_TIMEOUT));
             let _ = self.exec_simple("ROLLBACK");
         }
         res
     }
 
-    fn run_confirmed_write(&mut self, sql: &str) -> Result<Started<PgPortalRows>, SqlDriverError> {
-        self.exec_simple("BEGIN READ WRITE")?;
-        let outcome = self.query_params(sql, &[]).and_then(|output| {
-            self.exec_simple("COMMIT")?;
-            Ok(output)
-        });
-        if self.tx_status != b'I' && self.healthy && self.exec_simple("ROLLBACK").is_err() {
+    /// Commits, unless the server rolls back because the transaction had already failed.
+    fn commit(&mut self) -> Result<(), SqlDriverError> {
+        if self.exec_simple_tag("COMMIT")? == "ROLLBACK" {
+            return Err(rolled_back_error());
+        }
+        Ok(())
+    }
+
+    /// Ends the transaction that a run opened around its statement.
+    fn end_access(&mut self, access: Access, failed: bool) -> Result<(), SqlDriverError> {
+        let ended = match access {
+            Access::ReadWrite => return Ok(()),
+            Access::ConfirmedWrite if !failed => self.commit(),
+            _ => Ok(()),
+        };
+        let open = failed || access == Access::ReadOnly || self.tx_status != b'I';
+        if open && self.healthy && self.exec_simple("ROLLBACK").is_err() {
             self.healthy = false;
         }
-        let (columns, rows, affected_rows) = outcome?;
-        Ok(Started::Whole {
-            columns,
-            rows,
-            affected_rows,
-        })
+        ended
     }
 
     pub fn terminate(mut self) {
@@ -526,6 +521,11 @@ impl PgClient {
     }
 
     fn exec_simple(&mut self, sql: &str) -> Result<(), SqlDriverError> {
+        self.exec_simple_tag(sql).map(|_| ())
+    }
+
+    /// Returns the tag of the last command, such as `COMMIT`.
+    fn exec_simple_tag(&mut self, sql: &str) -> Result<String, SqlDriverError> {
         if sql.contains('\0') {
             return Err(SqlDriverError::sql(
                 "SQL statement cannot contain NUL bytes.",
@@ -535,6 +535,7 @@ impl PgClient {
         push_cstr(&mut payload, sql);
         self.write_msg_flushed(b'Q', &payload)?;
         let mut err: Option<PgServerError> = None;
+        let mut command = String::new();
         loop {
             let (tag, body) = match self.read_msg() {
                 Ok(m) => m,
@@ -550,6 +551,7 @@ impl PgClient {
                 b'G' | b'W' => {
                     self.fail_copy_in(false)?;
                 }
+                b'C' => command = read_cstr(&body).to_string(),
                 b'E' => {
                     let se = parse_pg_error(&body);
                     if se.is_fatal() {
@@ -564,7 +566,7 @@ impl PgClient {
                     if let Some(se) = err {
                         return Err(se.into_query_error());
                     }
-                    return Ok(());
+                    return Ok(command);
                 }
                 _ => {}
             }
@@ -656,6 +658,9 @@ impl PgClient {
                     if let Some(se) = err {
                         return Err(PgExecError::Server(se));
                     }
+                    if let Some(reason) = self.value_error.take() {
+                        return Err(PgExecError::Driver(reason));
+                    }
                     let columns = fields_to_metadata(&fields);
                     return Ok((columns, rows, affected));
                 }
@@ -664,14 +669,16 @@ impl PgClient {
         }
     }
 
-    fn start_portal(&mut self, sql: &str, guarded_ro: bool) -> Result<PortalStart, SqlDriverError> {
+    fn start_portal(&mut self, sql: &str, access: Access) -> Result<PortalStart, SqlDriverError> {
         if sql.contains('\0') {
             return Err(SqlDriverError::sql(
                 "SQL statement cannot contain NUL bytes.",
             ));
         }
-        if guarded_ro {
-            self.exec_simple("BEGIN READ ONLY")?;
+        match access {
+            Access::ReadWrite => {}
+            Access::ReadOnly => self.exec_simple("BEGIN READ ONLY")?,
+            Access::ConfirmedWrite => self.exec_simple("BEGIN READ WRITE")?,
         }
         let mut buf = Vec::new();
         append_parse(&mut buf, "", sql);
@@ -725,7 +732,11 @@ impl PgClient {
                     } else {
                         None
                     };
-                    self.finish_portal_sync(guarded_ro)?;
+                    let undone = cmd == "ROLLBACK" && !asks_for_rollback(sql);
+                    self.finish_portal_sync(access)?;
+                    if undone {
+                        return Err(rolled_back_error());
+                    }
                     let columns = fields_to_metadata(&fields);
                     return Ok(PortalStart::Finished {
                         columns,
@@ -734,7 +745,7 @@ impl PgClient {
                     });
                 }
                 b'I' => {
-                    self.finish_portal_sync(guarded_ro)?;
+                    self.finish_portal_sync(access)?;
                     return Ok(PortalStart::Finished {
                         columns: Vec::new(),
                         rows: Vec::new(),
@@ -750,11 +761,10 @@ impl PgClient {
                         self.healthy = false;
                         return Err(se.into_query_error());
                     }
-                    if self.sync_and_drain().is_err()
-                        || (guarded_ro && self.exec_simple("ROLLBACK").is_err())
-                    {
+                    if self.sync_and_drain().is_err() {
                         self.healthy = false;
                     }
+                    let _ = self.end_access(access, true);
                     return Err(se.into_query_error());
                 }
                 _ => {}
@@ -766,7 +776,7 @@ impl PgClient {
         &mut self,
         fields: &[PgField],
         names: &[String],
-        guarded_ro: bool,
+        access: Access,
     ) -> Result<(VecDeque<Value>, bool), SqlDriverError> {
         let mut buf = Vec::new();
         append_execute(&mut buf, "", PORTAL_BATCH_ROWS);
@@ -786,7 +796,7 @@ impl PgClient {
                 },
                 b's' => return Ok((rows, false)),
                 b'C' | b'I' => {
-                    self.finish_portal_sync(guarded_ro)?;
+                    self.finish_portal_sync(access)?;
                     return Ok((rows, true));
                 }
                 b'G' | b'W' => {
@@ -798,11 +808,10 @@ impl PgClient {
                         self.healthy = false;
                         return Err(se.into_query_error());
                     }
-                    if self.sync_and_drain().is_err()
-                        || (guarded_ro && self.exec_simple("ROLLBACK").is_err())
-                    {
+                    if self.sync_and_drain().is_err() {
                         self.healthy = false;
                     }
+                    let _ = self.end_access(access, true);
                     return Err(se.into_query_error());
                 }
                 b'N' | b'S' | b'A' => {}
@@ -811,17 +820,18 @@ impl PgClient {
         }
     }
 
-    fn finish_portal_sync(&mut self, guarded_ro: bool) -> Result<(), SqlDriverError> {
+    fn finish_portal_sync(&mut self, access: Access) -> Result<(), SqlDriverError> {
+        let refused = self.close_portal()?;
+        let ended = self.end_access(access, refused.is_some());
+        refused.map_or(ended, |se| Err(se.into_query_error()))
+    }
+
+    fn close_portal(&mut self) -> Result<Option<PgServerError>, SqlDriverError> {
         let mut buf = Vec::new();
         append_close_portal(&mut buf, "");
         append_sync(&mut buf);
         self.write_all_flushed(&buf)?;
-        let refused = self.drain_until_ready()?;
-        if guarded_ro && let Err(err) = self.exec_simple("ROLLBACK") {
-            self.healthy = false;
-            return Err(err);
-        }
-        refused.map_or(Ok(()), |se| Err(se.into_query_error()))
+        self.drain_until_ready()
     }
 
     fn sync_and_drain(&mut self) -> Result<(), SqlDriverError> {
@@ -888,11 +898,20 @@ impl PgClient {
         }
         let payload_len = (len - 4) as usize;
         if payload_len > MAX_PG_MESSAGE_BYTES {
-            self.healthy = false;
-            return Err(SqlDriverError::sql(format!(
+            let too_large = SqlDriverError::sql(format!(
                 "A PostgreSQL message exceeded the {} MB limit.",
                 MAX_PG_MESSAGE_BYTES / (1024 * 1024)
-            )));
+            ));
+            if tag != b'D' {
+                self.healthy = false;
+                return Err(too_large);
+            }
+            skip_bytes(&mut self.reader, payload_len as u64).map_err(|err| {
+                self.healthy = false;
+                classify_io_error(&err)
+            })?;
+            self.value_error.get_or_insert(too_large);
+            return Ok((SKIPPED_ROW, Vec::new()));
         }
         let mut body = vec![0u8; payload_len];
         if payload_len > 0 {
@@ -926,28 +945,69 @@ enum PortalStart {
     },
 }
 
-/// Sends PostgreSQL's out-of-band `CancelRequest` over a fresh pinned TCP socket.
-/// Returns `true` once the server has passed the cancel on, which is when it closes this socket.
-pub fn send_cancel_request(addr: SocketAddr, pid: i32, secret: i32) -> bool {
-    let Ok(mut sock) = TcpStream::connect_timeout(&addr, CANCEL_CONNECT_TIMEOUT) else {
-        return false;
+/// PostgreSQL's SSLRequest. Gives the socket back when the server declines to encrypt.
+fn request_tls(
+    mut tcp: TcpStream,
+    tls: &PinnedTls,
+) -> Result<Result<SocketStream, TcpStream>, SqlDriverError> {
+    // Length 8, then the magic number 80877103.
+    tcp.write_all(&[0, 0, 0, 8, 0x04, 0xd2, 0x16, 0x2f])
+        .and_then(|()| tcp.flush())
+        .map_err(|e| SqlDriverError::connect("tls", "unreachable", e.to_string()))?;
+    let mut reply = [0u8; 1];
+    tcp.read_exact(&mut reply)
+        .map_err(|e| classify_io_error(&e))?;
+    match reply[0] {
+        b'S' => Ok(Ok(SocketStream::Tls(Box::new(tls.wrap_stream(tcp)?)))),
+        b'N' => Ok(Err(tcp)),
+        other => Err(SqlDriverError::connect(
+            "tls",
+            "tls-unsupported",
+            format!("Unexpected SSL negotiation response byte 0x{other:02x}."),
+        )),
+    }
+}
+
+/// Sends PostgreSQL's out-of-band `CancelRequest` over a fresh connection to the same server, with
+/// `tls` when the session is encrypted: whoever sees the key can cancel later statements too.
+fn send_cancel_request(addr: SocketAddr, tls: Option<&PinnedTls>, pid: i32, secret: i32) -> Asked {
+    let sign_in = SignIn::new(CANCEL_TIMEOUT);
+    let connected = sign_in.connect(&[addr]).and_then(|tcp| match tls {
+        None => Ok(SocketStream::Plain(tcp)),
+        Some(tls) => request_tls(tcp, tls)?
+            .map_err(|_| SqlDriverError::sql("The server declined to encrypt the cancel.")),
+    });
+    let Ok(mut stream) = connected else {
+        let _ = sign_in.finish(Ok(()));
+        return Asked::Refused;
     };
-    let _ = sock.set_write_timeout(Some(CANCEL_CONNECT_TIMEOUT));
     let mut req = [0u8; 16];
     req[0..4].copy_from_slice(&16_i32.to_be_bytes());
     req[4..8].copy_from_slice(&80_877_102_i32.to_be_bytes());
     req[8..12].copy_from_slice(&pid.to_be_bytes());
     req[12..16].copy_from_slice(&secret.to_be_bytes());
-    let _ = sock.set_read_timeout(Some(CANCEL_CONNECT_TIMEOUT));
-    sock.write_all(&req).and_then(|()| sock.flush()).is_ok()
-        && matches!(sock.read(&mut [0u8; 1]), Ok(0))
+    let sent = stream.write_all(&req).and_then(|()| stream.flush());
+    // The server closes this connection once it has passed the cancel on, without a TLS goodbye.
+    let closed = sent.is_ok()
+        && match stream.read(&mut [0u8; 1]) {
+            Ok(read) => read == 0,
+            Err(err) => matches!(
+                err.kind(),
+                io::ErrorKind::UnexpectedEof | io::ErrorKind::ConnectionReset
+            ),
+        };
+    if sign_in.finish(Ok(())).is_ok() && closed {
+        Asked::Accepted
+    } else {
+        Asked::Unconfirmed
+    }
 }
 
 // ------------------------------------------------------ Persistent sessions
 
 impl SocketClient for PgClient {
-    fn connect(config: &SocketConfig) -> Result<Self, SqlDriverError> {
-        Self::connect(config)
+    fn open(config: &SocketConfig, sign_in: &Arc<SignIn>) -> Result<Self, SqlDriverError> {
+        Self::open_with(config, sign_in)
     }
 
     fn stream(&self) -> &SocketStream {
@@ -974,9 +1034,23 @@ impl SocketClient for PgClient {
         Self::name_context(self)
     }
 
-    fn canceller(&self, _config: &SocketConfig) -> Box<dyn FnMut() -> bool + Send> {
+    fn canceller(&self, config: &SocketConfig) -> Box<dyn FnMut() -> Asked + Send> {
         let (addr, pid, secret) = (self.peer_addr, self.backend_pid, self.backend_secret);
-        Box::new(move || pid != 0 && send_cancel_request(addr, pid, secret))
+        let tls = self.encrypted.then(|| {
+            parse_host_for_tls(&config.host).and_then(|host| PinnedTls::new(&host, &config.ssl))
+        });
+        Box::new(move || match &tls {
+            Some(Err(_)) => Asked::Refused,
+            _ if pid == 0 => Asked::Refused,
+            tls => {
+                let tls = tls.as_ref().and_then(|tls| tls.as_ref().ok());
+                send_cancel_request(addr, tls, pid, secret)
+            }
+        })
+    }
+
+    fn take_value_error(&mut self) -> Option<SqlDriverError> {
+        self.value_error.take()
     }
 
     /// An idle server ignores a cancel, so one round trip outlasts it.
@@ -995,21 +1069,24 @@ struct PgPortalRows {
     names: Vec<String>,
     buf: VecDeque<Value>,
     ended: bool,
-    guarded_ro: bool,
+    access: Access,
 }
 
 impl ServerRows<PgClient> for PgPortalRows {
     fn next_row(&mut self, client: &mut PgClient) -> Result<Option<Value>, SqlDriverError> {
         if self.buf.is_empty() && !self.ended {
             (self.buf, self.ended) =
-                client.fetch_portal_batch(&self.fields, &self.names, self.guarded_ro)?;
+                client.fetch_portal_batch(&self.fields, &self.names, self.access)?;
         }
         Ok(self.buf.pop_front())
     }
 
     fn close(&mut self, client: &mut PgClient) {
         if !self.ended {
-            let _ = client.finish_portal_sync(self.guarded_ro);
+            // Nobody saw this result to its end, so a confirmed write is not committed either.
+            let closed = client.close_portal();
+            let _ = client.end_access(self.access, true);
+            debug_assert!(closed.is_ok() || !client.healthy);
         }
     }
 }
@@ -1028,11 +1105,8 @@ impl SessionPool<PgClient> {
         control: &RunControl,
     ) -> Result<HttpQueryResult, SqlDriverError> {
         self.run(session_id, config, control, |client| {
-            // Confirmed single write on a read-only connection: one read-write transaction.
-            if config.read_only && host_read_write {
-                return client.run_confirmed_write(sql);
-            }
-            Ok(match client.start_portal(sql, config.read_only)? {
+            let access = Access::of(config, host_read_write);
+            Ok(match client.start_portal(sql, access)? {
                 PortalStart::Finished {
                     columns,
                     rows,
@@ -1054,7 +1128,7 @@ impl SessionPool<PgClient> {
                         names,
                         buf: rows,
                         ended: false,
-                        guarded_ro: config.read_only,
+                        access,
                     },
                 },
             })
@@ -1278,6 +1352,46 @@ fn fields_to_metadata(fields: &[PgField]) -> Vec<Value> {
         .collect()
 }
 
+fn rolled_back_error() -> SqlDriverError {
+    SqlDriverError::sql(
+        "The transaction had already failed, so the server rolled it back. None of its changes were saved.",
+    )
+}
+
+/// Whether the statement itself rolls back, once its leading comments are skipped.
+fn asks_for_rollback(sql: &str) -> bool {
+    let mut rest = sql.trim_start();
+    loop {
+        if let Some(comment) = rest.strip_prefix("--") {
+            rest = comment.split_once('\n').map_or("", |(_, after)| after);
+        } else if let Some(comment) = rest.strip_prefix("/*") {
+            let mut depth = 1;
+            let mut chars = comment.char_indices();
+            let mut end = comment.len();
+            while let Some((at, _)) = chars.next() {
+                let nested = comment[at..].starts_with("/*");
+                if !nested && !comment[at..].starts_with("*/") {
+                    continue;
+                }
+                chars.next();
+                depth = if nested { depth + 1 } else { depth - 1 };
+                if depth == 0 {
+                    end = at + 2;
+                    break;
+                }
+            }
+            rest = &comment[end..];
+        } else {
+            break;
+        }
+        rest = rest.trim_start();
+    }
+    let word = rest.split(|c: char| !c.is_ascii_alphabetic()).next();
+    word.is_some_and(|word| {
+        word.eq_ignore_ascii_case("rollback") || word.eq_ignore_ascii_case("abort")
+    })
+}
+
 fn parse_command_tag_rows(tag: &str) -> Option<u64> {
     let parts: Vec<&str> = tag.split_whitespace().collect();
     match parts.as_slice() {
@@ -1303,7 +1417,7 @@ fn saslprep_password(raw: &str) -> String {
                 | '\u{034F}'
                 | '\u{1806}'
                 | '\u{180B}'..='\u{180D}'
-                | '\u{200B}'..='\u{200D}'
+                | '\u{200C}' | '\u{200D}'
                 | '\u{2060}'
                 | '\u{FE00}'..='\u{FE0F}'
                 | '\u{FEFF}'
@@ -1313,7 +1427,7 @@ fn saslprep_password(raw: &str) -> String {
         if matches!(
             ch,
             '\u{00A0}' | '\u{1680}' | '\u{2000}'
-                ..='\u{200A}' | '\u{202F}' | '\u{205F}' | '\u{3000}'
+                ..='\u{200B}' | '\u{202F}' | '\u{205F}' | '\u{3000}'
         ) {
             mapped.push(' ');
         } else {
@@ -2153,6 +2267,14 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn bytea_reads_the_same_in_both_output_forms() {
+        let hex = postgres_text_cell(Some("\\x61005cff"), 17);
+        assert_eq!(hex, "YQBc/w==");
+        assert_eq!(postgres_text_cell(Some("a\\000\\\\\\377"), 17), hex);
+        assert_eq!(postgres_text_cell(Some("a\\9"), 17), "a\\9");
+    }
+
+    #[test]
     fn command_tag_parses_write_counts_only() {
         assert_eq!(parse_command_tag_rows("INSERT 0 3"), Some(3));
         assert_eq!(parse_command_tag_rows("UPDATE 12"), Some(12));
@@ -2298,26 +2420,6 @@ pub(crate) mod tests {
         );
     }
 
-    #[test]
-    fn connect_pinned_tcp_shares_one_deadline_across_addresses() {
-        // Bind and drop to get guaranteed closed loopback ports (or unreachable TEST-NET).
-        let addrs: Vec<SocketAddr> = vec![
-            "192.0.2.1:5432".parse().unwrap(),
-            "198.51.100.1:5432".parse().unwrap(),
-            "203.0.113.1:5432".parse().unwrap(),
-        ];
-        let start = Instant::now();
-        let err = connect_pinned_tcp(&addrs, Duration::from_millis(250))
-            .err()
-            .unwrap();
-        let elapsed = start.elapsed();
-        assert_eq!(err.step, Some("tcp"));
-        assert!(
-            elapsed < Duration::from_millis(700),
-            "expected shared deadline across 3 addresses, took {elapsed:?}"
-        );
-    }
-
     fn write_pg_frame(stream: &mut impl Write, tag: u8, payload: &[u8]) {
         let len = (payload.len() + 4) as i32;
         stream.write_all(&[tag]).unwrap();
@@ -2434,7 +2536,7 @@ pub(crate) mod tests {
 
         // 4. SASLprep normalizes NFD + NBSP + soft hyphen + superscript 2.
         assert_eq!(
-            saslprep_password("cafe\u{0301}\u{00a0}\u{00ad}\u{00b2}"),
+            saslprep_password("cafe\u{0301}\u{200b}\u{00ad}\u{00b2}"),
             "caf\u{00e9} 2"
         );
         let (mut scram_raw, _) =
@@ -2475,7 +2577,10 @@ pub(crate) mod tests {
             assert_eq!(read_pg_tagged(&mut s).0, b'X');
         });
         let mut c = PgClient::connect(&base_config(addr, None, "disable")).unwrap();
-        let err = c.start_portal("COPY t FROM STDIN", false).err().unwrap();
+        let err = c
+            .start_portal("COPY t FROM STDIN", Access::ReadWrite)
+            .err()
+            .unwrap();
         assert!(err.message.contains("COPY aborted"), "{}", err.message);
         assert!(c.is_healthy());
         c.terminate();
@@ -2750,11 +2855,244 @@ pub(crate) mod tests {
             assert_eq!(read_pg_tagged(sock).0, b'X');
         });
         let mut client = PgClient::connect(&base_config(addr, None, "disable")).unwrap();
-        let err = client.start_portal("INSERT INTO t VALUES (1)", false).err();
+        let err = client
+            .start_portal("INSERT INTO t VALUES (1)", Access::ReadWrite)
+            .err();
         assert!(err.unwrap().message.contains("violates foreign key"));
         assert!(client.healthy);
         client.terminate();
         server.join().unwrap();
+    }
+
+    fn wait_for(sock: &mut impl Read, tag: u8) {
+        while read_pg_tagged(sock).0 != tag {}
+    }
+
+    /// Answers a simple query.
+    fn answer_simple(sock: &mut TcpStream, sql: &str, tag: &str, status: u8) {
+        let (kind, body) = read_pg_tagged(sock);
+        assert_eq!((kind, read_cstr(&body)), (b'Q', sql));
+        write_pg_frame(sock, b'C', &[tag.as_bytes(), b"\0"].concat());
+        write_pg_frame(sock, b'Z', &[status]);
+    }
+
+    fn one_text_column(sock: &mut TcpStream) {
+        let mut column = 1_i16.to_be_bytes().to_vec();
+        push_cstr(&mut column, "n");
+        column.extend_from_slice(&[0; 6]);
+        column.extend_from_slice(&25_i32.to_be_bytes());
+        column.extend_from_slice(&[0xff; 6]);
+        column.extend_from_slice(&[0, 0]);
+        write_pg_frame(sock, b'T', &column);
+    }
+
+    fn text_row(text: &[u8]) -> Vec<u8> {
+        let len = (text.len() as i32).to_be_bytes();
+        [&1_i16.to_be_bytes(), len.as_slice(), text].concat()
+    }
+
+    fn run_rows(
+        pool: &PgSessionPool,
+        config: &SocketConfig,
+        sql: &str,
+        (writes, confirmed): (bool, bool),
+    ) -> Result<Vec<Value>, String> {
+        let control = RunControl::new("c");
+        control.set_writes(writes);
+        let started = pool.run_query("c", config, sql, confirmed, &control);
+        let rows = started.and_then(|answer| answer.rows.collect::<Result<Vec<_>, _>>());
+        rows.map_err(|err| control.failure(err).message)
+    }
+
+    #[test]
+    fn a_row_over_the_limit_keeps_the_session_and_its_transaction() {
+        let (addr, server) = scripted_pg(|sock| {
+            for _ in 0..2 {
+                wait_for(sock, b'H');
+                one_text_column(sock);
+                write_pg_frame(sock, b'D', &text_row(b"fits"));
+                write_pg_frame(sock, b'D', &text_row(&vec![b'x'; MAX_PG_MESSAGE_BYTES]));
+                write_pg_frame(sock, b'C', b"SELECT 2\0");
+                wait_for(sock, b'S');
+                write_pg_frame(sock, b'Z', b"T");
+            }
+            wait_for(sock, b'H');
+            one_text_column(sock);
+            write_pg_frame(sock, b'D', &text_row(b"next"));
+            write_pg_frame(sock, b'C', b"SELECT 1\0");
+            wait_for(sock, b'S');
+            write_pg_frame(sock, b'Z', b"T");
+            wait_for(sock, b'X');
+        });
+        let pool = PgSessionPool::default();
+        let config = base_config(addr, None, "disable");
+        for writes in [false, true] {
+            let reason = run_rows(&pool, &config, "SELECT n", (writes, false)).unwrap_err();
+            assert!(reason.contains("4 MB"), "{reason}");
+            assert_eq!(reason.contains("The statement finished"), writes);
+        }
+        let next = run_rows(&pool, &config, "SELECT n", (false, false));
+        assert_eq!(next.unwrap(), [json!({ "n": "next" })]);
+        pool.stop_all();
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn a_confirmed_write_streams_its_rows_and_commits_after_the_last_one() {
+        for commits in [true, false] {
+            let (addr, server) = scripted_pg(move |sock| {
+                answer_simple(
+                    sock,
+                    "SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY",
+                    "SET",
+                    b'I',
+                );
+                answer_simple(sock, "BEGIN READ WRITE", "BEGIN", b'T');
+                wait_for(sock, b'H');
+                one_text_column(sock);
+                write_pg_frame(sock, b'D', &text_row(b"one"));
+                write_pg_frame(sock, b's', &[]);
+                // The next page is asked for before anything is committed.
+                assert_eq!(read_pg_tagged(sock).0, b'E');
+                wait_for(sock, b'H');
+                write_pg_frame(sock, b'D', &text_row(b"two"));
+                write_pg_frame(sock, b'C', b"DELETE 2\0");
+                wait_for(sock, b'S');
+                write_pg_frame(sock, b'Z', b"T");
+                let tag = if commits { "COMMIT" } else { "ROLLBACK" };
+                answer_simple(sock, "COMMIT", tag, b'I');
+                wait_for(sock, b'X');
+            });
+            let config = SocketConfig {
+                read_only: true,
+                ..base_config(addr, None, "disable")
+            };
+            let pool = PgSessionPool::default();
+            let rows = run_rows(&pool, &config, "DELETE FROM t RETURNING n", (true, true));
+            if commits {
+                assert_eq!(
+                    rows.unwrap(),
+                    [json!({ "n": "one" }), json!({ "n": "two" })]
+                );
+            } else {
+                assert!(rows.unwrap_err().contains("rolled it back"));
+            }
+            pool.stop_all();
+            server.join().unwrap();
+        }
+    }
+
+    #[test]
+    fn a_commit_that_rolls_back_is_an_error_and_a_rollback_is_not() {
+        let statements = [
+            ("COMMIT", false),
+            ("-- keep it\nEND", false),
+            ("ROLLBACK", true),
+            ("/* a /* b */ */ abort", true),
+        ];
+        let (addr, server) = scripted_pg(move |sock| {
+            for _ in statements {
+                wait_for(sock, b'H');
+                write_pg_frame(sock, b'n', &[]);
+                write_pg_frame(sock, b'C', b"ROLLBACK\0");
+                wait_for(sock, b'S');
+                write_pg_frame(sock, b'Z', b"I");
+            }
+            wait_for(sock, b'X');
+        });
+        let pool = PgSessionPool::default();
+        let config = base_config(addr, None, "disable");
+        for (sql, asked) in statements {
+            let run = run_rows(&pool, &config, sql, (true, false));
+            assert_eq!(run.is_ok(), asked, "{sql}: {run:?}");
+        }
+        pool.stop_all();
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn an_edit_ends_at_its_deadline_or_when_its_commit_rolls_back() {
+        let edit = || {
+            [RowEditStatement {
+                sql: "UPDATE t SET a = $1".into(),
+                params: vec![Some("1".into())],
+            }]
+        };
+        let (addr, server) = scripted_pg(|sock| {
+            for status in [b"T", b"T", b"T"] {
+                assert_eq!(read_pg_tagged(sock).0, b'Q');
+                write_pg_frame(sock, b'Z', status);
+            }
+            while sock.read(&mut [0; 512]).is_ok_and(|n| n > 0) {}
+        });
+        let mut client = PgClient::connect(&base_config(addr, None, "disable")).unwrap();
+        let started = Instant::now();
+        let err = client.apply_edits(&edit(), started + Duration::from_millis(300));
+        assert!(matches!(
+            err.unwrap_err().edit,
+            Some(RowEditFailure::TooSlow)
+        ));
+        assert!(started.elapsed() < Duration::from_secs(3));
+        assert!(!client.is_healthy());
+        drop(client);
+        server.join().unwrap();
+
+        let (addr, server) = scripted_pg(|sock| {
+            for _ in 0..3 {
+                assert_eq!(read_pg_tagged(sock).0, b'Q');
+                write_pg_frame(sock, b'Z', b"T");
+            }
+            wait_for(sock, b'S');
+            write_pg_frame(sock, b'C', b"UPDATE 1\0");
+            write_pg_frame(sock, b'Z', b"T");
+            answer_simple(sock, "COMMIT", "ROLLBACK", b'I');
+            assert_eq!(read_pg_tagged(sock).0, b'Q');
+            write_pg_frame(sock, b'Z', b"I");
+        });
+        let mut client = PgClient::connect(&base_config(addr, None, "disable")).unwrap();
+        let err = client.apply_edits(&edit(), Instant::now() + Duration::from_secs(5));
+        let message = err.unwrap_err().message;
+        assert!(message.contains("rolled it back"), "{message}");
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn a_cancel_is_encrypted_when_its_session_is() {
+        const VERSIONS: &[&rustls::SupportedProtocolVersion] = &[&rustls::version::TLS13];
+        let (tls, _, dir) =
+            crate::sql_mssql::tests::make_self_signed_server_config("pg.local", VERSIONS, 2);
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = thread::spawn(move || {
+            let accept = || {
+                let mut sock = listener.accept().unwrap().0;
+                let mut head = [0; 8];
+                sock.read_exact(&mut head).unwrap();
+                assert_eq!(head, [0, 0, 0, 8, 0x04, 0xd2, 0x16, 0x2f]);
+                sock.write_all(b"S").unwrap();
+                let conn = rustls::ServerConnection::new(Arc::clone(&tls)).unwrap();
+                rustls::StreamOwned::new(conn, sock)
+            };
+            let mut session = accept();
+            read_pg_startup(&mut session);
+            write_pg_frame(&mut session, b'R', &0_i32.to_be_bytes());
+            write_pg_frame(&mut session, b'K', &[0, 0, 0, 7, 0, 0, 0, 9]);
+            write_pg_frame(&mut session, b'Z', b"I");
+            session.flush().unwrap();
+            let mut request = [0; 16];
+            accept().read_exact(&mut request).unwrap();
+            request
+        });
+        let config = SocketConfig {
+            host: "pg.local".into(),
+            ..base_config(addr, None, "require")
+        };
+        let client = PgClient::connect(&config).unwrap();
+        assert!(client.is_encrypted());
+        assert_eq!(client.canceller(&config)(), Asked::Accepted);
+        let request = server.join().unwrap();
+        assert_eq!(request[4..], [4, 210, 22, 46, 0, 0, 0, 7, 0, 0, 0, 9]);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
