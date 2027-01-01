@@ -103,14 +103,20 @@ migration.
   introspection (`sql-db:introspect`), and transactional row edits
   (`sql-db:apply-edits`) with lock/statement timeouts and optimistic conflict
   detection; idle pooled sockets are probed before reuse and reconnected when
-  closed by the server. Stop and the timeout reach a statement from its first
-  byte to its last row and keep the session, with its transaction and temporary
-  tables. When the server needs more than five seconds to end a stopped
-  statement, such as to undo a large write, the run is answered then, and later
-  runs on that connection fail with the reason until the server is done. The
-  socket closes only when the server does not take the cancel, or after 30
-  minutes. The run reports the statement's own outcome, or says that it is
-  unknown. One deadline covers a whole sign-in, for every address and redirect,
+  closed by the server. The timeout covers a statement up to its first page, as
+  in the Electron app, and Stop covers the later pages too. Both keep the
+  session, with its transaction and temporary tables. When the server needs more
+  than five seconds to end a stopped statement, such as to undo a large write,
+  the run is answered then, and later runs on that connection fail with the
+  reason until the server is done. Meanwhile the cancel is sent again, every
+  second and then every five, which also tells whether the server is still
+  there. The socket closes when the server does not take the cancel, when it
+  leaves three in a row without an answer, or after 30 minutes. TCP keepalive
+  ends a connection that the network dropped after about three minutes. A socket
+  never waits long in one call (`sql_tcp.rs`), because Windows does not wake a
+  blocked read when another thread shuts its socket down. The run reports the
+  statement's own outcome, or says that it is unknown, also when a procedure or
+  a batch was stopped partway outside a transaction. One deadline covers a whole sign-in, for every address and redirect,
   and Stop ends it too. A value that is too large or cannot be decoded fails its
   result with the real reason, and the session and its transaction stay. A write
   that returns rows, also a confirmed one on a read-only connection, is read to
@@ -119,13 +125,16 @@ migration.
   inside a transaction fails the next statement once instead of running it on a
   new session:
   - PostgreSQL v3.0: Cleartext/MD5/SCRAM-SHA-256 auth, server-side portal
-    streaming, out-of-band `CancelRequest` (encrypted when its session is),
+    streaming (rows are shown as they arrive, and the size of a batch follows
+    the weight of its rows), out-of-band `CancelRequest` (encrypted when its
+    session is),
     `EXPLAIN (FORMAT JSON)`, and shared `pg_catalog` introspection.
   - MySQL / MariaDB Protocol 10: `mysql_native_password`,
     `caching_sha2_password`, `sha256_password` (TLS only), and
     `mysql_clear_password` auth, streaming text rows (`KILL QUERY`, sent to the
-    address of the session, and a drain on early close), `CALL` with its first
-    result set,
+    address of the session, and a drain on early close), many `KILL QUERY` in a
+    row for a procedure that outlives the first one, because `SLEEP` swallows
+    it, `CALL` with its first result set,
     `EXPLAIN` estimates, `information_schema` introspection, and server-side
     prepared statements in `STRICT_ALL_TABLES` mode for row edits.
   - SQL Server TDS 7.4: TDS-wrapped `PRELOGIN` TLS handshake, `LOGIN7` auth
@@ -133,7 +142,9 @@ migration.
     policy), the session settings that the Electron driver sends, whatever the
     language of the login, transaction descriptor tracking, incremental
     packet/row streaming
-    for `SQL_BATCH`, parameterized `sp_executesql` RPCs, `ATTENTION` cancel,
+    for `SQL_BATCH`, parameterized `sp_executesql` RPCs, `ATTENTION` cancel
+    (answered only once the statement is undone, so a second connection asks
+    whether the server is there),
     `varchar` text in the code page of its collation (an unknown one is an
     error), `sql_variant` and CLR columns (as base64),
     `SET SHOWPLAN_ALL` (`EXPLAIN` and write estimates), `sys`/`INFORMATION_SCHEMA`
@@ -170,8 +181,9 @@ Server connections:
 - A PostgreSQL `COMMIT` of a transaction that had failed is an error that says it
   was rolled back; the Electron app reports a success.
 - A SQL Server write that is stopped just after it ran says that its changes may
-  be saved; the Electron app reports it as cancelled. In a batch, what earlier
-  statements changed stays in both apps.
+  be saved; the Electron app reports it as cancelled. So does, in the three
+  engines, a procedure or a batch that was stopped partway outside a
+  transaction: what its earlier statements changed stays in both apps.
 - `COPY` from or to the client ends with an answer; the Electron app waits for
   one that never comes.
 
