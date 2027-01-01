@@ -58,7 +58,8 @@ pub struct SocketConfig {
     pub tunnel: Option<Arc<SshTunnel>>,
 }
 
-/// How to reach the server a session runs on again, even if its name now means another one.
+/// How to reach the server a session runs on again: its address, even if its name now means another
+/// one, or through a tunnel its name, which the bastion looks up each time.
 #[derive(Clone)]
 pub(crate) enum Route {
     Direct(SocketAddr),
@@ -108,7 +109,7 @@ impl SocketConfig {
             "certPath": self.ssl.cert_path,
             "keyPath": self.ssl.key_path,
             "readOnly": self.read_only,
-            "ssh": self.tunnel.as_ref().map(|t| t.fingerprint()),
+            "ssh": self.tunnel.as_ref().map(|t| t.identity()),
         });
         hex_lower(&Sha256::digest(fields.to_string().as_bytes()))
     }
@@ -451,7 +452,7 @@ pub enum Asked {
 impl Asked {
     /// What a cancel that failed before it was sent tells about the server.
     pub(crate) fn unsent(err: &SqlDriverError) -> Self {
-        if err.timed_out || err.fix == Some("unreachable") {
+        if err.timed_out || matches!(err.fix, Some("unreachable" | "ssh-unreachable")) {
             Self::Silent
         } else {
             Self::Refused
@@ -1341,6 +1342,29 @@ mod tests {
             let script = script.lock().unwrap();
             assert_eq!(script.connects, if obeys { 1 } else { 2 });
             assert_eq!(script.settled, usize::from(obeys));
+        }
+    }
+
+    #[test]
+    fn a_host_key_learned_meanwhile_keeps_the_session_and_its_transaction() {
+        use crate::sql_ssh::tests::{MockSshAuth, MockSshServer, config as ssh, other_key};
+        let server = MockSshServer::spawn(MockSshAuth::Password("pw".into()));
+        let known = server.known_key();
+        let (pool, mut config, script) = setup(true);
+        for keys in [vec![known.clone()], vec![known, other_key("ssh-rsa")]] {
+            config.tunnel = Some(SshTunnel::connect(&ssh(&[(&server, keys)], None)).unwrap());
+            pool.run("c", &config, &RunControl::new("c"), |_| whole())
+                .unwrap();
+            script.lock().unwrap().in_transaction = true;
+        }
+        assert_eq!(script.lock().unwrap().connects, 1);
+    }
+
+    #[test]
+    fn a_cancel_that_cannot_reach_the_server_is_not_refused_by_it() {
+        for fix in ["unreachable", "ssh-unreachable"] {
+            let err = SqlDriverError::connect("tcp", fix, "no answer");
+            assert_eq!(Asked::unsent(&err), Asked::Silent);
         }
     }
 

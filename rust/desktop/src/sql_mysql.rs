@@ -255,7 +255,8 @@ impl MysqlClient {
         }
     }
 
-    /// Reaches the server that runs this session, even if its name now means another one.
+    /// Reaches the server that runs this session, even if its name now means another one. Through a
+    /// tunnel the bastion looks the name up again, so one that rotates may lead to another server.
     fn side_config(&self, config: &SocketConfig) -> SocketConfig {
         SocketConfig {
             addrs: self.peer_addr.into_iter().collect(),

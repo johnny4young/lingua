@@ -672,7 +672,15 @@ impl SqlService {
         record.insert("id".to_string(), Value::String(id.clone()));
         record.insert("createdAt".to_string(), Value::String(now.clone()));
         record.insert("updatedAt".to_string(), Value::String(now));
-        let val = Value::Object(record);
+        let mut val = Value::Object(record);
+        // Nothing of it reaches the Keychain, so a refused secret is asked again.
+        for pointer in ["/passwordMode", "/ssh/secretMode"] {
+            if let Some(mode) = val.pointer_mut(pointer)
+                && *mode == "keychain"
+            {
+                *mode = json!("session");
+            }
+        }
         adhoc.push(val.clone());
         drop(adhoc);
 
@@ -1275,7 +1283,7 @@ impl SqlService {
                 }
                 Err(mut err) => {
                     self.forget_refused_password(&conn, &mut err);
-                    self.handle_ssh_error(&conn, true, &mut err);
+                    self.handle_ssh_error(&conn, true, used_ssh.as_deref(), &mut err);
                     let status = if err.timed_out {
                         "timeout"
                     } else if err.cancelled {
@@ -1391,7 +1399,7 @@ impl SqlService {
                 }
                 Err(mut err) => {
                     self.forget_refused_password(&conn, &mut err);
-                    self.handle_ssh_error(&conn, true, &mut err);
+                    self.handle_ssh_error(&conn, true, used_ssh.as_deref(), &mut err);
                     let status = if err.timed_out {
                         "timeout"
                     } else if err.cancelled {
@@ -1618,7 +1626,6 @@ impl SqlService {
                 Ok(p) => p,
                 Err(mut err) => {
                     self.forget_refused_password(&conn, &mut err);
-                    self.handle_ssh_error(&conn, true, &mut err);
                     let mut out = json!({ "errorMessage": err.message });
                     if let Some(fix) = err.fix {
                         out["fix"] = Value::String(fix.to_string());
@@ -1642,7 +1649,6 @@ impl SqlService {
                 }
                 Err(mut err) => {
                     self.forget_refused_password(&conn, &mut err);
-                    self.handle_ssh_error(&conn, true, &mut err);
                     let mut out = json!({ "errorMessage": err.message });
                     if let Some(fix) = err.fix {
                         out["fix"] = Value::String(fix.to_string());
@@ -1671,7 +1677,6 @@ impl SqlService {
                 Ok(p) => p,
                 Err(mut err) => {
                     self.forget_refused_password(&conn, &mut err);
-                    self.handle_ssh_error(&conn, true, &mut err);
                     let mut out = json!({ "errorMessage": err.message });
                     if let Some(fix) = err.fix {
                         out["fix"] = Value::String(fix.to_string());
@@ -1695,7 +1700,6 @@ impl SqlService {
                 }
                 Err(mut err) => {
                     self.forget_refused_password(&conn, &mut err);
-                    self.handle_ssh_error(&conn, true, &mut err);
                     let mut out = json!({ "errorMessage": err.message });
                     if let Some(fix) = err.fix {
                         out["fix"] = Value::String(fix.to_string());
@@ -1946,7 +1950,6 @@ impl SqlService {
                 Ok(p) => p,
                 Err(mut err) => {
                     self.forget_refused_password(&conn, &mut err);
-                    self.handle_ssh_error(&conn, true, &mut err);
                     let mut out = json!({
                         "ok": false,
                         "reason": "failed",
@@ -1964,7 +1967,6 @@ impl SqlService {
                 Ok(c) => c,
                 Err(mut err) => {
                     self.forget_refused_password(&conn, &mut err);
-                    self.handle_ssh_error(&conn, true, &mut err);
                     let mut out = json!({
                         "ok": false,
                         "reason": "failed",
@@ -1988,7 +1990,6 @@ impl SqlService {
                 Err(mut err) => {
                     client.close();
                     self.forget_refused_password(&conn, &mut err);
-                    self.handle_ssh_error(&conn, true, &mut err);
                     let mut out = json!({
                         "ok": false,
                         "reason": "failed",
@@ -2235,25 +2236,41 @@ impl SqlService {
         ))
     }
 
-    fn handle_ssh_error(&self, conn: &Value, is_saved_target: bool, err: &mut SqlDriverError) {
+    /// Keeps a host key to trust once, and drops an asked SSH secret that was refused.
+    fn handle_ssh_error(
+        &self,
+        conn: &Value,
+        is_saved_target: bool,
+        used: Option<&str>,
+        err: &mut SqlDriverError,
+    ) {
         if let Some(ref hk) = err.host_key {
             self.ssh_targets.remember(hk);
         }
-        if !is_saved_target || !matches!(err.fix, Some("ssh-auth" | "ssh-key")) {
-            return;
-        }
+        let refused = match err.fix {
+            Some("ssh-auth") => true,
+            // A key file that cannot be read says nothing about its passphrase.
+            Some("ssh-key") => conn["ssh"]["keyPath"]
+                .as_str()
+                .is_some_and(|path| self.ssh_targets.read_private_key(path).is_ok()),
+            _ => false,
+        };
         let id = conn["id"].as_str().unwrap_or("");
-        if id.is_empty() {
+        if !refused || !is_saved_target || id.is_empty() {
             return;
         }
-        let mode = conn["ssh"]["secretMode"].as_str().unwrap_or("none");
+        let mut secrets = self.session_secrets.lock().expect("sql secrets mutex");
+        let kept = secrets.get(id).and_then(|s| s.ssh.as_deref());
+        if kept.is_some() && kept != used {
+            // Typed again while this sign-in was failing.
+            return;
+        }
         let was_asked = self
             .keep_ssh_on_success
             .lock()
             .expect("keep_ssh_on_success mutex")
             .remove(id);
-        if mode == "session" || was_asked {
-            let mut secrets = self.session_secrets.lock().expect("sql secrets mutex");
+        if conn["ssh"]["secretMode"] == "session" || was_asked {
             if let Some(entry) = secrets.get_mut(id) {
                 entry.ssh = None;
                 if entry.database.is_none() {
@@ -2345,6 +2362,7 @@ impl SqlService {
     ) -> Result<PreparedHttpEngine, SqlDriverError> {
         let password = self.resolve_db_password(conn, explicit_password);
         let ssh_secret = self.resolve_ssh_secret(conn, explicit_ssh);
+        let used_ssh = ssh_secret.as_ref().ok().cloned().flatten();
         connect_http_engine(
             conn,
             password,
@@ -2355,6 +2373,10 @@ impl SqlService {
             read_only,
             timeout,
         )
+        .map_err(|mut err| {
+            self.handle_ssh_error(conn, pool_conn_id.is_some(), used_ssh.as_deref(), &mut err);
+            err
+        })
     }
 
     fn prepare_socket_config(
@@ -2368,6 +2390,7 @@ impl SqlService {
     ) -> Result<PreparedSocketConfig, SqlDriverError> {
         let password = self.resolve_db_password(conn, explicit_password);
         let ssh_secret = self.resolve_ssh_secret(conn, explicit_ssh);
+        let used_ssh = ssh_secret.as_ref().ok().cloned().flatten();
         build_socket_config(
             conn,
             password,
@@ -2378,6 +2401,10 @@ impl SqlService {
             read_only,
             timeout,
         )
+        .map_err(|mut err| {
+            self.handle_ssh_error(conn, pool_conn_id.is_some(), used_ssh.as_deref(), &mut err);
+            err
+        })
     }
 
     fn test_socket_connection(
@@ -2406,7 +2433,6 @@ impl SqlService {
                 if is_saved_target {
                     self.forget_refused_password(conn, &mut err);
                 }
-                self.handle_ssh_error(conn, is_saved_target, &mut err);
                 let mut steps = Vec::new();
                 if err.step == Some("policy") && err.message.contains("resolves to a private") {
                     steps.push(json!({ "id": "resolve", "status": "ok" }));
@@ -2512,7 +2538,6 @@ impl SqlService {
                 if is_saved_target {
                     self.forget_refused_password(conn, &mut err);
                 }
-                self.handle_ssh_error(conn, is_saved_target, &mut err);
                 steps.push(failed_test_step(&err));
                 json!({
                     "ok": false,
@@ -2548,7 +2573,6 @@ impl SqlService {
                 if is_saved_target {
                     self.forget_refused_password(conn, &mut err);
                 }
-                self.handle_ssh_error(conn, is_saved_target, &mut err);
                 return json!({
                     "ok": false,
                     "totalMs": started.elapsed().as_millis() as u64,
@@ -2648,7 +2672,6 @@ impl SqlService {
                 if is_saved_target {
                     self.forget_refused_password(conn, &mut err);
                 }
-                self.handle_ssh_error(conn, is_saved_target, &mut err);
                 steps.push(failed_test_step(&err));
                 json!({
                     "ok": false,
@@ -7317,6 +7340,67 @@ Match host other
         drop(ssh_srv);
         let _ = std::net::TcpStream::connect(pg_addr);
         drop(pg_server);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn only_a_refused_ssh_secret_is_asked_again() {
+        let server = crate::sql_ssh::tests::MockSshServer::spawn(
+            crate::sql_ssh::tests::MockSshAuth::Password("right".into()),
+        );
+        let root = env::temp_dir().join(format!("lingua-sql-ssh-ask-{}", generate_uuid_v4()));
+        let svc = free_service(&root.join("userdata"));
+        let mut draft = postgres("Ask");
+        draft["passwordMode"] = json!("keychain");
+        draft["ssh"] = json!({
+            "host": "127.0.0.1", "port": server.addr.port(), "user": "ops",
+            "auth": "password", "secretMode": "keychain",
+        });
+        let open = |draft: &Value| {
+            svc.open_adhoc(&[draft.clone(), Value::Null, json!("typed")])["connection"]["id"]
+                .clone()
+        };
+        let fix = |id: &Value| {
+            let tested = svc.test_connection(&[json!({ "connectionId": id })]);
+            tested["steps"].as_array().unwrap().last().unwrap()["fix"].clone()
+        };
+        let kept = |id: &Value| {
+            let secrets = svc.session_secrets.lock().unwrap();
+            secrets.get(id.as_str().unwrap()).is_some()
+        };
+
+        // Opened without saving, a connection with a wrong password still gets to ask for it.
+        let wrong = open(&draft);
+        let opened = svc
+            .lookup_target(&json!({ "connectionId": wrong }))
+            .unwrap();
+        assert_eq!(opened["passwordMode"], "session");
+        assert_eq!(fix(&wrong), "ssh-host-unknown");
+        assert!(
+            svc.ssh_targets
+                .trust("127.0.0.1", server.addr.port(), &server.host_fingerprint)
+        );
+        assert_eq!(fix(&wrong), "ssh-password-needed");
+        assert!(!kept(&wrong));
+
+        // A key file that is gone says nothing about its passphrase.
+        draft["ssh"]["auth"] = json!("key");
+        draft["ssh"]["keyPath"] = json!(root.join("gone").to_string_lossy());
+        let moved = open(&draft);
+        assert_eq!(fix(&moved), "ssh-key");
+        assert!(kept(&moved));
+        fs::write(root.join("gone"), "not a key").unwrap();
+        assert_eq!(fix(&moved), "ssh-password-needed");
+
+        // A sign-in that fails late leaves the secret typed since.
+        let retyped = open(&draft);
+        let conn = svc
+            .lookup_target(&json!({ "connectionId": retyped }))
+            .unwrap();
+        let mut late = SqlDriverError::connect("ssh", "ssh-auth", "refused");
+        svc.handle_ssh_error(&conn, true, Some("older"), &mut late);
+        assert!(kept(&retyped));
+        svc.stop_all();
         let _ = fs::remove_dir_all(&root);
     }
 

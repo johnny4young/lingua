@@ -751,6 +751,22 @@ pub struct SshTunnelConfig {
 }
 
 impl SshTunnelConfig {
+    /// The hops and sign-in the connection names. What the sign-in found on disk is left out: a
+    /// host key learned or a key file rewritten meanwhile does not make it another connection.
+    fn identity(&self) -> Value {
+        let hops: Vec<Value> = self
+            .hops
+            .iter()
+            .map(|h| json!([h.host, h.port, h.user]))
+            .collect();
+        let auth = match &self.auth {
+            SshAuthSpec::Password(_) => "password",
+            SshAuthSpec::Key { .. } => "key",
+            SshAuthSpec::Agent => "agent",
+        };
+        json!({ "hops": hops, "auth": auth })
+    }
+
     pub fn fingerprint(&self) -> String {
         let hops: Vec<Value> = self
             .hops
@@ -898,29 +914,11 @@ async fn authenticate_hop(
     hop: &SshHopSpec,
     auth: &SshAuthSpec,
 ) -> Result<(), SqlDriverError> {
-    let name = hop_label(hop);
-    match auth {
-        SshAuthSpec::Password(pw) => {
-            let res = handle
-                .authenticate_password(&hop.user, pw)
-                .await
-                .map_err(|e| {
-                    SqlDriverError::connect(
-                        "ssh",
-                        "ssh-auth",
-                        format!("{name} refused the sign-in: {e}"),
-                    )
-                })?;
-            if matches!(res, AuthResult::Success) {
-                Ok(())
-            } else {
-                Err(SqlDriverError::connect(
-                    "ssh",
-                    "ssh-auth",
-                    format!("{name} refused the SSH password."),
-                ))
-            }
-        }
+    let (answer, secret) = match auth {
+        SshAuthSpec::Password(pw) => (
+            handle.authenticate_password(&hop.user, pw).await,
+            "SSH password",
+        ),
         SshAuthSpec::Key { pem, passphrase } => {
             let key = unlock_key(pem, passphrase.as_deref())?;
             let hash_alg = if key.algorithm().is_rsa() {
@@ -933,29 +931,35 @@ async fn authenticate_hop(
             } else {
                 None
             };
-            let key_with_alg = PrivateKeyWithHashAlg::new(Arc::new(key), hash_alg);
-            let res = handle
-                .authenticate_publickey(&hop.user, key_with_alg)
-                .await
-                .map_err(|e| {
-                    SqlDriverError::connect(
-                        "ssh",
-                        "ssh-auth",
-                        format!("{name} refused the SSH key: {e}"),
-                    )
-                })?;
-            if matches!(res, AuthResult::Success) {
-                Ok(())
-            } else {
-                Err(SqlDriverError::connect(
-                    "ssh",
-                    "ssh-auth",
-                    format!("{name} refused the SSH private key."),
-                ))
-            }
+            let key = PrivateKeyWithHashAlg::new(Arc::new(key), hash_alg);
+            (
+                handle.authenticate_publickey(&hop.user, key).await,
+                "SSH private key",
+            )
         }
-        SshAuthSpec::Agent => authenticate_via_agent(handle, hop).await,
+        SshAuthSpec::Agent => return authenticate_via_agent(handle, hop).await,
+    };
+    let name = hop_label(hop);
+    match answer {
+        Ok(AuthResult::Success) => Ok(()),
+        // russh also reports a session that ended as a refusal, one that leaves no other method.
+        Ok(AuthResult::Failure {
+            remaining_methods, ..
+        }) if !remaining_methods.is_empty() || !has_ended(handle).await => Err(
+            SqlDriverError::connect("ssh", "ssh-auth", format!("{name} refused the {secret}.")),
+        ),
+        Ok(_) => Err(unreachable_hop(format!(
+            "{name} closed the connection during the SSH sign-in."
+        ))),
+        Err(e) => Err(unreachable_hop(format!("{name}: {e}"))),
     }
+}
+
+/// Whether the session is over, with a moment for its task to finish.
+async fn has_ended(handle: &mut Handle<HopHandler>) -> bool {
+    tokio_timeout(Duration::from_millis(200), handle)
+        .await
+        .is_ok()
 }
 
 #[cfg(unix)]
@@ -1115,9 +1119,11 @@ fn time_left(deadline: Instant) -> Duration {
 
 /// An open multi-hop SSH tunnel whose final hop forwards `direct-tcpip` channels.
 pub struct SshTunnel {
-    fingerprint: String,
+    identity: Value,
     hops: Arc<Vec<Handle<HopHandler>>>,
     closed: AtomicBool,
+    /// The bastion stopped answering. Its streams may recover, but nothing new uses the tunnel.
+    silent: AtomicBool,
 }
 
 impl SshTunnel {
@@ -1152,14 +1158,16 @@ impl SshTunnel {
         })?;
 
         Ok(Arc::new(Self {
-            fingerprint: config.fingerprint(),
+            identity: config.identity(),
             hops: Arc::new(hops),
             closed: AtomicBool::new(false),
+            silent: AtomicBool::new(false),
         }))
     }
 
-    pub fn fingerprint(&self) -> &str {
-        &self.fingerprint
+    /// What tells a session through this tunnel from one of a connection edited since.
+    pub fn identity(&self) -> &Value {
+        &self.identity
     }
 
     pub fn is_alive(&self) -> bool {
@@ -1179,7 +1187,25 @@ impl SshTunnel {
             .filter(|_| self.is_alive())
             .ok_or_else(|| unreachable_hop("The SSH tunnel closed.".into()))?;
         let budget = timeout.max(Duration::from_secs(1));
-        let io = SSH_RUNTIME.block_on(forward(bastion, target_host, target_port, budget))?;
+        let started = Instant::now();
+        let io = SSH_RUNTIME.block_on(async {
+            // A slow database also leaves the channel waiting; then the bastion still answers.
+            let mut answered = false;
+            let ping = bastion.send_ping();
+            let opening = forward(bastion, target_host, target_port, budget);
+            tokio::pin!(ping, opening);
+            let opened = loop {
+                tokio::select! {
+                    biased;
+                    _ = &mut ping, if !answered => answered = true,
+                    opened = &mut opening => break opened,
+                }
+            };
+            if opened.is_err() && !answered && started.elapsed() >= budget {
+                self.silent.store(true, Ordering::SeqCst);
+            }
+            opened
+        })?;
         Ok(TunnelStream::new(io, Arc::clone(self)))
     }
 
@@ -1208,23 +1234,22 @@ async fn connect_first_hop_tcp(
     addrs: &[SocketAddr],
     budget: Duration,
 ) -> io::Result<TokioTcpStream> {
-    let mut last_err = None;
+    let mut last = Err(io::ErrorKind::AddrNotAvailable.into());
     let deadline = Instant::now() + budget;
-    for &addr in addrs {
-        let rem = deadline.saturating_duration_since(Instant::now());
-        if rem.is_zero() {
-            break;
-        }
-        match tokio_timeout(rem, TokioTcpStream::connect(addr)).await {
+    for (index, addr) in addrs.iter().enumerate() {
+        let left = deadline.saturating_duration_since(Instant::now());
+        // One that never answers uses only its share of the time left.
+        let share = left / (addrs.len() - index) as u32;
+        last = match tokio_timeout(share, TokioTcpStream::connect(addr)).await {
             Ok(Ok(sock)) => {
                 let _ = sock.set_nodelay(true);
                 return Ok(sock);
             }
-            Ok(Err(e)) => last_err = Some(e),
-            Err(_) => last_err = Some(io::Error::from(io::ErrorKind::TimedOut)),
-        }
+            Ok(Err(err)) => Err(err),
+            Err(_) => Err(io::ErrorKind::TimedOut.into()),
+        };
     }
-    Err(last_err.unwrap_or_else(|| io::Error::other("No addresses available.")))
+    last
 }
 
 // --------------------------------------------------- Shared tunnel pool
@@ -1232,7 +1257,59 @@ async fn connect_first_hop_tcp(
 #[derive(Default)]
 pub struct SshTunnelPool {
     /// The tunnel of each connection, by connection ID.
-    by_conn: Mutex<HashMap<String, Arc<SshTunnel>>>,
+    by_conn: Mutex<HashMap<String, Arc<TunnelSlot>>>,
+}
+
+/// One tunnel config of a connection, from before its sign-in until the connection goes.
+struct TunnelSlot {
+    fingerprint: String,
+    /// The connection was edited or deleted.
+    dropped: AtomicBool,
+    /// Held while the tunnel opens, so runs that start together share one sign-in.
+    state: Mutex<SlotState>,
+}
+
+#[derive(Default)]
+struct SlotState {
+    tunnel: Option<Arc<SshTunnel>>,
+    /// The last sign-in that failed, for the runs that were waiting for it.
+    failed: Option<(Instant, SqlDriverError)>,
+}
+
+impl TunnelSlot {
+    fn open(&self, config: &SshTunnelConfig) -> Result<Arc<SshTunnel>, SqlDriverError> {
+        let asked = Instant::now();
+        let mut state = self.state.lock().expect("ssh tunnel slot mutex");
+        if let Some((at, err)) = &state.failed
+            && asked < *at
+        {
+            return Err(err.clone());
+        }
+        if let Some(tunnel) = state
+            .tunnel
+            .take()
+            .filter(|t| t.is_alive() && !t.silent.load(Ordering::SeqCst))
+        {
+            return Ok(Arc::clone(state.tunnel.insert(tunnel)));
+        }
+        match SshTunnel::connect(config) {
+            Ok(tunnel) => Ok(Arc::clone(state.tunnel.insert(tunnel))),
+            Err(err) => {
+                state.failed = Some((Instant::now(), err.clone()));
+                Err(err)
+            }
+        }
+    }
+
+    fn end(&self) {
+        self.dropped.store(true, Ordering::SeqCst);
+        // A run that holds the lock sees `dropped` once it lets go, and closes the tunnel itself.
+        if let Ok(mut state) = self.state.try_lock()
+            && let Some(tunnel) = state.tunnel.take()
+        {
+            tunnel.close();
+        }
+    }
 }
 
 impl SshTunnelPool {
@@ -1243,45 +1320,51 @@ impl SshTunnelPool {
         conn_id: &str,
         config: &SshTunnelConfig,
     ) -> Result<Arc<SshTunnel>, SqlDriverError> {
-        let fp = config.fingerprint();
-        let usable = |pool: &HashMap<String, Arc<SshTunnel>>| {
-            pool.get(conn_id)
-                .filter(|t| t.fingerprint() == fp && t.is_alive())
-                .cloned()
+        let fingerprint = config.fingerprint();
+        let slot = {
+            let mut slots = self.by_conn.lock().expect("ssh pool mutex");
+            match slots.get(conn_id) {
+                Some(slot) if slot.fingerprint == fingerprint => Arc::clone(slot),
+                _ => {
+                    let slot = Arc::new(TunnelSlot {
+                        fingerprint,
+                        dropped: AtomicBool::new(false),
+                        state: Mutex::default(),
+                    });
+                    slots.insert(conn_id.to_string(), Arc::clone(&slot));
+                    slot
+                }
+            }
         };
-        if let Some(existing) = usable(&self.by_conn.lock().expect("ssh pool mutex")) {
-            return Ok(existing);
+        let tunnel = slot.open(config)?;
+        if slot.dropped.load(Ordering::SeqCst) {
+            tunnel.close();
+            return Err(unreachable_hop(
+                "The connection changed while its SSH tunnel opened.".into(),
+            ));
         }
-        let tunnel = SshTunnel::connect(config)?;
-        let mut pool = self.by_conn.lock().expect("ssh pool mutex");
-        if let Some(existing) = usable(&pool) {
-            return Ok(existing);
-        }
-        pool.insert(conn_id.to_string(), Arc::clone(&tunnel));
         Ok(tunnel)
     }
 
     pub fn drop_connection(&self, conn_id: &str) {
-        let old = self.by_conn.lock().expect("ssh pool mutex").remove(conn_id);
-        if let Some(t) = old {
-            t.close();
+        let slot = self.by_conn.lock().expect("ssh pool mutex").remove(conn_id);
+        if let Some(slot) = slot {
+            slot.end();
         }
     }
 
     pub fn stop_all(&self) {
-        let all: Vec<Arc<SshTunnel>> = {
-            let mut guard = self.by_conn.lock().expect("ssh pool mutex");
-            guard.drain().map(|(_, t)| t).collect()
+        let slots: Vec<_> = {
+            let mut slots = self.by_conn.lock().expect("ssh pool mutex");
+            slots.drain().map(|(_, slot)| slot).collect()
         };
-        for t in all {
-            t.close();
-        }
+        slots.iter().for_each(|slot| slot.end());
     }
 }
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use std::sync::atomic::AtomicU64;
+    use std::sync::atomic::{AtomicU64, AtomicUsize};
 
     use russh::keys::ssh_key::{LineEnding, PrivateKey};
     use russh::server::{self, Auth, ChannelOpenHandle, Msg, Session, VerifiedPublicKey};
@@ -1333,10 +1416,15 @@ pub(crate) mod tests {
     pub(crate) enum MockSshAuth {
         Password(String),
         PublicKey(String),
+        /// Takes half a second to accept any password.
+        Slow,
+        /// Ends the connection instead of answering.
+        HangUp,
     }
 
     struct MockSshServerHandler {
         auth: MockSshAuth,
+        attempts: Arc<AtomicUsize>,
     }
 
     impl server::Handler for MockSshServerHandler {
@@ -1347,8 +1435,14 @@ pub(crate) mod tests {
             _user: &str,
             password: &str,
         ) -> Result<Auth, Self::Error> {
+            self.attempts.fetch_add(1, Ordering::SeqCst);
             match &self.auth {
                 MockSshAuth::Password(want) if password == want => Ok(Auth::Accept),
+                MockSshAuth::Slow => {
+                    tokio::time::sleep(Duration::from_millis(500)).await;
+                    Ok(Auth::Accept)
+                }
+                MockSshAuth::HangUp => Err(russh::Error::Disconnect),
                 _ => Ok(Auth::Reject {
                     proceed_with_methods: None,
                     partial_success: false,
@@ -1410,6 +1504,7 @@ pub(crate) mod tests {
         pub addr: SocketAddr,
         pub host_fingerprint: String,
         pub host_key_type: String,
+        attempts: Arc<AtomicUsize>,
         stop: Arc<Notify>,
     }
 
@@ -1435,6 +1530,8 @@ pub(crate) mod tests {
             cfg.keys = keys;
             let cfg = Arc::new(cfg);
 
+            let attempts = Arc::new(AtomicUsize::new(0));
+            let tries = Arc::clone(&attempts);
             let stop = Arc::new(Notify::new());
             let stop_c = Arc::clone(&stop);
 
@@ -1451,10 +1548,12 @@ pub(crate) mod tests {
                         };
                         let Ok((stream, _)) = accepted else { break };
                         let c = Arc::clone(&cfg);
-                        let a = auth.clone();
+                        let handler = MockSshServerHandler {
+                            auth: auth.clone(),
+                            attempts: Arc::clone(&tries),
+                        };
                         tokio::spawn(async move {
-                            let _ = server::run_stream(c, stream, MockSshServerHandler { auth: a })
-                                .await;
+                            let _ = server::run_stream(c, stream, handler).await;
                         });
                     }
                 });
@@ -1465,6 +1564,7 @@ pub(crate) mod tests {
                 addr,
                 host_fingerprint,
                 host_key_type,
+                attempts,
                 stop,
             }
         }
@@ -1534,7 +1634,7 @@ pub(crate) mod tests {
         MockSshAuth::Password("pw".into())
     }
 
-    fn config(
+    pub(crate) fn config(
         hops: &[(&MockSshServer, Vec<KnownHostKey>)],
         auth: Option<SshAuthSpec>,
     ) -> SshTunnelConfig {
@@ -1554,7 +1654,7 @@ pub(crate) mod tests {
         }
     }
 
-    fn other_key(key_type: &str) -> KnownHostKey {
+    pub(crate) fn other_key(key_type: &str) -> KnownHostKey {
         KnownHostKey {
             key_type: key_type.into(),
             fingerprint: format!("SHA256:{}", "A".repeat(43)),
@@ -1708,5 +1808,113 @@ pub(crate) mod tests {
         assert_echoes(&mut stream);
         drop(stream);
         echo.join().unwrap();
+    }
+
+    #[test]
+    fn runs_that_start_together_share_one_sign_in() {
+        for (auth, signs_in) in [
+            (MockSshAuth::Slow, true),
+            (MockSshAuth::Password("another".into()), false),
+        ] {
+            let server = MockSshServer::spawn(auth);
+            let config = config(&[(&server, vec![server.known_key()])], None);
+            let pool = SshTunnelPool::default();
+            std::thread::scope(|scope| {
+                let runs = [(); 3].map(|()| scope.spawn(|| pool.acquire("conn", &config)));
+                for run in runs {
+                    assert_eq!(run.join().unwrap().is_ok(), signs_in);
+                }
+            });
+            assert_eq!(server.attempts.load(Ordering::SeqCst), 1);
+        }
+    }
+
+    #[test]
+    fn a_connection_deleted_during_its_sign_in_keeps_no_tunnel() {
+        let server = MockSshServer::spawn(MockSshAuth::Slow);
+        let config = config(&[(&server, vec![server.known_key()])], None);
+        let pool = SshTunnelPool::default();
+        std::thread::scope(|scope| {
+            let run = scope.spawn(|| pool.acquire("conn", &config));
+            while server.attempts.load(Ordering::SeqCst) == 0 {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            pool.drop_connection("conn");
+            assert!(run.join().unwrap().is_err());
+        });
+        assert!(pool.by_conn.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_connection_that_drops_during_the_sign_in_is_not_a_refused_secret() {
+        let server = MockSshServer::spawn(MockSshAuth::HangUp);
+        let config = config(&[(&server, vec![server.known_key()])], None);
+        let err = SshTunnel::connect(&config).err().unwrap();
+        assert_eq!(err.fix, Some("ssh-unreachable"), "{}", err.message);
+    }
+
+    #[test]
+    fn a_bastion_address_that_never_answers_leaves_time_for_the_next() {
+        let server = MockSshServer::spawn(password_auth());
+        let mut config = config(&[(&server, vec![server.known_key()])], None);
+        // Nothing answers in this documentation network.
+        config
+            .first_addrs
+            .insert(0, "192.0.2.1:22".parse().unwrap());
+        config.connect_timeout = Duration::from_secs(2);
+        SshTunnel::connect(&config).expect("the second address answers");
+    }
+
+    /// Forwards to `to` until the network of its open connections is cut; new ones work.
+    fn cuttable_proxy(to: SocketAddr) -> (SocketAddr, Arc<AtomicUsize>) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let cuts = Arc::new(AtomicUsize::new(0));
+        let seen = Arc::clone(&cuts);
+        std::thread::spawn(move || {
+            while let Ok((near, _)) = listener.accept() {
+                let far = std::net::TcpStream::connect(to).unwrap();
+                let pairs = [
+                    (near.try_clone().unwrap(), far.try_clone().unwrap()),
+                    (far, near),
+                ];
+                for (mut from, mut into) in pairs {
+                    let cuts = Arc::clone(&seen);
+                    let born = cuts.load(Ordering::SeqCst);
+                    std::thread::spawn(move || {
+                        let mut buf = [0u8; 4096];
+                        while let Ok(n) = from.read(&mut buf)
+                            && n > 0
+                        {
+                            if cuts.load(Ordering::SeqCst) == born {
+                                let _ = into.write_all(&buf[..n]);
+                            }
+                        }
+                    });
+                }
+            }
+        });
+        (addr, cuts)
+    }
+
+    #[test]
+    fn a_tunnel_whose_bastion_stopped_answering_is_replaced() {
+        let server = MockSshServer::spawn(password_auth());
+        let (proxy, cuts) = cuttable_proxy(server.addr);
+        let mut config = config(&[(&server, vec![server.known_key()])], None);
+        config.first_addrs = vec![proxy];
+        let pool = SshTunnelPool::default();
+        let first = pool.acquire("conn", &config).unwrap();
+        let second = Duration::from_secs(1);
+
+        // A database that does not answer says nothing about the bastion.
+        assert!(first.open_channel("slow.test", 1, second).is_err());
+        assert!(Arc::ptr_eq(&first, &pool.acquire("conn", &config).unwrap()));
+
+        cuts.fetch_add(1, Ordering::SeqCst);
+        assert!(first.open_channel("slow.test", 1, second).is_err());
+        let next = pool.acquire("conn", &config).unwrap();
+        assert!(!Arc::ptr_eq(&first, &next));
+        assert!(next.is_alive());
     }
 }
