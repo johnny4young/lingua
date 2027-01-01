@@ -1,14 +1,16 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 #[cfg(test)]
 use std::env;
 use std::fs;
 use std::io::ErrorKind;
 use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
+use regex::Regex;
 use serde_json::{Map, Value, json};
 
 use crate::fs_ops::{DialogBackend, system_time_to_iso};
@@ -20,12 +22,15 @@ use crate::http_ops::{is_blocked_hostname, is_private_ip};
 use crate::ipc::{generate_uuid_v4, write_private_file_atomic};
 use crate::license_ops::LicenseService;
 use crate::secrets_ops::{SecretVault, is_valid_secret_value, lock_across_instances};
+use crate::sql_duckdb::DuckdbFilePool;
+use crate::sql_duckdb_common::is_sql_local_id;
 use crate::sql_engine::{
-    GuardedConnection, MAX_PAGE_BYTES, MAX_PAGE_ROWS, MAX_QUERY_BYTES, ROW_EDIT_BUDGET_MS,
-    RunControl, SqlDriver, SqlDriverError, SqlIntrospectRequest, SqlRunManager, SqliteAccess,
-    SqliteDriver, build_row_edit_statements, closed_sql_result, edit_guard, failed_sql_run,
-    is_socket_sql_engine, is_valid_run_id, parse_introspect_request, parse_row_edit_changes,
-    parse_run_options, row_edit_problem, row_edit_table_from_detail, run_guard,
+    GuardedConnection, MAX_PAGE_BYTES, MAX_PAGE_ROWS, MAX_QUERY_BYTES, MAX_QUERY_TIMEOUT_MS,
+    ROW_EDIT_BUDGET_MS, RunControl, SqlDriver, SqlDriverError, SqlIntrospectRequest, SqlRunManager,
+    SqliteAccess, SqliteDriver, build_row_edit_statements, closed_sql_result, edit_guard,
+    failed_sql_run, is_socket_sql_engine, is_valid_run_id, is_write_sql_statement_on,
+    parse_introspect_request, parse_row_edit_changes, parse_run_options, row_edit_problem,
+    row_edit_table_from_detail, run_guard,
 };
 use crate::sql_http::{
     ClickHouseClient, D1Client, HttpQueryResult, LibsqlClient, NeonClient, PinnedHttpTransport,
@@ -37,6 +42,7 @@ use crate::sql_import::{
     default_port_for, env_candidates, import_candidates, is_absolute_local_path, is_client_file,
     read_small_file, sibling_file,
 };
+use crate::sql_local::SqlLocalService;
 use crate::sql_mssql::{MssqlClient, MssqlSessionPool};
 use crate::sql_mysql::{MysqlClient, MysqlSessionPool};
 use crate::sql_postgres::{PgClient, PgSessionPool};
@@ -71,12 +77,15 @@ const SQL_REMOTE_ENGINES: &[&str] = &[
     "d1",
 ];
 
-#[derive(Debug, Clone)]
-struct MountedFolder {
-    root_id: Option<String>,
-    name: String,
-    #[allow(dead_code)]
-    path: PathBuf,
+const MAX_CROSS_SOURCE_ROWS: usize = 100_000;
+const MAX_CROSS_SOURCE_BYTES: usize = 64 * 1024 * 1024;
+const STAGE_FETCH_BATCH_ROWS: usize = 5_000;
+const STAGE_FETCH_BATCH_BYTES: usize = 16 * 1024 * 1024;
+const MAX_REMEMBERED_STAGE_CANCELS: usize = 128;
+
+struct ActiveStage {
+    run_id: String,
+    aborted: AtomicBool,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -91,7 +100,7 @@ pub struct SqlService {
     dialogs: Arc<dyn DialogBackend>,
     license: Arc<LicenseService>,
     secrets: Arc<SecretVault>,
-    mounted_folder: Mutex<Option<MountedFolder>>,
+    sql_local: Arc<SqlLocalService>,
     saved_connections: Mutex<Vec<Value>>,
     adhoc_connections: Mutex<Vec<Value>>,
     session_secrets: Mutex<HashMap<String, StoredSecrets>>,
@@ -104,6 +113,9 @@ pub struct SqlService {
     pg_sessions: Arc<PgSessionPool>,
     mysql_sessions: Arc<MysqlSessionPool>,
     mssql_sessions: Arc<MssqlSessionPool>,
+    duckdb_sessions: Arc<DuckdbFilePool>,
+    active_stages: Mutex<HashMap<String, Arc<ActiveStage>>>,
+    early_stage_cancels: Mutex<VecDeque<String>>,
 }
 
 /// A new keychain id for every password. The saved record names the one it uses, so writing that
@@ -130,13 +142,14 @@ impl SqlService {
             .unwrap_or_default()
             .listed;
         let ssh_targets = Arc::new(SshTargetStore::new(&user_data_dir, Arc::clone(&sandbox)));
+        let sql_local = Arc::new(SqlLocalService::new(&user_data_dir, Arc::clone(&sandbox)));
         Self {
             user_data_dir,
             sandbox,
             dialogs,
             license,
             secrets,
-            mounted_folder: Mutex::new(None),
+            sql_local,
             saved_connections: Mutex::new(saved),
             adhoc_connections: Mutex::new(Vec::new()),
             session_secrets: Mutex::new(HashMap::new()),
@@ -149,64 +162,118 @@ impl SqlService {
             pg_sessions: Arc::new(PgSessionPool::default()),
             mysql_sessions: Arc::new(MysqlSessionPool::default()),
             mssql_sessions: Arc::new(MssqlSessionPool::default()),
+            duckdb_sessions: Arc::new(DuckdbFilePool::default()),
+            active_stages: Mutex::new(HashMap::new()),
+            early_stage_cancels: Mutex::new(VecDeque::new()),
         }
     }
 
     /// The page went away: nothing can cancel or page its runs any more.
     pub fn release_page(&self) {
+        self.cancel_all_stages();
         self.runs.stop_runs();
+        self.sql_local.release_page();
     }
 
     pub fn stop_all(&self) {
+        self.cancel_all_stages();
         self.runs.stop_all();
         self.pg_sessions.stop_all();
         self.mysql_sessions.stop_all();
         self.mssql_sessions.stop_all();
+        self.duckdb_sessions.stop_all();
         self.ssh_tunnels.stop_all();
+        self.sql_local.stop_all();
     }
 
     pub fn stop_for_root(&self, root_id: &str) {
-        let mut guard = self.mounted_folder.lock().expect("mounted_folder mutex");
-        if guard
-            .as_ref()
-            .is_some_and(|m| m.root_id.as_deref() == Some(root_id))
-        {
-            *guard = None;
+        self.sql_local.stop_for_root(root_id);
+    }
+
+    fn cancel_all_stages(&self) {
+        self.early_stage_cancels
+            .lock()
+            .expect("stage cancels mutex")
+            .clear();
+        let active: Vec<Arc<ActiveStage>> = {
+            let mut guard = self.active_stages.lock().expect("active stages mutex");
+            guard.drain().map(|(_, s)| s).collect()
+        };
+        for st in active {
+            st.aborted.store(true, Ordering::SeqCst);
+            self.runs.cancel(&st.run_id);
         }
     }
 
     pub fn handle_invoke(&self, channel: &str, args: &[Value]) -> Option<Result<Value, String>> {
         match channel {
             // ------------------------------------------------- sql-local:*
-            // Reporting available: false directs the renderer to its built-in DuckDB-WASM engine.
-            "sql-local:status" => Some(Ok(json!({ "available": false }))),
-            "sql-local:mounted-folder" => Some(Ok(self.sql_local_mounted_folder())),
+            "sql-local:status" => Some(Ok(self.sql_local.status())),
+            "sql-local:mounted-folder" => Some(Ok(self.sql_local.mounted_folder())),
             "sql-local:mount-project" => Some(Ok(self.sql_local_mount_project(args))),
             "sql-local:pick-folder" => Some(Ok(self.sql_local_pick_folder())),
-            "sql-local:unmount-folder" => {
-                *self.mounted_folder.lock().expect("mounted_folder mutex") = None;
-                Some(Ok(json!({ "ok": true })))
+            "sql-local:unmount-folder" => Some(Ok(self.sql_local.unmount_folder())),
+            "sql-local:open" => {
+                let persist = args.first().and_then(Value::as_bool).unwrap_or(false);
+                Some(Ok(self.sql_local.open(persist)))
             }
-            "sql-local:open"
-            | "sql-local:connect"
-            | "sql-local:query"
-            | "sql-local:stream"
-            | "sql-local:next"
-            | "sql-local:cancel"
-            | "sql-local:close-connection"
-            | "sql-local:register-file"
-            | "sql-local:register-empty-file"
-            | "sql-local:drop-file"
-            | "sql-local:read-file"
-            | "sql-local:terminate"
-            | "sql-local:clear-database"
-            | "sql-local:database-bytes" => Some(Ok(json!({
-                "ok": false,
-                "error": {
-                    "message": "Native DuckDB host is unavailable in the Rust desktop shell; DuckDB-WASM handles Local SQL.",
-                    "code": "unavailable",
-                }
-            }))),
+            "sql-local:connect" => {
+                let engine_id = args.first().and_then(Value::as_str).unwrap_or("");
+                Some(Ok(self.sql_local.connect(engine_id)))
+            }
+            "sql-local:query" => {
+                let conn_id = args.first().and_then(Value::as_str).unwrap_or("");
+                let sql = args.get(1).and_then(Value::as_str).unwrap_or("");
+                Some(Ok(self.sql_local.query(conn_id, sql)))
+            }
+            "sql-local:stream" => {
+                let conn_id = args.first().and_then(Value::as_str).unwrap_or("");
+                let sql = args.get(1).and_then(Value::as_str).unwrap_or("");
+                Some(Ok(self.sql_local.stream(conn_id, sql)))
+            }
+            "sql-local:next" => {
+                let stream_id = args.first().and_then(Value::as_str).unwrap_or("");
+                Some(Ok(self.sql_local.next(stream_id)))
+            }
+            "sql-local:cancel" => {
+                let conn_id = args.first().and_then(Value::as_str).unwrap_or("");
+                Some(Ok(self.sql_local.cancel(conn_id)))
+            }
+            "sql-local:close-connection" => {
+                let conn_id = args.first().and_then(Value::as_str).unwrap_or("");
+                Some(Ok(self.sql_local.close_connection(conn_id)))
+            }
+            "sql-local:register-file" => {
+                let engine_id = args.first().and_then(Value::as_str).unwrap_or("");
+                let name = args.get(1).and_then(Value::as_str).unwrap_or("");
+                Some(Ok(self.sql_local.register_file_ipc(
+                    engine_id,
+                    name,
+                    args.get(2),
+                )))
+            }
+            "sql-local:register-empty-file" => {
+                let engine_id = args.first().and_then(Value::as_str).unwrap_or("");
+                let name = args.get(1).and_then(Value::as_str).unwrap_or("");
+                Some(Ok(self.sql_local.register_empty_file(engine_id, name)))
+            }
+            "sql-local:drop-file" => {
+                let engine_id = args.first().and_then(Value::as_str).unwrap_or("");
+                let name = args.get(1).and_then(Value::as_str).unwrap_or("");
+                Some(Ok(self.sql_local.drop_file(engine_id, name)))
+            }
+            "sql-local:read-file" => {
+                let engine_id = args.first().and_then(Value::as_str).unwrap_or("");
+                let name = args.get(1).and_then(Value::as_str).unwrap_or("");
+                Some(Ok(self.sql_local.read_file(engine_id, name)))
+            }
+            "sql-local:terminate" => {
+                let engine_id = args.first().and_then(Value::as_str).unwrap_or("");
+                let force = args.get(1).and_then(Value::as_bool).unwrap_or(false);
+                Some(Ok(self.sql_local.terminate(engine_id, force)))
+            }
+            "sql-local:clear-database" => Some(Ok(self.sql_local.clear_database())),
+            "sql-local:database-bytes" => Some(Ok(self.sql_local.database_bytes())),
 
             // --------------------------------------------------- sql-db:*
             "sql-db:catalog" => Some(Ok(self.catalog())),
@@ -228,25 +295,13 @@ impl SqlService {
             "sql-db:import-env" => Some(Ok(self.import_env(args))),
             "sql-db:export" => Some(Ok(self.export_catalog())),
             "sql-db:apply-edits" => Some(Ok(self.apply_edits(args))),
-            "sql-db:stage-remote" => Some(Ok(json!({
-                "ok": false,
-                "status": "sql-error",
-                "errorMessage": "Remote table staging is not yet wired in the Rust desktop shell.",
-            }))),
-            "sql-db:cancel-stage-remote" => Some(Ok(json!({ "cancelled": false }))),
+            "sql-db:stage-remote" => Some(Ok(self.stage_remote(args))),
+            "sql-db:cancel-stage-remote" => Some(Ok(self.cancel_stage_remote(args))),
             _ => None,
         }
     }
 
     // ---------------------------------------------------------- sql-local
-
-    fn sql_local_mounted_folder(&self) -> Value {
-        let guard = self.mounted_folder.lock().expect("mounted_folder mutex");
-        match guard.as_ref() {
-            Some(m) => json!({ "name": m.name, "readOnly": true }),
-            None => Value::Null,
-        }
-    }
 
     fn sql_local_mount_project(&self, args: &[Value]) -> Value {
         let Some(root_id) = args
@@ -265,18 +320,8 @@ impl SqlService {
         if is_broad_mount_root(&resolved.absolute_path) {
             return json!({ "ok": false, "reason": "blocked" });
         }
-        let name = resolved
-            .absolute_path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("project")
-            .to_string();
-        *self.mounted_folder.lock().expect("mounted_folder mutex") = Some(MountedFolder {
-            root_id: Some(root_id.to_string()),
-            name: name.clone(),
-            path: resolved.absolute_path,
-        });
-        json!({ "ok": true, "folder": { "name": name, "readOnly": true } })
+        self.sql_local
+            .mount_folder(Some(root_id.to_string()), resolved.absolute_path)
     }
 
     fn sql_local_pick_folder(&self) -> Value {
@@ -286,17 +331,7 @@ impl SqlService {
         if self.sandbox.is_blocked_lexical_or_real(&chosen) || is_broad_mount_root(&chosen) {
             return json!({ "ok": false, "reason": "blocked" });
         }
-        let name = chosen
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("folder")
-            .to_string();
-        *self.mounted_folder.lock().expect("mounted_folder mutex") = Some(MountedFolder {
-            root_id: None,
-            name: name.clone(),
-            path: chosen,
-        });
-        json!({ "ok": true, "folder": { "name": name, "readOnly": true } })
+        self.sql_local.mount_folder(None, chosen)
     }
 
     // ------------------------------------------------------------- sql-db
@@ -487,6 +522,7 @@ impl SqlService {
         self.pg_sessions.drop_session(&id);
         self.mysql_sessions.drop_session(&id);
         self.mssql_sessions.drop_session(&id);
+        self.duckdb_sessions.drop_connection(&id);
         self.ssh_tunnels.drop_connection(&id);
         if ssh_target_changed || !keeps_ssh_secret || ssh_password.is_some() {
             self.keep_ssh_on_success
@@ -632,6 +668,7 @@ impl SqlService {
         self.pg_sessions.drop_session(id);
         self.mysql_sessions.drop_session(id);
         self.mssql_sessions.drop_session(id);
+        self.duckdb_sessions.drop_connection(id);
         self.ssh_tunnels.drop_connection(id);
         self.keep_on_success
             .lock()
@@ -996,6 +1033,40 @@ impl SqlService {
                     }),
                 };
             }
+            if engine == "duckdb" {
+                let real_path = fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+                let ro = conn["readOnly"].as_bool().unwrap_or(true);
+                let step_start = Instant::now();
+                return match self.duckdb_sessions.test_file(&real_path, ro) {
+                    Ok(server_version) => {
+                        let ms = step_start.elapsed().as_millis() as u64;
+                        let server_detail = if ro {
+                            format!("{server_version} · read-only")
+                        } else {
+                            server_version.clone()
+                        };
+                        json!({
+                            "ok": true,
+                            "totalMs": started.elapsed().as_millis() as u64,
+                            "serverVersion": server_version,
+                            "steps": [
+                                { "id": "file", "status": "ok", "ms": ms, "detail": file_path },
+                                { "id": "server", "status": "ok", "ms": 0, "detail": server_detail }
+                            ]
+                        })
+                    }
+                    Err(err) => json!({
+                        "ok": false,
+                        "totalMs": started.elapsed().as_millis() as u64,
+                        "steps": [{
+                            "id": err.step.unwrap_or("server"),
+                            "status": "failed",
+                            "detail": err.message,
+                            "fix": err.fix.unwrap_or("unknown"),
+                        }]
+                    }),
+                };
+            }
             return json!({
                 "ok": true,
                 "totalMs": started.elapsed().as_millis() as u64,
@@ -1230,6 +1301,77 @@ impl SqlService {
                 access,
                 options.timeout_ms,
             );
+        }
+
+        if engine == "duckdb" {
+            let file_path = extract_file_db_path(&conn);
+            if !is_valid_file_path(file_path) {
+                return failed_sql_run(
+                    "duckdb",
+                    started.elapsed().as_millis() as u64,
+                    "connection-failed",
+                    "Missing or invalid database file path.",
+                    Some("file-missing"),
+                );
+            }
+            let p = Path::new(file_path);
+            if self.is_sql_path_blocked(p) {
+                return failed_sql_run(
+                    "duckdb",
+                    started.elapsed().as_millis() as u64,
+                    "blocked-target",
+                    "This file is in a protected folder.",
+                    Some("blocked-path"),
+                );
+            }
+            let real_path = fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+            let host_read_write =
+                !options.force_read_only && options.read_write_confirm.is_some() && writes;
+            let session_id = if options.force_read_only {
+                format!("{conn_id}#xro")
+            } else {
+                conn_id.to_string()
+            };
+            let statement = sql.to_string();
+            let read_only = guarded.read_only;
+            let duckdb_sessions = Arc::clone(&self.duckdb_sessions);
+            let run_outcome = self.runs.execute_http_run(
+                &run,
+                "duckdb",
+                writes,
+                options.timeout_ms,
+                move |control| {
+                    duckdb_sessions.run_query(
+                        &session_id,
+                        &real_path,
+                        read_only,
+                        &statement,
+                        host_read_write,
+                        control,
+                    )
+                },
+            );
+            return match run_outcome {
+                Ok(res) => res,
+                Err(err) => {
+                    let status = if err.timed_out {
+                        "timeout"
+                    } else if err.cancelled {
+                        "cancelled"
+                    } else if err.step.is_some() {
+                        "connection-failed"
+                    } else {
+                        "sql-error"
+                    };
+                    failed_sql_run(
+                        "duckdb",
+                        started.elapsed().as_millis() as u64,
+                        status,
+                        &err.message,
+                        err.fix,
+                    )
+                }
+            };
         }
 
         if is_http_sql_engine(engine) {
@@ -1495,7 +1637,7 @@ impl SqlService {
         let engine = conn["engine"].as_str().unwrap_or("");
         if !matches!(
             engine,
-            "neon" | "clickhouse" | "postgres" | "mysql" | "sqlserver"
+            "duckdb" | "neon" | "clickhouse" | "postgres" | "mysql" | "sqlserver"
         ) || !crate::sql_engine::is_estimable_sql_statement(engine, sql)
         {
             return Value::Null;
@@ -1504,6 +1646,25 @@ impl SqlService {
             && self.draft_has_blocked_path(obj)
         {
             return Value::Null;
+        }
+        if engine == "duckdb" {
+            let file_path = extract_file_db_path(&conn);
+            if !is_valid_file_path(file_path) {
+                return Value::Null;
+            }
+            let p = Path::new(file_path);
+            if self.is_sql_path_blocked(p) {
+                return Value::Null;
+            }
+            let real_path = fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+            let ro = conn["readOnly"].as_bool().unwrap_or(true);
+            return match self
+                .duckdb_sessions
+                .estimate_rows(conn_id, &real_path, ro, sql)
+            {
+                Ok(Some(rows)) => json!(rows),
+                _ => Value::Null,
+            };
         }
         if is_socket_sql_engine(engine) {
             let editor_ctx = match engine {
@@ -1596,6 +1757,37 @@ impl SqlService {
             let real_path = fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
             let driver = SqliteDriver::new(real_path, true);
             return match driver.introspect(&req, Instant::now() + INTROSPECT_BUDGET) {
+                Ok(val) => val,
+                Err(err) => {
+                    let mut out = json!({ "errorMessage": err.message });
+                    if let Some(fix) = err.fix {
+                        out["fix"] = Value::String(fix.to_string());
+                    }
+                    out
+                }
+            };
+        }
+        if engine == "duckdb" {
+            let file_path = extract_file_db_path(&conn);
+            if !is_valid_file_path(file_path) {
+                return json!({
+                    "errorMessage": "Missing or invalid database file path.",
+                    "fix": "file-missing",
+                });
+            }
+            let p = Path::new(file_path);
+            if self.is_sql_path_blocked(p) {
+                return json!({
+                    "errorMessage": "This file is in a protected folder.",
+                    "fix": "blocked-path",
+                });
+            }
+            let real_path = fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+            let ro = conn["readOnly"].as_bool().unwrap_or(true);
+            return match self
+                .duckdb_sessions
+                .introspect(conn_id, &real_path, ro, &req)
+            {
                 Ok(val) => val,
                 Err(err) => {
                     let mut out = json!({ "errorMessage": err.message });
@@ -1800,6 +1992,82 @@ impl SqlService {
             let _turn = self.runs.begin_edit(conn_id);
             let deadline = Instant::now() + Duration::from_millis(ROW_EDIT_BUDGET_MS);
             return match driver.apply_edits(&stmts, deadline) {
+                Ok(applied) => json!({ "ok": true, "applied": applied }),
+                Err(err) => {
+                    let mut out = json!({
+                        "ok": false,
+                        "reason": "failed",
+                        "message": err.message,
+                    });
+                    if let Some(fix) = err.fix {
+                        out["fix"] = Value::String(fix.to_string());
+                    }
+                    if let Some(edit) = err.edit {
+                        out["edit"] = edit.to_json();
+                    }
+                    out
+                }
+            };
+        }
+
+        if guarded.engine == "duckdb" {
+            let file_path = extract_file_db_path(&conn);
+            if !is_valid_file_path(file_path) {
+                return json!({
+                    "ok": false,
+                    "reason": "failed",
+                    "message": "Missing or invalid database file path.",
+                    "fix": "file-missing",
+                });
+            }
+            let p = Path::new(file_path);
+            if self.is_sql_path_blocked(p) {
+                return json!({
+                    "ok": false,
+                    "reason": "failed",
+                    "message": "This file is in a protected folder.",
+                    "fix": "blocked-path",
+                });
+            }
+            let real_path = fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+            let detail_req = SqlIntrospectRequest::Detail {
+                schema: schema.to_string(),
+                name: table_name.to_string(),
+                kind: "table".to_string(),
+                signature: None,
+            };
+            let detail_res =
+                match self
+                    .duckdb_sessions
+                    .introspect(conn_id, &real_path, false, &detail_req)
+                {
+                    Ok(v) => v,
+                    Err(err) => {
+                        let mut out = json!({
+                            "ok": false,
+                            "reason": "failed",
+                            "message": err.message,
+                        });
+                        if let Some(fix) = err.fix {
+                            out["fix"] = Value::String(fix.to_string());
+                        }
+                        return out;
+                    }
+                };
+            let Some(table) =
+                row_edit_table_from_detail("duckdb", schema, table_name, &detail_res["detail"])
+            else {
+                return json!({ "ok": false, "reason": "not-editable" });
+            };
+            if row_edit_problem(&table, &changes).is_some() {
+                return json!({ "ok": false, "reason": "invalid" });
+            }
+            let stmts = build_row_edit_statements(&table, &changes);
+            let deadline = Instant::now() + Duration::from_millis(ROW_EDIT_BUDGET_MS);
+            return match self
+                .duckdb_sessions
+                .apply_edits(conn_id, &real_path, &stmts, deadline)
+            {
                 Ok(applied) => json!({ "ok": true, "applied": applied }),
                 Err(err) => {
                     let mut out = json!({
@@ -2055,6 +2323,447 @@ impl SqlService {
             "ok": false,
             "reason": "failed",
             "message": format!("Row edits for {} are not yet wired in the Rust desktop shell.", guarded.engine),
+        })
+    }
+
+    fn take_early_stage_cancel(&self, stage_id: &str) -> bool {
+        let mut guard = self
+            .early_stage_cancels
+            .lock()
+            .expect("stage cancels mutex");
+        if let Some(pos) = guard.iter().position(|id| id == stage_id) {
+            guard.remove(pos);
+            true
+        } else {
+            false
+        }
+    }
+
+    fn remember_early_stage_cancel(&self, stage_id: &str) {
+        let mut guard = self
+            .early_stage_cancels
+            .lock()
+            .expect("stage cancels mutex");
+        if !guard.iter().any(|id| id == stage_id) {
+            if guard.len() >= MAX_REMEMBERED_STAGE_CANCELS {
+                guard.pop_front();
+            }
+            guard.push_back(stage_id.to_string());
+        }
+    }
+
+    fn cancel_stage_remote(&self, args: &[Value]) -> Value {
+        let Some(stage_id) = args
+            .first()
+            .and_then(Value::as_str)
+            .filter(|id| is_valid_run_id(id))
+        else {
+            return json!({ "cancelled": false });
+        };
+        let active = self
+            .active_stages
+            .lock()
+            .expect("active stages mutex")
+            .get(stage_id)
+            .cloned();
+        let Some(active) = active else {
+            self.remember_early_stage_cancel(stage_id);
+            return json!({ "cancelled": false });
+        };
+        active.aborted.store(true, Ordering::SeqCst);
+        json!({ "cancelled": self.runs.cancel(&active.run_id) })
+    }
+
+    fn stage_remote(&self, args: &[Value]) -> Value {
+        let Some(req) = args.first().and_then(Value::as_object) else {
+            return json!({
+                "ok": false,
+                "status": "sql-error",
+                "errorMessage": "Invalid cross-source staging request.",
+            });
+        };
+        let Some(stage_id) = req
+            .get("stageId")
+            .and_then(Value::as_str)
+            .filter(|s| is_valid_run_id(s))
+        else {
+            return json!({
+                "ok": false,
+                "status": "sql-error",
+                "errorMessage": "Invalid cross-source stage ID.",
+            });
+        };
+        let Some(engine_id) = req
+            .get("engineId")
+            .and_then(Value::as_str)
+            .filter(|s| is_sql_local_id(s))
+        else {
+            return json!({
+                "ok": false,
+                "status": "sql-error",
+                "errorMessage": "The native Local SQL engine is not open for this window.",
+            });
+        };
+        let Some(target) = req
+            .get("target")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && utf16_len(s) <= 200)
+        else {
+            return json!({
+                "ok": false,
+                "status": "connection-failed",
+                "errorMessage": "remote(connection, query) requires a non-empty connection name or id.",
+            });
+        };
+        let Some(sql) = req
+            .get("sql")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && s.len() <= MAX_QUERY_BYTES)
+        else {
+            return json!({
+                "ok": false,
+                "status": "sql-error",
+                "errorMessage": "Invalid remote SQL subquery.",
+            });
+        };
+        let timeout_ms = req
+            .get("timeoutMs")
+            .and_then(Value::as_u64)
+            .filter(|&n| n > 0 && n <= MAX_QUERY_TIMEOUT_MS)
+            .unwrap_or(30_000);
+
+        if self.take_early_stage_cancel(stage_id) {
+            return json!({
+                "ok": false,
+                "status": "cancelled",
+                "errorMessage": "Query cancelled.",
+            });
+        }
+        if !self.sql_local.owns_engine(engine_id) {
+            return json!({
+                "ok": false,
+                "status": "sql-error",
+                "errorMessage": "The native Local SQL engine is not open for this window.",
+            });
+        }
+
+        let run_id = format!("xsrc_{}", generate_uuid_v4().replace('-', ""));
+        let state = Arc::new(ActiveStage {
+            run_id: run_id.clone(),
+            aborted: AtomicBool::new(false),
+        });
+        {
+            let mut active = self.active_stages.lock().expect("active stages mutex");
+            if active.contains_key(stage_id) {
+                return json!({
+                    "ok": false,
+                    "status": "sql-error",
+                    "errorMessage": "Duplicate cross-source stage ID.",
+                });
+            }
+            active.insert(stage_id.to_string(), Arc::clone(&state));
+        }
+
+        struct StageCleanup<'a> {
+            svc: &'a SqlService,
+            stage_id: &'a str,
+            run_id: &'a str,
+            run_open: bool,
+        }
+        impl Drop for StageCleanup<'_> {
+            fn drop(&mut self) {
+                self.svc
+                    .active_stages
+                    .lock()
+                    .expect("active stages mutex")
+                    .remove(self.stage_id);
+                if self.run_open {
+                    self.svc.runs.cancel(self.run_id);
+                }
+            }
+        }
+
+        let mut cleanup = StageCleanup {
+            svc: self,
+            stage_id,
+            run_id: &run_id,
+            run_open: false,
+        };
+
+        if self.take_early_stage_cancel(stage_id) || state.aborted.load(Ordering::SeqCst) {
+            return json!({
+                "ok": false,
+                "status": "cancelled",
+                "errorMessage": "Query cancelled.",
+            });
+        }
+
+        let mut all_conns = self
+            .saved_connections
+            .lock()
+            .expect("saved_connections mutex")
+            .clone();
+        all_conns.extend(
+            self.adhoc_connections
+                .lock()
+                .expect("adhoc_connections mutex")
+                .iter()
+                .cloned(),
+        );
+        let conn = match resolve_connection_by_target(&all_conns, target) {
+            Ok(c) => c,
+            Err(msg) => {
+                return json!({
+                    "ok": false,
+                    "status": "connection-failed",
+                    "errorMessage": msg,
+                });
+            }
+        };
+        let conn_id = conn["id"].as_str().unwrap_or("").to_string();
+        let conn_name = conn["name"].as_str().unwrap_or("").to_string();
+        let conn_engine = conn["engine"].as_str().unwrap_or("postgres");
+
+        if let Some(problem) = validate_remote_subquery(sql, conn_engine) {
+            return json!({
+                "ok": false,
+                "status": "sql-error",
+                "errorMessage": format!("[{conn_name}] {problem}"),
+                "connectionId": conn_id,
+                "connectionName": conn_name,
+            });
+        }
+
+        let deadline = Instant::now() + Duration::from_millis(timeout_ms);
+        let first = self.execute(&[
+            Value::String(run_id.clone()),
+            Value::String(conn_id.clone()),
+            Value::String(sql.to_string()),
+            json!({ "timeoutMs": timeout_ms, "forceReadOnly": true }),
+        ]);
+        let mut has_more = first["hasMore"].as_bool().unwrap_or(false);
+        cleanup.run_open = has_more;
+
+        let first_status = first["status"].as_str().unwrap_or("sql-error");
+        if state.aborted.load(Ordering::SeqCst) || first_status == "cancelled" {
+            return json!({
+                "ok": false,
+                "status": "cancelled",
+                "errorMessage": first["errorMessage"].as_str().unwrap_or("Query cancelled."),
+                "connectionId": conn_id,
+                "connectionName": conn_name,
+            });
+        }
+        if first_status == "too-large" && !has_more {
+            return json!({
+                "ok": false,
+                "status": "too-large",
+                "errorMessage": format!(
+                    "[{conn_name}] {}",
+                    first["errorMessage"]
+                        .as_str()
+                        .unwrap_or("Remote subquery exceeded the result size limit.")
+                ),
+                "connectionId": conn_id,
+                "connectionName": conn_name,
+            });
+        }
+        if first_status != "success" && first_status != "too-large" {
+            let mut out = json!({
+                "ok": false,
+                "status": first_status,
+                "errorMessage": format!(
+                    "[{conn_name}] {}",
+                    first["errorMessage"].as_str().unwrap_or(first_status)
+                ),
+                "connectionId": conn_id,
+                "connectionName": conn_name,
+            });
+            if let Some(fix) = first.get("fix").and_then(Value::as_str) {
+                out["fix"] = Value::String(fix.to_string());
+            }
+            return out;
+        }
+
+        let raw_cols = first["columns"].as_array().cloned().unwrap_or_default();
+        if raw_cols.is_empty() {
+            return json!({
+                "ok": false,
+                "status": "sql-error",
+                "errorMessage": format!("[{conn_name}] remote(connection, query) must return at least one column."),
+                "connectionId": conn_id,
+                "connectionName": conn_name,
+            });
+        }
+        let columns = local_copy_columns(&raw_cols);
+        let source_names: Vec<String> = raw_cols
+            .iter()
+            .map(|c| c["name"].as_str().unwrap_or("").to_string())
+            .collect();
+        let cols_json: Vec<Value> = columns
+            .iter()
+            .map(|(name, ty)| json!({ "name": name, "type": ty }))
+            .collect();
+
+        let first_rows = first["rows"].as_array().cloned().unwrap_or_default();
+        if first_rows.is_empty() && !has_more {
+            return json!({
+                "ok": true,
+                "columns": cols_json,
+                "rowCount": 0,
+                "connectionId": conn_id,
+                "connectionName": conn_name,
+            });
+        }
+
+        let mut ndjson: Vec<u8> = Vec::new();
+        let mut total_rows = 0usize;
+
+        let append_rows = |rows: &[Value],
+                           ndjson: &mut Vec<u8>,
+                           total_rows: &mut usize|
+         -> Option<Value> {
+            if rows.is_empty() {
+                return None;
+            }
+            if *total_rows + rows.len() > MAX_CROSS_SOURCE_ROWS {
+                return Some(json!({
+                    "ok": false,
+                    "status": "too-large",
+                    "errorMessage": format!(
+                        "[{conn_name}] Remote subquery exceeded the 100,000-row cross-source limit. Filter or aggregate inside remote('{conn_name}', 'SELECT ...') first."
+                    ),
+                    "connectionId": conn_id,
+                    "connectionName": conn_name,
+                }));
+            }
+            match local_copy_lines(rows, &source_names, &columns) {
+                Ok(chunk) => {
+                    if ndjson.len() + chunk.len() > MAX_CROSS_SOURCE_BYTES {
+                        return Some(json!({
+                            "ok": false,
+                            "status": "too-large",
+                            "errorMessage": format!(
+                                "[{conn_name}] Remote subquery exceeded the {} MiB cross-source staging limit. Project fewer columns or filter inside remote('{conn_name}', 'SELECT ...') first.",
+                                MAX_CROSS_SOURCE_BYTES / (1024 * 1024)
+                            ),
+                            "connectionId": conn_id,
+                            "connectionName": conn_name,
+                        }));
+                    }
+                    ndjson.extend_from_slice(chunk.as_bytes());
+                    *total_rows += rows.len();
+                    None
+                }
+                Err(msg) => Some(json!({
+                    "ok": false,
+                    "status": "sql-error",
+                    "errorMessage": format!("[{conn_name}] {msg}"),
+                    "connectionId": conn_id,
+                    "connectionName": conn_name,
+                })),
+            }
+        };
+
+        if let Some(err_val) = append_rows(&first_rows, &mut ndjson, &mut total_rows) {
+            return err_val;
+        }
+
+        while has_more {
+            if state.aborted.load(Ordering::SeqCst) {
+                return json!({
+                    "ok": false,
+                    "status": "cancelled",
+                    "errorMessage": "Query cancelled.",
+                    "connectionId": conn_id,
+                    "connectionName": conn_name,
+                });
+            }
+            if Instant::now() >= deadline {
+                return json!({
+                    "ok": false,
+                    "status": "timeout",
+                    "errorMessage": format!("[{conn_name}] Query exceeded timeout"),
+                    "connectionId": conn_id,
+                    "connectionName": conn_name,
+                });
+            }
+            let remaining = STAGE_FETCH_BATCH_ROWS
+                .min(MAX_CROSS_SOURCE_ROWS - total_rows + 1)
+                .max(1);
+            let page = self.runs.fetch(&run_id, remaining, STAGE_FETCH_BATCH_BYTES);
+            if page["done"].as_bool().unwrap_or(true) {
+                has_more = false;
+                cleanup.run_open = false;
+            }
+            if let Some(err_msg) = page.get("errorMessage").and_then(Value::as_str) {
+                return json!({
+                    "ok": false,
+                    "status": if state.aborted.load(Ordering::SeqCst) { "cancelled" } else { "sql-error" },
+                    "errorMessage": format!("[{conn_name}] {err_msg}"),
+                    "connectionId": conn_id,
+                    "connectionName": conn_name,
+                });
+            }
+            if let Some(page_rows) = page.get("rows").and_then(Value::as_array)
+                && let Some(err_val) = append_rows(page_rows, &mut ndjson, &mut total_rows)
+            {
+                return err_val;
+            }
+        }
+
+        if total_rows == 0 {
+            return json!({
+                "ok": true,
+                "columns": cols_json,
+                "rowCount": 0,
+                "connectionId": conn_id,
+                "connectionName": conn_name,
+            });
+        }
+
+        let file_name = format!("lingua_remote_{}.ndjson", generate_uuid_v4());
+        if !self.sql_local.owns_engine(engine_id) {
+            return json!({
+                "ok": false,
+                "status": "sql-error",
+                "errorMessage": "The native Local SQL engine is not open for this window.",
+                "connectionId": conn_id,
+                "connectionName": conn_name,
+            });
+        }
+        if let Err(msg) = self
+            .sql_local
+            .register_raw_file(engine_id, &file_name, &ndjson)
+        {
+            return json!({
+                "ok": false,
+                "status": "sql-error",
+                "errorMessage": msg,
+                "connectionId": conn_id,
+                "connectionName": conn_name,
+            });
+        }
+        if state.aborted.load(Ordering::SeqCst) {
+            let _ = self.sql_local.drop_raw_file(engine_id, &file_name);
+            return json!({
+                "ok": false,
+                "status": "cancelled",
+                "errorMessage": "Query cancelled.",
+                "connectionId": conn_id,
+                "connectionName": conn_name,
+            });
+        }
+
+        json!({
+            "ok": true,
+            "columns": cols_json,
+            "fileName": file_name,
+            "rowCount": total_rows,
+            "connectionId": conn_id,
+            "connectionName": conn_name,
         })
     }
 
@@ -4119,6 +4828,220 @@ fn persist_connections(user_data_dir: &Path, stored: &StoredConnections) -> Resu
     write_private_file_atomic(&target, format!("{text}\n").as_bytes())
 }
 
+fn resolve_connection_by_target(conns: &[Value], target: &str) -> Result<Value, String> {
+    let trimmed = target.trim();
+    if trimmed.is_empty() {
+        return Err(
+            "remote(connection, query) requires a non-empty connection name or id.".to_string(),
+        );
+    }
+    if let Some(found) = conns.iter().find(|c| c["id"].as_str() == Some(trimmed)) {
+        return Ok(found.clone());
+    }
+    let exact: Vec<&Value> = conns
+        .iter()
+        .filter(|c| c["name"].as_str().map(str::trim) == Some(trimmed))
+        .collect();
+    if exact.len() == 1 {
+        return Ok(exact[0].clone());
+    }
+    if exact.len() > 1 {
+        let matches: Vec<String> = exact
+            .iter()
+            .map(|c| {
+                format!(
+                    "{} ({})",
+                    c["name"].as_str().unwrap_or(""),
+                    c["id"].as_str().unwrap_or("")
+                )
+            })
+            .collect();
+        return Err(format!(
+            "Connection name \"{trimmed}\" is ambiguous ({}). Pass the exact connection ID.",
+            matches.join(", ")
+        ));
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    let ci: Vec<&Value> = conns
+        .iter()
+        .filter(|c| {
+            c["name"]
+                .as_str()
+                .map(|s| s.trim().to_ascii_lowercase())
+                .as_deref()
+                == Some(lower.as_str())
+        })
+        .collect();
+    if ci.len() == 1 {
+        return Ok(ci[0].clone());
+    }
+    if ci.len() > 1 {
+        let matches: Vec<String> = ci
+            .iter()
+            .map(|c| {
+                format!(
+                    "{} ({})",
+                    c["name"].as_str().unwrap_or(""),
+                    c["id"].as_str().unwrap_or("")
+                )
+            })
+            .collect();
+        return Err(format!(
+            "Connection name \"{trimmed}\" is ambiguous ({}). Pass the exact connection ID.",
+            matches.join(", ")
+        ));
+    }
+    Err(format!(
+        "Unknown connection \"{trimmed}\". Save or open the connection first."
+    ))
+}
+
+fn validate_remote_subquery(sql: &str, engine: &str) -> Option<String> {
+    let trimmed = sql.trim();
+    if trimmed.is_empty() {
+        return Some("remote(connection, query) requires a non-empty SQL subquery.".to_string());
+    }
+    if crate::sql_duckdb_common::split_sql_statements(trimmed).len() != 1 {
+        return Some(
+            "remote(connection, query) only supports a single read-only query.".to_string(),
+        );
+    }
+    if is_write_sql_statement_on(engine, trimmed) {
+        return Some("remote(connection, query) only allows read-only queries.".to_string());
+    }
+    static LOCKING_RE: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
+        Regex::new(r"(?i)\bfor\s+(?:no\s+key\s+|key\s+)?(?:update|share)\b|\block\s+in\s+share\s+mode\b|\b(?:updlock|xlock|tablockx|holdlock)\b")
+            .expect("locking read regex")
+    });
+    if LOCKING_RE.is_match(trimmed) {
+        return Some("remote(connection, query) does not allow locking reads.".to_string());
+    }
+    None
+}
+
+fn local_column_type(raw: &str) -> String {
+    let name = raw.trim().to_ascii_uppercase();
+    match name.as_str() {
+        "BOOLEAN" | "BIGINT" | "HUGEINT" | "UTINYINT" | "USMALLINT" | "UINTEGER" | "UBIGINT"
+        | "FLOAT" | "DOUBLE" | "DATE" | "TIME" | "TIMESTAMP" | "UUID" | "BLOB" => name,
+        "TINYINT" | "SMALLINT" | "INTEGER" | "INT" | "INT8" | "INT16" | "INT32" | "INT64" => {
+            "BIGINT".to_string()
+        }
+        "BOOL" => "BOOLEAN".to_string(),
+        "UINT8" => "UTINYINT".to_string(),
+        "UINT16" => "USMALLINT".to_string(),
+        "UINT32" => "UINTEGER".to_string(),
+        "UINT64" => "UBIGINT".to_string(),
+        "REAL" | "FLOAT32" => "FLOAT".to_string(),
+        "FLOAT64" => "DOUBLE".to_string(),
+        "DATE32<DAY>" => "DATE".to_string(),
+        "DATETIME"
+        | "DATETIME2"
+        | "TIMESTAMP<SECOND>"
+        | "TIMESTAMP<MILLISECOND>"
+        | "TIMESTAMP<MICROSECOND>"
+        | "TIMESTAMP<NANOSECOND>" => "TIMESTAMP".to_string(),
+        "TIMESTAMP<MICROSECOND, UTC>" | "TIMESTAMP WITH TIME ZONE" | "TIMESTAMPTZ" => {
+            "TIMESTAMPTZ".to_string()
+        }
+        "DECIMAL[38E0]" | "DECIMAL[38E+0]" => "HUGEINT".to_string(),
+        other => {
+            static TS_TZ_RE: std::sync::LazyLock<Regex> =
+                std::sync::LazyLock::new(|| Regex::new(r"^TIMESTAMP<[^,>]+,\s*[^>]+>$").unwrap());
+            static DEC_RE: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
+                Regex::new(
+                    r"^(?:DECIMAL\((\d{1,2}),\s*(\d{1,2})\)|DECIMAL\[(\d{1,2})E\+?(\d{1,2})\])$",
+                )
+                .unwrap()
+            });
+            if TS_TZ_RE.is_match(other) {
+                return "TIMESTAMPTZ".to_string();
+            }
+            if let Some(caps) = DEC_RE.captures(other) {
+                let p = caps
+                    .get(1)
+                    .or_else(|| caps.get(3))
+                    .and_then(|m| m.as_str().parse::<u32>().ok())
+                    .unwrap_or(0);
+                let s = caps
+                    .get(2)
+                    .or_else(|| caps.get(4))
+                    .and_then(|m| m.as_str().parse::<u32>().ok())
+                    .unwrap_or(0);
+                if (1..=38).contains(&p) && s <= p {
+                    return format!("DECIMAL({p},{s})");
+                }
+            }
+            "VARCHAR".to_string()
+        }
+    }
+}
+
+fn local_copy_columns(raw_cols: &[Value]) -> Vec<(String, String)> {
+    let mut taken: HashSet<String> = HashSet::new();
+    raw_cols
+        .iter()
+        .enumerate()
+        .map(|(idx, col)| {
+            let base = col["name"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .unwrap_or_else(|| format!("column{}", idx + 1));
+            let mut name = base.clone();
+            let mut suffix = 2usize;
+            while taken.contains(&name.to_ascii_lowercase()) {
+                name = format!("{base}_{suffix}");
+                suffix += 1;
+            }
+            taken.insert(name.to_ascii_lowercase());
+            let ty = local_column_type(col["type"].as_str().unwrap_or("VARCHAR"));
+            (name, ty)
+        })
+        .collect()
+}
+
+fn local_copy_lines(
+    rows: &[Value],
+    source_names: &[String],
+    columns: &[(String, String)],
+) -> Result<String, String> {
+    static BASE64_RE: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
+        Regex::new(r"^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$").unwrap()
+    });
+    let mut out = String::new();
+    for row in rows {
+        let mut obj = Map::with_capacity(source_names.len());
+        for (idx, src_name) in source_names.iter().enumerate() {
+            let cell = row.get(src_name);
+            let text_val = match cell {
+                None | Some(Value::Null) => None,
+                Some(Value::String(s)) => Some(s.clone()),
+                Some(Value::Bool(b)) => Some(b.to_string()),
+                Some(Value::Number(n)) => Some(n.to_string()),
+                Some(other) => Some(other.to_string()),
+            };
+            if let Some(ref text) = text_val
+                && columns.get(idx).is_some_and(|(_, ty)| ty == "BLOB")
+                && !BASE64_RE.is_match(text)
+            {
+                return Err(format!(
+                    "Column {} has a value that is not a valid BLOB, so nothing was copied.",
+                    columns[idx].0
+                ));
+            }
+            obj.insert(
+                format!("c{idx}"),
+                text_val.map_or(Value::Null, Value::String),
+            );
+        }
+        out.push_str(&Value::Object(obj).to_string());
+        out.push('\n');
+    }
+    Ok(out)
+}
+
 fn read_ssh_alias(alias: &str) -> Option<Value> {
     let home = user_home_dir();
     let raw = fs::read_to_string(home.join(".ssh").join("config")).ok()?;
@@ -4228,10 +5151,13 @@ mod tests {
             Arc::new(SecretVault::session_only()),
         );
 
-        // sql-local reports available: false so renderer uses DuckDB-WASM.
-        assert_eq!(
-            svc.handle_invoke("sql-local:status", &[]).unwrap().unwrap(),
-            json!({ "available": false })
+        // sql-local reports available: true with DuckDB version so renderer uses native DuckDB.
+        let local_status = svc.handle_invoke("sql-local:status", &[]).unwrap().unwrap();
+        assert_eq!(local_status["available"], true);
+        assert!(
+            local_status["version"]
+                .as_str()
+                .is_some_and(|v| !v.is_empty())
         );
 
         // Mount and unmount approved project folder.
@@ -5226,9 +6152,16 @@ Match host other
             Arc::new(SecretVault::session_only()),
         );
 
-        // Engines not yet wired (file DuckDB) still report engine-load-failed.
+        // File DuckDB runs natively: test, execute, introspect, estimate, and apply-edits.
         let duck_path = db_dir.join("local.duckdb");
-        fs::write(&duck_path, b"").unwrap();
+        {
+            let conn = duckdb::Connection::open(&duck_path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE metrics (id INTEGER PRIMARY KEY, label VARCHAR NOT NULL, score DOUBLE);
+                 INSERT INTO metrics VALUES (1, 'alpha', 9.5), (2, 'beta', 7.25);",
+            )
+            .unwrap();
+        }
         let duck_saved = svc
             .handle_invoke(
                 "sql-db:save",
@@ -5236,26 +6169,122 @@ Match host other
                     "engine": "duckdb",
                     "name": "Local DuckDB",
                     "path": duck_path,
-                    "readOnly": true,
+                    "readOnly": false,
                     "passwordMode": "none"
                 })],
             )
             .unwrap()
             .unwrap();
+        let duck_id = duck_saved["connection"]["id"].clone();
+        let duck_test = svc
+            .handle_invoke("sql-db:test", &[json!({ "connectionId": duck_id })])
+            .unwrap()
+            .unwrap();
+        assert_eq!(duck_test["ok"], true, "{duck_test}");
+        assert!(
+            duck_test["serverVersion"]
+                .as_str()
+                .unwrap_or("")
+                .starts_with("DuckDB "),
+            "{duck_test}"
+        );
         let duck_run = svc
             .handle_invoke(
                 "sql-db:execute",
                 &[
                     json!("dk1"),
-                    duck_saved["connection"]["id"].clone(),
-                    json!("SELECT 1"),
+                    duck_id.clone(),
+                    json!("SELECT id, label, score FROM metrics ORDER BY id"),
                     json!({ "timeoutMs": 5000 }),
                 ],
             )
             .unwrap()
             .unwrap();
-        assert_eq!(duck_run["status"], "engine-load-failed");
+        assert_eq!(duck_run["status"], "success", "{duck_run}");
         assert_eq!(duck_run["engine"], "duckdb");
+        assert_eq!(duck_run["rows"][0]["label"], "alpha");
+        let duck_schemas = svc
+            .handle_invoke(
+                "sql-db:introspect",
+                &[duck_id.clone(), json!({ "level": "schemas" })],
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(duck_schemas["schemas"][0]["name"], "main", "{duck_schemas}");
+        let duck_edit = svc
+            .handle_invoke(
+                "sql-db:apply-edits",
+                &[
+                    duck_id.clone(),
+                    json!({ "schema": "main", "name": "metrics" }),
+                    json!({
+                        "updates": [{
+                            "key": { "id": "1" },
+                            "values": { "label": "alpha-updated" },
+                            "original": { "label": "alpha" }
+                        }],
+                        "deletes": [],
+                        "inserts": []
+                    }),
+                ],
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(duck_edit["ok"], true, "{duck_edit}");
+        assert_eq!(duck_edit["applied"], 1);
+
+        // Cross-source stage-remote streams rows from file DuckDB directly into Local DuckDB.
+        let local_opened = svc
+            .handle_invoke("sql-local:open", &[json!(false)])
+            .unwrap()
+            .unwrap();
+        assert_eq!(local_opened["ok"], true, "{local_opened}");
+        let engine_id = local_opened["value"]["engineId"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let files_dir = local_opened["value"]["filesDir"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let local_conn_id = svc
+            .handle_invoke("sql-local:connect", &[json!(engine_id)])
+            .unwrap()
+            .unwrap()["value"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let staged = svc
+            .handle_invoke(
+                "sql-db:stage-remote",
+                &[json!({
+                    "stageId": "stg-1",
+                    "engineId": engine_id,
+                    "target": "Local DuckDB",
+                    "sql": "SELECT id, label FROM metrics ORDER BY id",
+                    "timeoutMs": 5000
+                })],
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(staged["ok"], true, "{staged}");
+        assert_eq!(staged["rowCount"], 2);
+        let staged_file = Path::new(&files_dir).join(staged["fileName"].as_str().unwrap());
+        let joined = svc
+            .handle_invoke(
+                "sql-local:query",
+                &[
+                    json!(local_conn_id),
+                    json!(format!(
+                        "SELECT TRY_CAST(c0 AS BIGINT) AS id, c1 AS label FROM read_json('{}', format='newline_delimited', columns={{c0:'VARCHAR', c1:'VARCHAR'}}) ORDER BY id",
+                        staged_file.to_string_lossy().replace('\'', "''")
+                    )),
+                ],
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(joined["ok"], true, "{joined}");
+        assert_eq!(joined["value"]["rows"][0]["label"], "alpha-updated");
 
         // SQLite runs natively: test, execute, introspect, apply-edits, and blocked-path checks.
         let db_path = db_dir.join("app.sqlite");

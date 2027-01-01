@@ -175,18 +175,34 @@ migration.
   asked secrets move to the Keychain on success, and each saved connection
   reuses one tunnel until `save`, `delete`, or `stop_all`.
 
+- Native embedded DuckDB (`duckdb` v2.0.1 with bundled JSON, Parquet, and ICU
+  extensions) powers both Local SQL (`sql_local.rs`, all `sql-local:*`
+  channels) and file DuckDB connections (`sql_duckdb.rs`, `engine: "duckdb"`),
+  plus cross-source `remote(...)` staging (`sql-db:stage-remote` /
+  `sql-db:cancel-stage-remote`):
+  - Local SQL (`sql-local:status` reports `available: true` with DuckDB
+    version): supports persistent (`lingua-sql.duckdb`) and in-memory engines,
+    multi-connection MVCC workers with lazy Arrow chunk streaming (`stream`/
+    `next`), immediate `InterruptHandle` cancel, binary file registration/read
+    over `__linguaBytes` (`O_NOFOLLOW`, 256 MiB per-file / 1 GiB quota),
+    read-only folder mounting with relative path/glob rewriting and symlink/
+    protected-folder guards, and `enable_external_access=false` +
+    `lock_configuration=true` before any user SQL runs.
+  - File `.duckdb` connections: `sql-db:test`, streaming `sql-db:execute`/
+    `fetch`/`cancel`, temporary read-write lifts for confirmed writes on
+    read-only connections, `EXPLAIN (FORMAT JSON)` write estimates,
+    `duckdb_*()` catalog introspection, and transactional row edits with
+    optimistic conflict detection under `allowed_paths` +
+    `enable_external_access=false` + `lock_configuration=true`.
+  - Cross-source `remote(...)` staging (`sql-db:stage-remote`): executes
+    forced read-only subqueries against any saved/ad-hoc connection (including
+    SSH-tunneled servers) and streams NDJSON directly into the Local DuckDB
+    staging folder without crossing renderer IPC.
+
 Known gaps against the Electron app:
 
 - The preview iframe is blocked on Linux, where the WebView does not report
   which frame sent an IPC message.
-- Local SQL has no native DuckDB engine. `sql-local:status` reports it as
-  unavailable, so the renderer uses DuckDB-WASM, and folder mounts are metadata
-  only.
-- File DuckDB connections can be saved, imported, exported, and tested via
-  file-existence checks only, with OS Keychain credential persistence; the
-  file DuckDB query/introspection/row-edit engine is not wired yet.
-  Cross-source `remote(...)` staging (`sql-db:stage-remote`) is not yet wired
-  for any connection.
 - The SSH alias lookup reads only the `Host` block that names the alias: no
   `Host *` defaults, `ProxyJump`, or `Keyword=value` lines.
 
