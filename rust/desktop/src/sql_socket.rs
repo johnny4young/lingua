@@ -6,6 +6,7 @@ use std::fmt;
 use std::io::{self, BufRead, Read, Write};
 use std::net::SocketAddr;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::thread;
 use std::time::{Duration, Instant};
 
 use rustls::{ClientConnection, StreamOwned};
@@ -402,6 +403,52 @@ impl Asked {
     }
 }
 
+/// Whether a server that takes a new connection also answers on it. One that cannot be reached says
+/// nothing about a session that is open: a firewall may drop or refuse new connections only, and the
+/// keepalive of the session's own socket ends it when the host is gone.
+pub(crate) fn probe_server(
+    addr: SocketAddr,
+    budget: Duration,
+    greet: impl FnOnce(&mut Socket) -> Result<(), SqlDriverError>,
+) -> Asked {
+    let sign_in = SignIn::new(budget);
+    let Ok(mut sock) = sign_in.connect(&[addr]) else {
+        return Asked::Accepted;
+    };
+    match sign_in.finish(greet(&mut sock)) {
+        Err(err) if err.timed_out => Asked::Silent,
+        _ => Asked::Accepted,
+    }
+}
+
+/// For a stop that needs no new connection. Nothing has to be asked before the first wait.
+pub(crate) fn watch_server(
+    probe: impl Fn() -> Asked + Send + 'static,
+) -> Box<dyn FnMut() -> Asked + Send> {
+    let mut asked_before = false;
+    Box::new(move || {
+        if std::mem::replace(&mut asked_before, true) {
+            probe()
+        } else {
+            Asked::Accepted
+        }
+    })
+}
+
+/// Lets `read` take up to `limit` while the server is there; closes the socket otherwise.
+pub(crate) fn wait_while_alive(
+    sock: SocketCloser,
+    limit: Duration,
+    probe: impl Fn() -> Asked + Send + 'static,
+    read: impl FnOnce(),
+) {
+    let gate = Arc::<StopGate>::default();
+    gate.state().reading = true;
+    thread::spawn(gate.hook(sock, watch_server(probe), limit));
+    read();
+    gate.leave();
+}
+
 #[derive(Debug, PartialEq, Eq)]
 enum Left {
     Undisturbed,
@@ -447,17 +494,23 @@ impl StopGate {
     }
 
     /// True when the server has been ending the stopped statement for so long that nobody waits.
+    /// A result that was only closed ends by itself, so the next statement does wait for it.
     fn is_overdue(&self) -> bool {
-        let stopped_at = self.state().stopped_at;
-        stopped_at.is_some_and(|at| at.elapsed() > STOP_ANSWER)
+        let state = self.state();
+        state.reading
+            && state
+                .stopped_at
+                .is_some_and(|at| at.elapsed() > STOP_ANSWER)
     }
 
     /// Cancel hook: `ask` asks the server to cancel. The socket is closed when the server did not
-    /// accept that, when it stops answering, or when it needs a very long time to end the statement.
+    /// accept that, when it stops answering, or when it needs longer than `limit` to end the
+    /// statement.
     fn hook(
         self: &Arc<Self>,
         sock: SocketCloser,
         mut ask: Box<dyn FnMut() -> Asked + Send>,
+        limit: Duration,
     ) -> Box<dyn FnOnce() + Send> {
         let gate = Arc::clone(self);
         Box::new(move || {
@@ -476,8 +529,7 @@ impl StopGate {
                     Asked::Accepted | Asked::Refused => 0,
                 };
                 // A statement that ended meanwhile leaves a session in step.
-                let gone =
-                    state.reading && (silent == SILENT_LIMIT || started.elapsed() > STOP_LIMIT);
+                let gone = state.reading && (silent == SILENT_LIMIT || started.elapsed() > limit);
                 match asked {
                     Asked::Accepted => state.accepted = true,
                     Asked::Silent if started.elapsed() < SILENCE => {}
@@ -961,7 +1013,7 @@ impl<C: SocketClient> SessionPool<C> {
         lease.in_parts = control.saves_in_parts() && !lease.client().in_transaction();
         let client = lease.client();
         let sock = client.stream().sock().closer();
-        control.set_cancel_hook(gate.hook(sock, client.canceller(config)));
+        control.set_cancel_hook(gate.hook(sock, client.canceller(config), STOP_LIMIT));
         client.watch(Some(Arc::clone(&gate)));
         control.begin_statement()?;
         gate.enter()?;
@@ -1014,7 +1066,6 @@ impl<C: SocketClient> SessionPool<C> {
 #[cfg(test)]
 mod tests {
     use std::net::{TcpListener, TcpStream};
-    use std::thread;
 
     use super::*;
 
@@ -1292,6 +1343,52 @@ mod tests {
                 assert_eq!(err.cancelled, !unsure, "{sql} {streamed}");
                 assert_eq!(err.message.contains("may or may not be saved"), unsure);
             }
+        }
+    }
+
+    /// Nothing answers in this documentation network, as behind a firewall that drops packets.
+    const UNREACHED: &str = "192.0.2.1:1433";
+
+    fn probe(addr: SocketAddr) -> Asked {
+        probe_server(addr, Duration::from_millis(100), |sock| {
+            sock.read_exact(&mut [0])
+                .map_err(|err| classify_io_error(&err))
+        })
+    }
+
+    #[test]
+    fn only_a_server_that_takes_a_connection_and_says_nothing_is_silent() {
+        let frozen = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = frozen.local_addr().unwrap();
+        assert_eq!(probe(addr), Asked::Silent);
+        drop(frozen);
+        assert_eq!(probe(addr), Asked::Accepted);
+        assert_eq!(probe(UNREACHED.parse().unwrap()), Asked::Accepted);
+    }
+
+    #[test]
+    fn a_wait_for_an_unreached_server_keeps_the_session_and_still_ends() {
+        for (limit, kept) in [(60_000, true), (700, false)] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let sock = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+            let mut sock = Socket::new(sock).unwrap();
+            let mut peer = listener.accept().unwrap().0;
+            let (done, ended) = std::sync::mpsc::channel();
+            let waiter = thread::spawn(move || {
+                let limit = Duration::from_millis(limit);
+                let probe = || probe(UNREACHED.parse().unwrap());
+                wait_while_alive(sock.closer(), limit, probe, || {
+                    let _ = done.send(sock.read_exact(&mut [0]).is_ok());
+                });
+            });
+            // Long enough for more probes than a silent server gets.
+            let early = ended.recv_timeout(Duration::from_secs(3));
+            assert_eq!(early.is_err(), kept, "{early:?}");
+            if kept {
+                peer.write_all(b"x").unwrap();
+                assert!(ended.recv().unwrap());
+            }
+            waiter.join().unwrap();
         }
     }
 

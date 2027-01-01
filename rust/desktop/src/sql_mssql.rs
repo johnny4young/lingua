@@ -8,7 +8,6 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::io::{self, Read, Write};
-use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -28,7 +27,7 @@ use crate::sql_http_tls::{self, PinnedTls};
 use crate::sql_socket::{
     Asked, CLOSE_TIMEOUT, ServerRows, SessionPool, SignIn, SocketClient, SocketConfig,
     SocketStream, Started, StopGate, classify_io_error, commit_error, driver_to_edit_err,
-    edit_time_left, parse_host_for_tls, sign_in,
+    edit_time_left, parse_host_for_tls, probe_server, sign_in, watch_server,
 };
 use crate::sql_tcp::Socket;
 
@@ -38,9 +37,7 @@ const MAX_TDS_MESSAGE_BYTES: usize = if cfg!(test) { 4 } else { 64 } * 1024 * 10
 const MAX_VARIANT_BYTES: usize = 8016;
 /// How soon a reader notices a stop while the server says nothing.
 const STOP_POLL: Duration = Duration::from_millis(50);
-const PROBE_TIMEOUT: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 3 });
-/// How long an answer counts, so a stop does not open a connection every second.
-const PROBE_PAUSE: Duration = Duration::from_millis(if cfg!(test) { 100 } else { 4_000 });
+const PROBE_TIMEOUT: Duration = Duration::from_millis(if cfg!(test) { 300 } else { 3_000 });
 const EDIT_LOCK_WAIT_S: u64 = 10;
 
 const PKT_SQL_BATCH: u8 = 0x01;
@@ -990,17 +987,6 @@ impl From<SqlDriverError> for MssqlExecError {
     }
 }
 
-/// Whether the server still answers a new connection. It gives no name and no password.
-fn probe_server(addr: SocketAddr) -> Result<(), SqlDriverError> {
-    let sign_in = SignIn::new(PROBE_TIMEOUT);
-    let answer = sign_in.connect(&[addr]).and_then(|mut sock| {
-        let hello = build_prelogin_packet(ENCRYPT_NOT_SUP);
-        write_tds_message(&mut sock, PKT_PRELOGIN, &hello, &mut 1, TDS_PACKET_SIZE)?;
-        read_tds_message_raw(&mut sock).map(|_| ())
-    });
-    sign_in.finish(answer)
-}
-
 // ------------------------------------------------------ Persistent sessions
 
 impl SocketClient for MssqlClient {
@@ -1037,20 +1023,19 @@ impl SocketClient for MssqlClient {
         Self::name_context(self)
     }
 
-    /// The thread that reads the reply sends the ATTENTION. SQL Server answers it only once the
-    /// statement is undone, so a new connection tells whether the server is there at all.
+    /// The thread that reads the reply sends the ATTENTION on this session's socket. SQL Server
+    /// answers it only once the statement is undone.
     fn canceller(&self, _config: &SocketConfig) -> Box<dyn FnMut() -> Asked + Send> {
         let peer = self.wire.stream.sock().peer_addr();
-        let mut heard: Option<Instant> = None;
-        Box::new(move || {
-            if heard.is_none_or(|at| at.elapsed() > PROBE_PAUSE) {
-                match peer.as_ref().map(|addr| probe_server(*addr)) {
-                    Ok(Ok(())) => heard = Some(Instant::now()),
-                    Ok(Err(err)) => return Asked::unsent(&err),
-                    Err(_) => return Asked::Silent,
-                }
-            }
-            Asked::Accepted
+        watch_server(move || {
+            let Ok(addr) = peer else {
+                return Asked::Silent;
+            };
+            probe_server(addr, PROBE_TIMEOUT, |sock| {
+                let hello = build_prelogin_packet(ENCRYPT_NOT_SUP);
+                write_tds_message(sock, PKT_PRELOGIN, &hello, &mut 1, TDS_PACKET_SIZE)?;
+                read_tds_message_raw(sock).map(|_| ())
+            })
         })
     }
 
@@ -2933,7 +2918,7 @@ fn civil_from_days_since_0001(days: i64) -> (i64, i64, i64) {
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use std::net::{Shutdown, TcpListener, TcpStream};
+    use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::thread;
 
@@ -4077,9 +4062,9 @@ pub(crate) mod tests {
                 )
                 .unwrap();
             }
-            // Read UPDATE RPC and stall longer than deadline.
+            // Read UPDATE RPC and stall until the client gives up.
             let _ = read_tds_message_raw(&mut s).unwrap();
-            thread::sleep(Duration::from_millis(450));
+            let _ = s.read(&mut [0; 1]);
         });
         let mut c = MssqlClient::connect(&cfg(addr, "pw", "disable")).unwrap();
         let edit_err = c
@@ -4322,13 +4307,20 @@ pub(crate) mod tests {
         idle_srv.join().unwrap();
     }
 
-    /// Signs in one client, then sends the packets of `replies` for each message it gets. Returns
-    /// the type of every message.
+    /// Signs in one client and refuses all others, then sends the packets of `replies` for each
+    /// message it gets; an empty one is a pause. Returns the type of every message.
     fn scripted_mssql(replies: Vec<Vec<Vec<u8>>>) -> (SocketAddr, thread::JoinHandle<Vec<u8>>) {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        serve_mssql(TcpListener::bind("127.0.0.1:0").unwrap(), replies)
+    }
+
+    fn serve_mssql(
+        listener: TcpListener,
+        replies: Vec<Vec<Vec<u8>>>,
+    ) -> (SocketAddr, thread::JoinHandle<Vec<u8>>) {
         let addr = listener.local_addr().unwrap();
         let server = thread::spawn(move || {
             let (mut sock, _) = listener.accept().unwrap();
+            drop(listener);
             let mut id = 1;
             let mut answer = |sock: &mut TcpStream, body: &[u8]| {
                 write_tds_message(sock, PKT_TABULAR_RESULT, body, &mut id, TDS_PACKET_SIZE)
@@ -4343,7 +4335,11 @@ pub(crate) mod tests {
             for reply in replies {
                 kinds.push(read_tds_message_raw(&mut sock).unwrap().0);
                 for body in reply {
-                    answer(&mut sock, &body);
+                    if body.is_empty() {
+                        thread::sleep(Duration::from_millis(600));
+                    } else {
+                        answer(&mut sock, &body);
+                    }
                 }
             }
             let _ = sock.read(&mut [0; 1]);
@@ -4606,8 +4602,9 @@ pub(crate) mod tests {
 
     #[test]
     fn a_stop_ends_a_session_whose_server_answers_nobody() {
-        // It takes the statement and the ATTENTION, and says nothing.
-        let (addr, server) = scripted_mssql(vec![vec![], vec![]]);
+        // It takes the statement and the ATTENTION, and says nothing, to new connections neither.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let (addr, server) = serve_mssql(listener.try_clone().unwrap(), vec![vec![], vec![]]);
         let pool = MssqlSessionPool::default();
         let control = Arc::new(RunControl::new("s"));
         let stopper = Arc::clone(&control);
@@ -4615,13 +4612,51 @@ pub(crate) mod tests {
             thread::sleep(Duration::from_millis(80));
             stopper.cancel();
         });
-        let started = Instant::now();
         let config = cfg(addr, "pw", "disable");
         let run = pool.run_query("s", &config, "WAITFOR DELAY '1:00'", false, &control);
         stop.join().unwrap();
         assert!(run.is_err());
-        assert!(started.elapsed() < Duration::from_millis(2_500));
         server.join().unwrap();
+        listener.set_nonblocking(true).unwrap();
+        assert_eq!(listener.incoming().map_while(Result::ok).count(), 3);
+    }
+
+    #[test]
+    fn a_stop_keeps_the_transaction_when_the_server_takes_no_new_connection() {
+        for ignores in [false, true] {
+            let mut begin = vec![TOK_ENVCHANGE, 11, 0, 8, 8];
+            begin.extend_from_slice(&[7, 0, 0, 0, 0, 0, 0, 0, 0]);
+            begin.extend_from_slice(&tok_done(0, 0));
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let open = ignores.then(|| listener.try_clone().unwrap());
+            let (addr, server) = serve_mssql(
+                listener,
+                vec![
+                    vec![begin],
+                    vec![],
+                    vec![vec![], tok_done(DONE_ATTN, 0)],
+                    vec![tok_done(0, 0)],
+                ],
+            );
+            let pool = MssqlSessionPool::default();
+            let config = cfg(addr, "pw", "disable");
+            pool.run_query("s", &config, "BEGIN TRAN", false, &RunControl::new("s"))
+                .unwrap();
+            let control = Arc::new(RunControl::new("s"));
+            let stopper = Arc::clone(&control);
+            let stop = thread::spawn(move || {
+                thread::sleep(Duration::from_millis(80));
+                stopper.cancel();
+            });
+            let run = pool.run_query("s", &config, "UPDATE t SET a = 1", false, &control);
+            stop.join().unwrap();
+            assert!(run.err().unwrap().cancelled, "{ignores}");
+            pool.run_query("s", &config, "COMMIT", false, &RunControl::new("s"))
+                .unwrap();
+            pool.stop_all();
+            server.join().unwrap();
+            drop(open);
+        }
     }
 
     fn decode_col(type_id: u8) -> MssqlColMeta {

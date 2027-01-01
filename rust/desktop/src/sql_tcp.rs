@@ -202,32 +202,56 @@ mod tests {
     }
 
     #[test]
-    fn a_wait_ends_at_its_limit_and_loses_nothing() {
+    fn a_wait_ends_after_its_limit() {
+        let (mut socket, peer) = pair();
+        let limit = Duration::from_millis(120);
+        socket.set_timeout(Some(limit));
+        let started = Instant::now();
+        let waited = socket.read(&mut [0; 8]).unwrap_err().kind();
+        let took = started.elapsed();
+        assert_eq!(waited, io::ErrorKind::TimedOut);
+        // How late it is depends on the system.
+        assert!(took >= limit && took < Duration::from_secs(3), "{took:?}");
+        drop(peer);
+        assert_eq!(socket.read(&mut [0; 8]).unwrap(), 0);
+    }
+
+    #[test]
+    fn a_wait_that_ends_loses_no_byte() {
         let (mut socket, mut peer) = pair();
         socket.set_timeout(Some(Duration::from_millis(20)));
-        let sent: Vec<u8> = (0..40_000_u32).map(|n| n as u8).collect();
+        let sent: Vec<u8> = (0..30_000_u32).map(|n| (n / 7) as u8).collect();
         let bytes = sent.clone();
+        let (timed_out, go_on) = mpsc::channel();
         let sender = thread::spawn(move || {
-            for (n, part) in bytes.chunks(997).enumerate() {
-                peer.write_all(part).unwrap();
-                thread::sleep(Duration::from_millis(if n % 4 == 0 { 30 } else { 0 }));
+            for part in bytes.chunks(5_000) {
+                // Only after a wait, however long this system makes one last.
+                go_on.recv_timeout(Duration::from_secs(10)).unwrap();
+                for piece in part.chunks(997) {
+                    peer.write_all(piece).unwrap();
+                    thread::sleep(Duration::from_millis(7));
+                }
             }
             peer
         });
-        let (mut got, mut waits) = (Vec::new(), 0);
+        let (mut got, mut asked) = (Vec::new(), 0);
         while got.len() < sent.len() {
-            let mut part = [0; 300];
-            match socket.read(&mut part) {
-                Ok(n) => got.extend_from_slice(&part[..n]),
+            let mut piece = [0; 300];
+            match socket.read(&mut piece) {
+                Ok(0) => break,
+                Ok(n) => got.extend_from_slice(&piece[..n]),
                 Err(err) => {
                     assert_eq!(err.kind(), io::ErrorKind::TimedOut);
-                    waits += 1;
+                    if got.len() == asked {
+                        asked += 5_000;
+                        timed_out.send(()).unwrap();
+                    }
                 }
             }
         }
-        assert!(waits > 0 && got == sent);
-        drop(sender.join().unwrap());
-        assert_eq!(socket.read(&mut [0; 8]).unwrap(), 0);
+        sender.join().unwrap();
+        let differs = got.iter().zip(&sent).position(|(a, b)| a != b);
+        assert_eq!((got.len(), differs), (sent.len(), None));
     }
 
     #[test]

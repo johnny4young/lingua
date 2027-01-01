@@ -28,7 +28,7 @@ use crate::sql_http_tls::{self, PinnedTls};
 use crate::sql_socket::{
     Access, Asked, CLOSE_TIMEOUT, ServerRows, SessionPool, SignIn, SocketClient, SocketConfig,
     SocketStream, Started, classify_io_error, commit_error, driver_to_edit_err, edit_time_left,
-    parse_host_for_tls, sign_in, skip_bytes,
+    parse_host_for_tls, probe_server, sign_in, skip_bytes, wait_while_alive,
 };
 use crate::sql_tcp::Socket;
 
@@ -38,6 +38,10 @@ const FIRST_BATCH_ROWS: u32 = 50;
 const MAX_BATCH_ROWS: u32 = 500;
 /// What a batch should weigh, and how much of the first one is read before its rows are shown.
 const BATCH_BYTES: usize = 4 * 1024 * 1024;
+/// Length 8, then the magic number 80877103.
+const SSL_REQUEST: [u8; 8] = [0, 0, 0, 8, 0x04, 0xd2, 0x16, 0x2f];
+/// How long a batch that nobody reads may take to end inside the user's transaction.
+const BATCH_LIMIT: Duration = Duration::from_mins(30);
 const CANCEL_TIMEOUT: Duration = Duration::from_secs(3);
 /// Stands for a row that was too large to keep; no server message has this type.
 const SKIPPED_ROW: u8 = 0;
@@ -675,7 +679,12 @@ impl PgClient {
         }
     }
 
-    fn start_portal(&mut self, sql: &str, access: Access) -> Result<PortalStart, SqlDriverError> {
+    fn start_portal(
+        &mut self,
+        sql: &str,
+        access: Access,
+        config: &SocketConfig,
+    ) -> Result<PortalStart, SqlDriverError> {
         if sql.contains('\0') {
             return Err(SqlDriverError::sql(
                 "SQL statement cannot contain NUL bytes.",
@@ -733,6 +742,7 @@ impl PgClient {
                             in_batch: tag != b's',
                             weight,
                             access,
+                            config: Box::new(config.clone()),
                         },
                     });
                 }
@@ -923,8 +933,7 @@ fn request_tls(
     mut tcp: Socket,
     tls: &PinnedTls,
 ) -> Result<Result<SocketStream, Socket>, SqlDriverError> {
-    // Length 8, then the magic number 80877103.
-    tcp.write_all(&[0, 0, 0, 8, 0x04, 0xd2, 0x16, 0x2f])
+    tcp.write_all(&SSL_REQUEST)
         .and_then(|()| tcp.flush())
         .map_err(|e| SqlDriverError::connect("tls", "unreachable", e.to_string()))?;
     let mut reply = [0u8; 1];
@@ -1065,6 +1074,7 @@ struct PgPortalRows {
     in_batch: bool,
     weight: RowWeight,
     access: Access,
+    config: Box<SocketConfig>,
 }
 
 impl ServerRows<PgClient> for PgPortalRows {
@@ -1103,9 +1113,37 @@ impl ServerRows<PgClient> for PgPortalRows {
     }
 
     fn close(&mut self, client: &mut PgClient) {
-        // Nobody saw this result to its end, so a confirmed write is not committed either. What is
-        // left of a batch comes before the answer to the close.
+        // What is left of a batch comes before the answer to the close.
+        if self.in_batch && self.access == Access::ReadWrite && client.in_transaction() {
+            // A cancel would undo the user's transaction, so the batch has to end by itself.
+            client.set_io_timeout(None);
+            let (sock, addr) = (client.stream().sock().closer(), client.peer_addr);
+            wait_while_alive(
+                sock,
+                BATCH_LIMIT,
+                move || {
+                    probe_server(addr, CANCEL_TIMEOUT, |sock| {
+                        sock.write_all(&SSL_REQUEST)
+                            .and_then(|()| sock.read_exact(&mut [0]))
+                            .map_err(|err| classify_io_error(&err))
+                    })
+                },
+                || {
+                    let _ = client.close_portal();
+                },
+            );
+            return;
+        }
+        if self.in_batch {
+            let asked = client.canceller(&self.config)();
+            if matches!(asked, Asked::Silent | Asked::Unconfirmed) {
+                // It could still end the next statement of this session.
+                client.healthy = false;
+                return;
+            }
+        }
         let closed = client.close_portal();
+        // Nobody saw this result to its end, so a confirmed write is not committed either.
         let _ = client.end_access(self.access, true);
         debug_assert!(closed.is_ok() || !client.healthy);
     }
@@ -1124,10 +1162,13 @@ impl SessionPool<PgClient> {
         host_read_write: bool,
         control: &RunControl,
     ) -> Result<HttpQueryResult, SqlDriverError> {
-        control.describe("postgres", sql);
+        let access = Access::of(config, host_read_write);
+        if access == Access::ReadWrite {
+            // The others run in one transaction, which a stop undoes whole.
+            control.describe("postgres", sql);
+        }
         self.run(session_id, config, control, |client| {
-            let access = Access::of(config, host_read_write);
-            Ok(match client.start_portal(sql, access)? {
+            Ok(match client.start_portal(sql, access, config)? {
                 PortalStart::Finished {
                     columns,
                     rows,
@@ -2582,9 +2623,10 @@ pub(crate) mod tests {
             write_pg_frame(&mut s, b'Z', b"I");
             assert_eq!(read_pg_tagged(&mut s).0, b'X');
         });
-        let mut c = PgClient::connect(&base_config(addr, None, "disable")).unwrap();
+        let config = base_config(addr, None, "disable");
+        let mut c = PgClient::connect(&config).unwrap();
         let err = c
-            .start_portal("COPY t FROM STDIN", Access::ReadWrite)
+            .start_portal("COPY t FROM STDIN", Access::ReadWrite, &config)
             .err()
             .unwrap();
         assert!(err.message.contains("COPY aborted"), "{}", err.message);
@@ -2860,9 +2902,10 @@ pub(crate) mod tests {
             write_pg_frame(sock, b'Z', b"I");
             assert_eq!(read_pg_tagged(sock).0, b'X');
         });
-        let mut client = PgClient::connect(&base_config(addr, None, "disable")).unwrap();
+        let config = base_config(addr, None, "disable");
+        let mut client = PgClient::connect(&config).unwrap();
         let err = client
-            .start_portal("INSERT INTO t VALUES (1)", Access::ReadWrite)
+            .start_portal("INSERT INTO t VALUES (1)", Access::ReadWrite, &config)
             .err();
         assert!(err.unwrap().message.contains("violates foreign key"));
         assert!(client.healthy);
@@ -3019,6 +3062,142 @@ pub(crate) mod tests {
         assert_eq!(next.unwrap(), [json!({ "n": "next" })]);
         pool.stop_all();
         server.join().unwrap();
+    }
+
+    /// Like `scripted_pg`, and passes on the cancels that come on other connections.
+    fn cancellable_pg(
+        script: impl FnOnce(&mut TcpStream, &mpsc::Receiver<()>) + Send + 'static,
+    ) -> (SocketAddr, std::thread::JoinHandle<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = thread::spawn(move || {
+            let (mut sock, _) = listener.accept().unwrap();
+            read_pg_startup(&mut sock);
+            write_pg_frame(&mut sock, b'R', &0_i32.to_be_bytes());
+            write_pg_frame(&mut sock, b'K', &[0, 0, 0, 7, 0, 0, 0, 9]);
+            write_pg_frame(&mut sock, b'Z', b"I");
+            let (cancel, cancels) = mpsc::channel();
+            thread::spawn(move || {
+                for mut side in listener.incoming().map_while(Result::ok) {
+                    let mut start = [0; 8];
+                    side.read_exact(&mut start).unwrap();
+                    if start == SSL_REQUEST {
+                        side.write_all(b"N").unwrap();
+                    } else if cancel.send(()).is_err() {
+                        return;
+                    }
+                }
+            });
+            script(&mut sock, &cancels);
+        });
+        (addr, server)
+    }
+
+    #[test]
+    fn a_result_left_inside_a_slow_batch_keeps_the_session_and_the_transaction() {
+        for in_transaction in [true, false] {
+            let (addr, server) = cancellable_pg(move |sock, cancels| {
+                let status = if in_transaction { b"T" } else { b"I" };
+                if in_transaction {
+                    wait_for(sock, b'H');
+                    write_pg_frame(sock, b'C', b"BEGIN\0");
+                    wait_for(sock, b'S');
+                    write_pg_frame(sock, b'Z', status);
+                }
+                wait_for(sock, b'H');
+                one_text_column(sock);
+                let wide = text_row(&vec![b'x'; BATCH_BYTES * 2 / 3]);
+                write_pg_frame(sock, b'D', &wide);
+                write_pg_frame(sock, b'D', &wide);
+                if in_transaction {
+                    // A cancel would undo the transaction.
+                    let slow = CLOSE_TIMEOUT + Duration::from_millis(500);
+                    assert!(cancels.recv_timeout(slow).is_err());
+                    write_pg_frame(sock, b's', &[]);
+                } else {
+                    cancels.recv_timeout(Duration::from_secs(4)).unwrap();
+                    let ended = pg_err_payload("ERROR", "57014", "canceling statement");
+                    write_pg_frame(sock, b'E', &ended);
+                }
+                wait_for(sock, b'S');
+                write_pg_frame(sock, b'Z', status);
+                wait_for(sock, b'H');
+                one_text_column(sock);
+                write_pg_frame(sock, b'D', &text_row(b"next"));
+                write_pg_frame(sock, b'C', b"SELECT 1\0");
+                wait_for(sock, b'S');
+                write_pg_frame(sock, b'Z', status);
+                wait_for(sock, b'X');
+            });
+            let pool = PgSessionPool::default();
+            let config = base_config(addr, None, "disable");
+            if in_transaction {
+                run_rows(&pool, &config, "BEGIN", (false, false)).unwrap();
+            }
+            let control = RunControl::new("c");
+            let left = pool.run_query("c", &config, "SELECT n", false, &control);
+            let mut rows = left.unwrap().rows;
+            rows.next().unwrap().unwrap();
+            // As when the next statement closes the result that is still open.
+            control.cancel();
+            thread::scope(|scope| {
+                let (closing, closes) = mpsc::channel();
+                scope.spawn(move || {
+                    closing.send(()).unwrap();
+                    drop(rows);
+                });
+                closes.recv().unwrap();
+                let next = run_rows(&pool, &config, "SELECT n", (false, false));
+                assert_eq!(next, Ok(vec![json!({ "n": "next" })]), "{in_transaction}");
+            });
+            pool.stop_all();
+            server.join().unwrap();
+        }
+    }
+
+    #[test]
+    fn a_stopped_block_is_saved_in_parts_only_when_it_can_commit() {
+        for confirmed in [true, false] {
+            let (addr, server) = cancellable_pg(move |sock, cancels| {
+                if confirmed {
+                    let read_only = "SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY";
+                    answer_simple(sock, read_only, "SET", b'I');
+                    answer_simple(sock, "BEGIN READ WRITE", "BEGIN", b'T');
+                }
+                wait_for(sock, b'H');
+                cancels.recv_timeout(Duration::from_secs(4)).unwrap();
+                let ended = pg_err_payload("ERROR", "57014", "canceling statement");
+                write_pg_frame(sock, b'E', &ended);
+                wait_for(sock, b'S');
+                write_pg_frame(sock, b'Z', if confirmed { b"E" } else { b"I" });
+                if confirmed {
+                    answer_simple(sock, "ROLLBACK", "ROLLBACK", b'I');
+                }
+                while read_pg_tagged(sock).0 != b'X' {
+                    write_pg_frame(sock, b'Z', b"I");
+                }
+            });
+            let mut config = base_config(addr, None, "disable");
+            config.read_only = confirmed;
+            let control = Arc::new(RunControl::new("c"));
+            control.set_writes(true);
+            let stopper = Arc::clone(&control);
+            let stop = thread::spawn(move || {
+                while !stopper.was_sent() {
+                    thread::sleep(Duration::from_millis(2));
+                }
+                thread::sleep(Duration::from_millis(50));
+                stopper.cancel();
+            });
+            let pool = PgSessionPool::default();
+            let run = pool.run_query("c", &config, "DO $$ BEGIN END $$", confirmed, &control);
+            stop.join().unwrap();
+            let err = control.failure(run.err().unwrap());
+            assert_eq!(err.cancelled, confirmed, "{}", err.message);
+            assert_eq!(err.message.contains("may or may not be saved"), !confirmed);
+            pool.stop_all();
+            server.join().unwrap();
+        }
     }
 
     #[test]
