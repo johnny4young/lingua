@@ -7,6 +7,7 @@
 //! TCP port is ever opened for another process to reach.
 
 use std::collections::{HashMap, VecDeque};
+#[cfg(unix)]
 use std::env;
 use std::fs;
 use std::io::{self, Read, Write};
