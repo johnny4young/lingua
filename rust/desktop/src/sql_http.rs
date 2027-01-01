@@ -359,7 +359,7 @@ fn percent_encode_component(raw: &str) -> String {
     out
 }
 
-fn row_object(names: &[String], values: Vec<Value>) -> Value {
+pub(crate) fn row_object(names: &[String], values: Vec<Value>) -> Value {
     let mut map = Map::with_capacity(names.len());
     for (idx, name) in names.iter().enumerate() {
         map.insert(
@@ -372,7 +372,7 @@ fn row_object(names: &[String], values: Vec<Value>) -> Value {
 
 pub type HttpRows = Box<dyn Iterator<Item = Result<Value, SqlDriverError>> + Send>;
 
-/// Result returned by any HTTP SQL engine `run()` before first-window paging.
+/// Result returned by HTTP and socket SQL engine runs before first-window paging.
 pub struct HttpQueryResult {
     pub columns: Vec<Value>,
     pub rows: HttpRows,
@@ -1439,8 +1439,8 @@ pub fn explain_row_estimate(plan: Option<&Value>) -> Option<u64> {
         .and_then(|v| v.as_u64().or_else(|| v.as_f64().map(|f| f.max(0.0) as u64)))
 }
 
-fn neon_cell(val: Option<&Value>, oid: u32) -> Value {
-    let Some(s) = val.and_then(Value::as_str) else {
+pub(crate) fn postgres_text_cell(val: Option<&str>, oid: u32) -> Value {
+    let Some(s) = val else {
         return Value::Null;
     };
     if oid == 16 {
@@ -1458,13 +1458,41 @@ fn neon_cell(val: Option<&Value>, oid: u32) -> Value {
         }
         return Value::String(s.to_string());
     }
-    if oid == 17
-        && let Some(hex) = s.strip_prefix("\\x")
-        && let Some(bytes) = decode_hex(hex)
-    {
-        return Value::String(base64_encode(&bytes));
+    if oid == 17 {
+        let bytes = match s.strip_prefix("\\x") {
+            Some(hex) => decode_hex(hex),
+            None => decode_bytea_escape(s),
+        };
+        if let Some(bytes) = bytes {
+            return Value::String(base64_encode(&bytes));
+        }
     }
     Value::String(s.to_string())
+}
+
+fn neon_cell(val: Option<&Value>, oid: u32) -> Value {
+    postgres_text_cell(val.and_then(Value::as_str), oid)
+}
+
+/// `bytea_output = 'escape'`: a backslash is doubled, and other bytes may be three octal digits.
+fn decode_bytea_escape(text: &str) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(text.len());
+    let mut rest = text.as_bytes();
+    while let Some((&byte, after)) = rest.split_first() {
+        rest = after;
+        if byte != b'\\' {
+            out.push(byte);
+        } else if let Some(after) = rest.strip_prefix(b"\\") {
+            out.push(byte);
+            rest = after;
+        } else {
+            let (digits, after) = rest.split_at_checked(3)?;
+            let digits = std::str::from_utf8(digits).ok()?;
+            out.push(u8::from_str_radix(digits, 8).ok()?);
+            rest = after;
+        }
+    }
+    Some(out)
 }
 
 fn decode_hex(hex: &str) -> Option<Vec<u8>> {

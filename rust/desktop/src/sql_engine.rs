@@ -19,6 +19,7 @@ use serde_json::{Map, Number, Value, json};
 
 use crate::fs_ops::base64_encode;
 use crate::sql_ops::utf16_len;
+use crate::sql_socket::STOP_ANSWER;
 
 pub const MAX_QUERY_BYTES: usize = 256 * 1024;
 pub const MAX_QUERY_TIMEOUT_MS: u64 = 5 * 60 * 1000;
@@ -62,6 +63,8 @@ pub struct SqlDriverError {
     pub fix: Option<&'static str>,
     pub cancelled: bool,
     pub timed_out: bool,
+    /// The message already says what became of a write.
+    pub explained: bool,
 }
 
 impl SqlDriverError {
@@ -72,6 +75,7 @@ impl SqlDriverError {
             fix: None,
             cancelled: false,
             timed_out: false,
+            explained: false,
         }
     }
 
@@ -82,6 +86,7 @@ impl SqlDriverError {
             fix: Some(fix),
             cancelled: false,
             timed_out: false,
+            explained: false,
         }
     }
 
@@ -92,6 +97,7 @@ impl SqlDriverError {
             fix: Some(fix),
             cancelled: false,
             timed_out: false,
+            explained: false,
         }
     }
 
@@ -102,6 +108,7 @@ impl SqlDriverError {
             fix: None,
             cancelled: true,
             timed_out: false,
+            explained: false,
         }
     }
 
@@ -112,6 +119,7 @@ impl SqlDriverError {
             fix: None,
             cancelled: false,
             timed_out: true,
+            explained: false,
         }
     }
 }
@@ -192,8 +200,8 @@ impl From<rusqlite::Error> for SqlEditError {
 
 // ------------------------------------------------------------- SqlDriver
 
-/// Abstraction implemented by each database engine (SQLite here; remote
-/// drivers in follow-up slices plug directly into this contract).
+/// Abstraction implemented by SQLite here; HTTP and socket engines dispatch
+/// through their own pools and clients.
 pub trait SqlDriver: Send + Sync {
     fn version(&self) -> Result<String, SqlDriverError>;
     fn introspect(
@@ -423,6 +431,129 @@ const TSQL_STATEMENT_KEYWORDS: &[&str] = &[
 pub fn is_write_sql_statement_on(engine: &str, sql: &str) -> bool {
     let read = as_server_reads(sql, engine);
     writes_as_read(engine, sql) || (read != sql && writes_as_read(engine, &read))
+}
+
+/// True for a MySQL statement that may create a session temporary table (or call/execute one).
+pub fn may_create_mysql_temporary_table(sql: &str) -> bool {
+    if sql.contains("/*!") || sql.contains("/*M!") {
+        return true;
+    }
+    let text = as_server_reads(sql, "mysql");
+    const MYSQL_DIALECTS: [Dialect; 3] = [
+        Dialect {
+            escapes: "'\"",
+            dash_needs_space: true,
+            clickhouse: false,
+        },
+        Dialect {
+            escapes: "'",
+            dash_needs_space: true,
+            clickhouse: false,
+        },
+        Dialect {
+            escapes: "",
+            dash_needs_space: true,
+            clickhouse: false,
+        },
+    ];
+    MYSQL_DIALECTS.iter().any(|dialect| {
+        let (code, _, unclosed) = dialect_scan(&text, dialect);
+        if unclosed {
+            return false;
+        }
+        let words = ascii_words(&code);
+        let Some(first) = words.first() else {
+            return false;
+        };
+        if matches!(
+            first.as_str(),
+            "select" | "with" | "insert" | "update" | "delete" | "replace"
+        ) {
+            return false;
+        }
+        words
+            .iter()
+            .any(|w| matches!(w.as_str(), "temporary" | "call" | "execute"))
+    })
+}
+
+/// True for a single query or DML statement EXPLAIN can plan without running it.
+/// Refuses MySQL executable comments anywhere and any leading comment before the keyword.
+pub fn is_estimable_sql_statement(engine: &str, sql: &str) -> bool {
+    let check = |s: &str| {
+        if s.contains("/*!") || s.contains("/*M!") {
+            return false;
+        }
+        let trimmed = s.trim_start();
+        if !starts_with_estimable_keyword(trimmed) {
+            return false;
+        }
+        match engine {
+            "sqlite" | "libsql" | "d1" => strip_sqlite_code(s).1 == 1,
+            "mysql" => {
+                const MYSQL_DIALECTS: [Dialect; 3] = [
+                    Dialect {
+                        escapes: "'\"",
+                        dash_needs_space: true,
+                        clickhouse: false,
+                    },
+                    Dialect {
+                        escapes: "'",
+                        dash_needs_space: true,
+                        clickhouse: false,
+                    },
+                    Dialect {
+                        escapes: "",
+                        dash_needs_space: true,
+                        clickhouse: false,
+                    },
+                ];
+                MYSQL_DIALECTS.iter().all(|dialect| {
+                    let (_, statements, unclosed) = dialect_scan(s, dialect);
+                    !unclosed && statements == 1
+                })
+            }
+            "sqlserver" => {
+                let Some(code) = tsql_code(s) else {
+                    return false;
+                };
+                let body = code.trim().trim_end_matches(';').trim();
+                !body.is_empty() && !body.contains(';')
+            }
+            "clickhouse" => {
+                let dialect = Dialect {
+                    escapes: "'\"`",
+                    dash_needs_space: false,
+                    clickhouse: true,
+                };
+                let (_, statements, unclosed) = dialect_scan(s, &dialect);
+                !unclosed && statements == 1
+            }
+            _ => {
+                let (_, statements, unclosed) = strip_generic_sql_code(s);
+                !unclosed && statements == 1
+            }
+        }
+    };
+    let read = as_server_reads(sql, engine);
+    check(sql) && (read == sql || check(&read))
+}
+
+fn starts_with_estimable_keyword(trimmed: &str) -> bool {
+    const LEADS: [&str; 9] = [
+        "select", "with", "values", "table", "insert", "update", "delete", "merge", "replace",
+    ];
+    LEADS.iter().any(|kw| {
+        if trimmed.len() < kw.len()
+            || !trimmed.as_bytes()[..kw.len()].eq_ignore_ascii_case(kw.as_bytes())
+        {
+            return false;
+        }
+        match trimmed.as_bytes().get(kw.len()) {
+            None => true,
+            Some(&b) => !(b.is_ascii_alphanumeric() || b == b'_' || b == b'$'),
+        }
+    })
 }
 
 fn as_server_reads(sql: &str, engine: &str) -> String {
@@ -745,6 +876,133 @@ fn is_sqlserver_read_batch(sql: &str) -> bool {
         && !words
             .iter()
             .any(|w| TSQL_STATEMENT_KEYWORDS.contains(&w.as_str()))
+}
+
+/// True when part of `sql` can be saved before a stop ends the rest: a procedure, or a SQL Server
+/// batch with another statement after one that writes.
+pub(crate) fn can_be_saved_in_parts(engine: &str, sql: &str) -> bool {
+    let first_is = |code: String, words: &[&str]| {
+        let first = ascii_words(&code).into_iter().next();
+        // MySQL runs what is inside /*! */.
+        first.map_or(sql.contains("/*!"), |first| words.contains(&first.as_str()))
+    };
+    match engine {
+        "postgres" => first_is(strip_generic_sql_code(sql).0, &["call", "do"]),
+        "mysql" => {
+            let dialect = Dialect {
+                escapes: "'\"",
+                dash_needs_space: true,
+                clickhouse: false,
+            };
+            // BEGIN NOT ATOMIC is a MariaDB block.
+            first_is(dialect_scan(sql, &dialect).0, &["call", "execute", "begin"])
+        }
+        _ => tsql_code(sql).is_some_and(|code| is_tsql_saved_in_parts(&code)),
+    }
+}
+
+fn is_tsql_saved_in_parts(code: &str) -> bool {
+    const WRITES: [&str; 11] = [
+        "insert", "update", "delete", "merge", "truncate", "create", "alter", "drop", "commit",
+        "restore", "bulk",
+    ];
+    const READS: [&str; 16] = [
+        "select",
+        "with",
+        "declare",
+        "set",
+        "use",
+        "print",
+        "waitfor",
+        "if",
+        "while",
+        "begin",
+        "rollback",
+        "save",
+        "backup",
+        "dbcc",
+        "raiserror",
+        "throw",
+    ];
+    let mut depth = 0_i32;
+    let mut words = Vec::new();
+    for piece in code.split_inclusive(|c: char| !(c.is_ascii_alphanumeric() || "_@#$".contains(c)))
+    {
+        let end = piece.find(|c: char| !(c.is_ascii_alphanumeric() || "_@#$".contains(c)));
+        let (word, mark) = piece.split_at(end.unwrap_or(piece.len()));
+        // What is in parentheses never starts a statement.
+        if depth == 0 && !word.is_empty() {
+            words.push(word.to_ascii_lowercase());
+        }
+        match mark {
+            "(" => depth += 1,
+            ")" => depth -= 1,
+            ";" if depth == 0 => words.push(";".into()),
+            _ => {}
+        }
+    }
+    let at = |i: usize| words.get(i).map_or("", String::as_str);
+    let Some(first) = words.iter().find(|word| *word != ";") else {
+        return false;
+    };
+    let defines =
+        |word: &str| matches!(word, "proc" | "procedure" | "function" | "trigger" | "view");
+    if matches!(first.as_str(), "create" | "alter") && words.iter().take(4).any(|w| defines(w)) {
+        // Its body is part of the definition.
+        return false;
+    }
+    if matches!(first.as_str(), "grant" | "revoke" | "deny") {
+        return false;
+    }
+    if !WRITES.contains(&first.as_str()) && !READS.contains(&first.as_str()) {
+        // EXEC, or a procedure called by its bare name.
+        return true;
+    }
+    let (mut wrote, mut lead, mut has_main) = (false, "", false);
+    for i in 0..words.len() {
+        let (word, before, after) = (at(i), if i == 0 { ";" } else { at(i - 1) }, at(i + 1));
+        let continues = match word {
+            // The query or the write that belongs to the WITH or the INSERT before it.
+            "select" => {
+                lead == "with"
+                    || (lead == "insert" && !has_main)
+                    || matches!(before, "union" | "all" | "except" | "intersect")
+            }
+            "insert" | "update" | "delete" | "merge" => {
+                lead == "with" || matches!(before, "then" | "on")
+            }
+            "values" => {
+                has_main = true;
+                continue;
+            }
+            "into" if lead == "select" => {
+                wrote = true;
+                continue;
+            }
+            "alter" | "drop" => {
+                before == "or" || (lead == "alter" && matches!(after, "column" | "constraint"))
+            }
+            "if" => after == "exists" && matches!(lead, "drop" | "alter"),
+            "with" | "set" | "use" if before != ";" => continue,
+            "while" | "exec" | "execute" | "goto" => return true,
+            _ if WRITES.contains(&word) || READS.contains(&word) => false,
+            _ => continue,
+        };
+        if continues {
+            if lead == "with" {
+                (lead, wrote) = (word, word != "select");
+            } else {
+                has_main |= word == "select";
+            }
+            continue;
+        }
+        if wrote {
+            return true;
+        }
+        (lead, has_main) = (word, false);
+        wrote = WRITES.contains(&word);
+    }
+    false
 }
 
 fn tsql_code(sql: &str) -> Option<String> {
@@ -1971,24 +2229,31 @@ pub struct RunControl {
     cancel_hook: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     cancelled: AtomicBool,
     timed_out: AtomicBool,
+    /// A socket engine sent the statement, so only its server knows how it ends.
+    sent: AtomicBool,
+    writes: AtomicBool,
+    in_parts: AtomicBool,
     settled: Mutex<bool>,
     settled_cv: Condvar,
 }
 
 impl RunControl {
-    fn new(session_id: &str) -> Self {
+    pub(crate) fn new(session_id: &str) -> Self {
         Self {
             session_id: session_id.to_string(),
             interrupt: Mutex::new(None),
             cancel_hook: Mutex::new(None),
             cancelled: AtomicBool::new(false),
             timed_out: AtomicBool::new(false),
+            sent: AtomicBool::new(false),
+            writes: AtomicBool::new(false),
+            in_parts: AtomicBool::new(false),
             settled: Mutex::new(false),
             settled_cv: Condvar::new(),
         }
     }
 
-    fn cancel(&self) {
+    pub(crate) fn cancel(&self) {
         self.stop(&self.cancelled);
         self.settle();
     }
@@ -2047,6 +2312,90 @@ impl RunControl {
             Ok(())
         }
     }
+}
+
+impl RunControl {
+    /// Call before the first byte of the statement, with a cancel hook set that ends its read
+    /// within seconds: from here on a stop waits for the statement's own outcome.
+    pub(crate) fn begin_statement(&self) -> Result<(), SqlDriverError> {
+        // Marked before the check: a stop either prevents the statement or waits for it.
+        self.sent.store(true, Ordering::SeqCst);
+        self.check()
+    }
+
+    /// The run may write, so its rows are one read that ends when the server confirms them.
+    pub(crate) fn writes(&self) -> bool {
+        self.writes.load(Ordering::SeqCst)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_writes(&self, writes: bool) {
+        self.writes.store(writes, Ordering::SeqCst);
+    }
+
+    /// Notes what a stop of this statement can leave behind.
+    pub(crate) fn describe(&self, engine: &str, sql: &str) {
+        let in_parts = can_be_saved_in_parts(engine, sql);
+        self.in_parts.store(in_parts, Ordering::SeqCst);
+    }
+
+    /// True when the run may have saved a part of its work before it was stopped.
+    pub(crate) fn saves_in_parts(&self) -> bool {
+        self.writes() && self.in_parts.load(Ordering::SeqCst)
+    }
+
+    pub(crate) fn was_sent(&self) -> bool {
+        self.sent.load(Ordering::SeqCst)
+    }
+
+    /// Why the run failed, as far as anyone can know it.
+    pub(crate) fn failure(&self, err: SqlDriverError) -> SqlDriverError {
+        let stopped = self.check().err();
+        if !self.was_sent() {
+            // A stop closes the connection, and the request then fails for that reason alone.
+            return stopped.unwrap_or(err);
+        }
+        if err.explained && self.writes() {
+            return err;
+        }
+        if self.writes() && err.step.is_some() {
+            return SqlDriverError::connect(
+                "server",
+                err.fix.unwrap_or("unreachable"),
+                format!(
+                    "The connection ended before the server confirmed this statement, so its changes may or may not be saved. Check the data before you run it again. ({})",
+                    err.message
+                ),
+            );
+        }
+        stopped.unwrap_or(SqlDriverError {
+            cancelled: false,
+            timed_out: false,
+            ..err
+        })
+    }
+
+    /// The answer to a stop that the server needs long for, such as undoing a large write.
+    fn still_ending(&self) -> SqlDriverError {
+        const ENDING: &str = "The statement was stopped, but the server has not finished ending it. This connection can run nothing else until then.";
+        if self.writes() {
+            return SqlDriverError::connect(
+                "server",
+                "unknown",
+                format!(
+                    "{ENDING} Its changes may or may not be saved. Check the data before you run it again."
+                ),
+            );
+        }
+        SqlDriverError {
+            message: ENDING.to_string(),
+            ..self.check().err().unwrap_or_else(SqlDriverError::timed_out)
+        }
+    }
+}
+
+pub(crate) fn is_socket_sql_engine(engine: &str) -> bool {
+    matches!(engine, "postgres" | "mysql" | "sqlserver")
 }
 
 type FileHandle = (Connection, Option<(u64, u64)>);
@@ -2173,6 +2522,10 @@ impl Drop for SessionLease {
 
 struct OpenStreamRun {
     control: Arc<RunControl>,
+    /// Pages being read right now.
+    fetching: usize,
+    /// Ends after those pages, because another run waits for the session.
+    leaving: bool,
     /// The statement changed the database before its first page was ready.
     wrote: bool,
     /// The run left a transaction open, which rolls back if its session is dropped.
@@ -2190,6 +2543,15 @@ impl OpenStreamRun {
     fn abort(self) {
         self.control.cancel();
         let _ = self.cmd_tx.try_send(StreamCommand::Close);
+    }
+
+    /// Lets a page being read arrive first; true when the result can be forgotten now.
+    fn leave_session(&mut self) -> bool {
+        self.leaving = true;
+        if self.cmd_tx.try_send(StreamCommand::Close).is_err() {
+            self.control.cancel();
+        }
+        self.fetching == 0
     }
 }
 
@@ -2296,12 +2658,21 @@ struct HttpFirstPage {
 struct HttpRowPager {
     rows: crate::sql_http::HttpRows,
     pending: Option<Value>,
+    /// Rows kept of a write that returned more than fit in memory.
+    cut_at: Option<usize>,
 }
 
 impl HttpRowPager {
     fn page(&mut self, limit: usize, max_bytes: usize) -> Result<RowPage, SqlDriverError> {
         let mut next_row = || self.rows.next().transpose();
-        read_page(&mut next_row, &mut self.pending, limit, max_bytes)
+        let (rows, bytes, done) = read_page(&mut next_row, &mut self.pending, limit, max_bytes)?;
+        match self.cut_at {
+            // An error, so the rows kept never pass for the whole result.
+            Some(kept) if done && rows.is_empty() => {
+                Err(SqlDriverError::sql(left_out_message(kept)))
+            }
+            cut => Ok((rows, bytes, done && cut.is_none())),
+        }
     }
 
     /// Answers `fetch` until the rows end or the run is closed.
@@ -2377,13 +2748,19 @@ impl SqlRunManager {
     {
         let started = Instant::now();
         run.control.check()?;
+        run.control.writes.store(writes, Ordering::SeqCst);
         // Close any prior open cursor for the same runId or sessionId.
         {
             let mut state = self.state.lock().expect("sql run state mutex");
+            let shares_session = is_socket_sql_engine(engine);
             let closed: Vec<OpenStreamRun> = state
                 .open_runs
                 .extract_if(|id, open| {
-                    *id == run.id || open.control.session_id == run.control.session_id
+                    if *id == run.id {
+                        return true;
+                    }
+                    open.control.session_id == run.control.session_id
+                        && (!shares_session || open.leave_session())
                 })
                 .map(|(_, open)| open)
                 .collect();
@@ -2403,7 +2780,16 @@ impl SqlRunManager {
                 let mut rows = HttpRowPager {
                     rows: answer.rows,
                     pending: None,
+                    cut_at: None,
                 };
+                // The server commits a write when its last row is read, so read them all first.
+                if writes && answer.streamed && control.was_sent() {
+                    let columns = answer.columns.len();
+                    let mut next_row = || rows.rows.next().transpose();
+                    let (kept, cut) = read_written_rows(&mut next_row, columns, MAX_WRITTEN_BYTES)?;
+                    rows.cut_at = cut.then_some(kept.len());
+                    rows.rows = Box::new(kept.into_iter().map(Ok));
+                }
                 let page = rows.page(MAX_RESULT_ROWS, MAX_RESULT_PREVIEW_BYTES)?;
                 let fetch_ms = answer
                     .streamed
@@ -2428,12 +2814,20 @@ impl SqlRunManager {
             }
         });
 
+        let mut stopped_at = None;
         let outcome = loop {
             match page_rx.recv_timeout(SESSION_WAIT_POLL) {
                 Ok(outcome) => break outcome,
                 Err(mpsc::RecvTimeoutError::Timeout) => {
+                    // The stop is read first, so a statement sent since then is waited for.
                     if let Err(stopped) = run.control.check() {
-                        break Err(stopped);
+                        if !run.control.was_sent() {
+                            break Err(stopped);
+                        }
+                        let since = *stopped_at.get_or_insert_with(Instant::now);
+                        if since.elapsed() > STOP_ANSWER {
+                            return Err(run.control.still_ending());
+                        }
                     }
                 }
                 Err(mpsc::RecvTimeoutError::Disconnected) => {
@@ -2444,8 +2838,11 @@ impl SqlRunManager {
             }
         };
         run.control.settle();
-        // A stop closes the connection, and the request then fails for that reason alone.
-        let first = outcome.map_err(|err| run.control.check().err().unwrap_or(err))?;
+        let first = outcome.map_err(|err| run.control.failure(err))?;
+        // Rows of a stopped read are partial news; a statement without rows did take effect.
+        if run.control.was_sent() && !writes && !first.columns.is_empty() {
+            run.control.check()?;
+        }
 
         let (page_rows, _bytes, done) = first.page;
         let has_more = !done;
@@ -2466,16 +2863,30 @@ impl SqlRunManager {
         }
 
         if has_more {
-            let open_run = OpenStreamRun {
+            let mut open_run = OpenStreamRun {
                 control: Arc::clone(&run.control),
+                fetching: 0,
+                leaving: false,
                 wrote: writes,
                 in_transaction: false,
                 cmd_tx,
             };
             let mut state = self.state.lock().expect("sql run state mutex");
             let current = state.take_inflight(&run.id, &run.control);
+            // The session is lent to one run at a time, so one that sent nothing yet waits for it.
+            let awaited = run.control.was_sent()
+                && !writes
+                && state.inflight.values().any(|other| {
+                    other.session_id == run.control.session_id
+                        && !other.was_sent()
+                        && !other.is_stopped()
+                });
             if current && !run.control.is_stopped() {
-                state.open_runs.insert(run.id.clone(), open_run);
+                if awaited {
+                    open_run.leave_session();
+                } else {
+                    state.open_runs.insert(run.id.clone(), open_run);
+                }
             } else {
                 drop(state);
                 let stopped = run.control.check();
@@ -2662,10 +3073,13 @@ impl SqlRunManager {
 
     pub fn fetch(&self, run_id: &str, limit: usize, max_bytes: usize) -> Value {
         let (control, cmd_tx) = {
-            let state = self.state.lock().expect("sql run state mutex");
-            match state.open_runs.get(run_id) {
-                Some(run) => (Arc::clone(&run.control), run.cmd_tx.clone()),
-                None => return closed_sql_result(),
+            let mut state = self.state.lock().expect("sql run state mutex");
+            match state.open_runs.get_mut(run_id) {
+                Some(run) if !run.leaving => {
+                    run.fetching += 1;
+                    (Arc::clone(&run.control), run.cmd_tx.clone())
+                }
+                _ => return closed_sql_result(),
             }
         };
         let (reply_tx, reply_rx) = mpsc::sync_channel(1);
@@ -2676,9 +3090,19 @@ impl SqlRunManager {
                 reply: reply_tx,
             })
             .ok()
-            .and_then(|()| reply_rx.recv().ok())
+            .and_then(|()| receive_page(&reply_rx, &control))
             .unwrap_or_else(closed_sql_result);
-        if page["done"] == true {
+        let mut state = self.state.lock().expect("sql run state mutex");
+        let left = state
+            .open_runs
+            .get_mut(run_id)
+            .filter(|run| Arc::ptr_eq(&run.control, &control))
+            .is_some_and(|run| {
+                run.fetching -= 1;
+                run.leaving && run.fetching == 0
+            });
+        drop(state);
+        if left || page["done"] == true {
             self.remove_open_run_if_same(run_id, &control);
         }
         page
@@ -2798,6 +3222,24 @@ fn run_sqlite_worker(
     }
 }
 
+/// A page, or `None` when it was stopped and the server takes long to end it.
+fn receive_page(pages: &mpsc::Receiver<Value>, control: &RunControl) -> Option<Value> {
+    let mut stopped_at = None;
+    loop {
+        match pages.recv_timeout(SESSION_WAIT_POLL) {
+            Ok(page) => return Some(page),
+            Err(mpsc::RecvTimeoutError::Disconnected) => return None,
+            Err(mpsc::RecvTimeoutError::Timeout) if control.is_stopped() => {
+                let since = *stopped_at.get_or_insert_with(Instant::now);
+                if since.elapsed() > STOP_ANSWER {
+                    return None;
+                }
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+        }
+    }
+}
+
 /// Replies with the first page, then serves `sql-db:fetch` pages until the
 /// result is exhausted, closed or cancelled.
 fn serve_sqlite_run(
@@ -2876,7 +3318,11 @@ fn serve_sqlite_run(
     let mut rows_iter = stmt.query([]).map_err(failed)?;
     // A write commits with its last row, so read them all before reporting any.
     let (written, cut) = if writes {
-        read_written_rows(&mut rows_iter, &col_names, MAX_WRITTEN_BYTES).map_err(failed)?
+        let mut next_row = || {
+            let row = rows_iter.next()?;
+            Ok(row.map(|row| sqlite_row_to_json(row, &col_names)))
+        };
+        read_written_rows(&mut next_row, col_names.len(), MAX_WRITTEN_BYTES).map_err(failed)?
     } else {
         (Vec::new(), false)
     };
@@ -2931,6 +3377,8 @@ fn serve_sqlite_run(
     let (cmd_tx, cmd_rx) = mpsc::sync_channel::<StreamCommand>(4);
     let open_run = OpenStreamRun {
         control: Arc::clone(control),
+        fetching: 0,
+        leaving: false,
         wrote: writes,
         in_transaction,
         cmd_tx,
@@ -2960,9 +3408,7 @@ fn serve_sqlite_run(
                             "rows": [],
                             "done": true,
                             "bytes": 0,
-                            "errorMessage": format!(
-                                "The statement ran in full, but only its first {kept} rows were kept."
-                            ),
+                            "errorMessage": left_out_message(kept),
                         }));
                         break;
                     }
@@ -3010,23 +3456,26 @@ fn sqlite_row_to_json(row: &rusqlite::Row<'_>, col_names: &[String]) -> Value {
     Value::Object(map)
 }
 
+fn left_out_message(kept: usize) -> String {
+    format!("The statement ran in full, but only its first {kept} rows were kept.")
+}
+
 /// Steps a write to its end and keeps its rows while they take up to about
 /// `max_bytes` of memory; true when some were left out.
-fn read_written_rows(
-    rows: &mut rusqlite::Rows<'_>,
-    col_names: &[String],
+fn read_written_rows<E>(
+    next_row: &mut dyn FnMut() -> Result<Option<Value>, E>,
+    columns: usize,
     max_bytes: usize,
-) -> rusqlite::Result<(Vec<Value>, bool)> {
+) -> Result<(Vec<Value>, bool), E> {
     let mut kept = Vec::new();
     let mut bytes = 0usize;
     let mut cut = false;
-    while let Some(row) = rows.next()? {
+    while let Some(row) = next_row()? {
         if cut {
             continue;
         }
-        let row = sqlite_row_to_json(row, col_names);
         let text = serde_json::to_string(&row).map_or(0, |s| s.len());
-        bytes = bytes.saturating_add(text + col_names.len() * CELL_OVERHEAD_BYTES);
+        bytes = bytes.saturating_add(text + columns * CELL_OVERHEAD_BYTES);
         cut = !kept.is_empty() && bytes > max_bytes;
         if !cut {
             kept.push(row);
@@ -3128,6 +3577,69 @@ mod tests {
         let conn = Connection::open(&path).unwrap();
         conn.execute_batch(init_sql).unwrap();
         path
+    }
+
+    #[test]
+    fn only_a_procedure_or_a_batch_that_goes_on_after_a_write_is_saved_in_parts() {
+        for (engine, in_parts, whole) in [
+            (
+                "postgres",
+                vec!["CALL p()", "-- x\nDO $$ BEGIN COMMIT; END $$"],
+                vec![
+                    "INSERT INTO t VALUES ('call p()')",
+                    "UPDATE t SET a = 1",
+                    "",
+                ],
+            ),
+            (
+                "mysql",
+                vec!["/* x */ call p()", "BEGIN NOT ATOMIC SET @a = 1; END"],
+                vec!["INSERT INTO t VALUES (1)", "DELETE FROM t"],
+            ),
+            (
+                "sqlserver",
+                vec![
+                    "EXEC p",
+                    "dbo.p 1",
+                    "[dbo].[p]",
+                    "INSERT INTO t VALUES (1); WAITFOR DELAY '0:01'",
+                    "INSERT INTO t VALUES (1) WAITFOR DELAY '0:01'",
+                    "INSERT INTO t VALUES (1)\nSELECT * FROM t",
+                    "UPDATE t SET a = 1 DELETE FROM t",
+                    "SELECT a INTO b FROM t SELECT 1",
+                    "WITH c AS (SELECT 1 a) DELETE FROM c; SELECT 1",
+                    "WHILE 1 = 1 INSERT INTO t VALUES (1)",
+                    "COMMIT; WAITFOR DELAY '0:01'",
+                    "DECLARE @a int = 1; EXEC p @a",
+                ],
+                vec![
+                    "WAITFOR DELAY '0:01'; INSERT INTO t VALUES (1)",
+                    "SET NOCOUNT ON; UPDATE t SET a = 1",
+                    "INSERT INTO t (a) OUTPUT inserted.a SELECT a FROM u UNION ALL SELECT 1;",
+                    "WITH c AS (SELECT 1 a) INSERT INTO t SELECT a FROM c",
+                    "WITH c AS (SELECT 1 a) UPDATE c SET a = 1",
+                    "INSERT INTO t WITH (TABLOCK) SELECT a FROM u",
+                    "MERGE t USING u ON t.a = u.a WHEN MATCHED THEN UPDATE SET a = 1 WHEN NOT MATCHED THEN INSERT (a) VALUES (1) WHEN NOT MATCHED BY SOURCE THEN DELETE;",
+                    "DELETE FROM t WHERE a IN (SELECT a FROM u) OPTION (RECOMPILE)",
+                    "UPDATE t SET [exec] = 'exec p' -- ; delete",
+                    "CREATE PROCEDURE p AS INSERT INTO t VALUES (1); DELETE FROM t",
+                    "CREATE OR ALTER VIEW v AS SELECT 1 a",
+                    "CREATE TABLE t (a int REFERENCES u ON DELETE CASCADE ON UPDATE SET NULL)",
+                    "ALTER TABLE t ADD CONSTRAINT c FOREIGN KEY (a) REFERENCES u ON DELETE CASCADE",
+                    "ALTER TABLE t DROP COLUMN IF EXISTS a",
+                    "DROP TABLE IF EXISTS t",
+                    "SELECT 1; SELECT 2",
+                    "IF EXISTS (SELECT 1) BEGIN UPDATE t SET a = 1 END",
+                ],
+            ),
+        ] {
+            for sql in in_parts {
+                assert!(can_be_saved_in_parts(engine, sql), "{engine}: {sql}");
+            }
+            for sql in whole {
+                assert!(!can_be_saved_in_parts(engine, sql), "{engine}: {sql}");
+            }
+        }
     }
 
     #[test]
@@ -3461,6 +3973,8 @@ mod tests {
                     control: Arc::clone(&run.control),
                     wrote,
                     in_transaction: false,
+                    fetching: 0,
+                    leaving: false,
                     cmd_tx: mpsc::sync_channel(1).0,
                 }),
                 in_transaction: false,
@@ -3739,6 +4253,101 @@ mod tests {
         assert_eq!(run_http(true).unwrap()["status"], "too-large");
         assert!(run_http(false).unwrap_err().cancelled);
         assert!(mgr.state.lock().unwrap().open_runs.is_empty());
+    }
+
+    /// Runs a statement of a socket engine that is stopped once it was sent.
+    fn stopped_socket_run(
+        writes: bool,
+        columns: Vec<Value>,
+        failure: Option<SqlDriverError>,
+    ) -> Result<Value, SqlDriverError> {
+        let mgr = SqlRunManager::default();
+        let run = mgr.register("r", "c1");
+        let work = move |control: &RunControl| {
+            control.begin_statement()?;
+            control.cancel();
+            thread::sleep(SESSION_WAIT_POLL * 4);
+            match failure {
+                Some(err) => Err(err),
+                None => Ok(crate::sql_http::HttpQueryResult {
+                    columns,
+                    rows: Box::new(std::iter::empty()),
+                    streamed: false,
+                    affected_rows: Some(3),
+                    execute_ms: 0.0,
+                }),
+            }
+        };
+        mgr.execute_http_run(&run, "postgres", writes, 5_000, work)
+    }
+
+    #[test]
+    fn a_stopped_statement_reports_what_really_happened_to_it() {
+        // Finished before the stop reached it.
+        let written = stopped_socket_run(true, Vec::new(), None).unwrap();
+        assert_eq!(written["affectedRows"], 3);
+        assert!(stopped_socket_run(false, Vec::new(), None).is_ok());
+        let columns = vec![json!({ "name": "n", "type": "INTEGER" })];
+        assert!(
+            stopped_socket_run(false, columns, None)
+                .unwrap_err()
+                .cancelled
+        );
+
+        let by_server = || Some(SqlDriverError::sql("canceling statement"));
+        for writes in [true, false] {
+            let err = stopped_socket_run(writes, Vec::new(), by_server()).unwrap_err();
+            assert!(err.cancelled);
+        }
+        let lost = || Some(SqlDriverError::connect("tcp", "unreachable", "reset"));
+        let err = stopped_socket_run(true, Vec::new(), lost()).unwrap_err();
+        assert!(!err.cancelled && err.message.contains("may or may not be saved"));
+        assert!(
+            stopped_socket_run(false, Vec::new(), lost())
+                .unwrap_err()
+                .cancelled
+        );
+    }
+
+    #[test]
+    fn a_server_that_ends_a_statement_by_itself_is_not_a_stop() {
+        let control = RunControl::new("c1");
+        control.writes.store(true, Ordering::SeqCst);
+        control.begin_statement().unwrap();
+        let err = control.failure(SqlDriverError::cancelled("statement timeout"));
+        assert!(!err.cancelled && !err.timed_out);
+        assert_eq!(err.message, "statement timeout");
+        let lost = SqlDriverError::connect("tcp", "unreachable", "reset");
+        let err = control.failure(lost);
+        assert!(err.message.contains("may or may not be saved"));
+        assert!(err.message.ends_with("(reset)"));
+    }
+
+    #[test]
+    fn a_socket_write_is_read_to_its_end_before_its_first_page() {
+        let mgr = SqlRunManager::default();
+        let run = mgr.register("r", "c1");
+        let (done_tx, done) = mpsc::channel();
+        let work = move |control: &RunControl| {
+            control.begin_statement()?;
+            let rows = (0..=MAX_RESULT_ROWS).map(|n| Ok(json!({ "n": n })));
+            let end = std::iter::from_fn(move || {
+                done_tx.send(()).unwrap();
+                None
+            });
+            Ok(crate::sql_http::HttpQueryResult {
+                columns: vec![json!({ "name": "n", "type": "INTEGER" })],
+                rows: Box::new(rows.chain(end)),
+                streamed: true,
+                affected_rows: None,
+                execute_ms: 0.0,
+            })
+        };
+        let answer = mgr
+            .execute_http_run(&run, "postgres", true, 5_000, work)
+            .unwrap();
+        assert_eq!(answer["status"], "too-large");
+        assert!(done.try_recv().is_ok());
     }
 
     #[test]
@@ -4218,5 +4827,74 @@ mod tests {
             "sqlserver",
             "WITH c AS (SELECT 1 AS x) SELECT * FROM c"
         ));
+    }
+
+    #[test]
+    fn estimable_sql_classifier_blocks_analyze_comments_and_multi_statements() {
+        for (engine, sql) in [
+            ("mysql", "ANALYZE SELECT 1"),
+            ("mysql", "/*!80018 ANALYZE*/ DELETE FROM orders"),
+            ("mysql", "/*M!100001 SELECT 1 */"),
+            ("mysql", "/* comment */ DELETE FROM orders"),
+            ("mysql", "-- comment\nDELETE FROM orders"),
+            ("mysql", "DELETE FROM a; DELETE FROM b"),
+            ("mysql", "DROP TABLE orders"),
+            ("postgres", "/* comment */ SELECT 1"),
+            ("postgres", "-- note\nSELECT 1"),
+            ("postgres", "SELECT 1; DELETE FROM orders"),
+            ("postgres", "DROP TABLE orders"),
+            ("sqlserver", "/* nested /* comment */ */ SELECT 1"),
+            ("sqlserver", "SELECT 1; DROP TABLE orders"),
+            ("sqlserver", "EXEC sp_who2"),
+            ("clickhouse", "/* c */ SELECT 1"),
+        ] {
+            assert!(
+                !is_estimable_sql_statement(engine, sql),
+                "expected non-estimable for {engine}: {sql:?}"
+            );
+        }
+
+        for (engine, sql) in [
+            ("mysql", "SELECT 1"),
+            ("mysql", "DELETE FROM orders WHERE id = 1"),
+            ("mysql", "UPDATE orders SET status = 'paid' WHERE id = 1"),
+            ("mysql", "INSERT INTO orders (id) VALUES (1)"),
+            ("mysql", "WITH cte AS (SELECT 1 AS x) SELECT * FROM cte"),
+            ("postgres", "SELECT 1;"),
+            ("postgres", "DELETE FROM orders WHERE id = 1"),
+            ("sqlserver", "DELETE FROM dbo.orders WHERE id = 1"),
+            ("clickhouse", "SELECT count() FROM events"),
+        ] {
+            assert!(
+                is_estimable_sql_statement(engine, sql),
+                "expected estimable for {engine}: {sql:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn mysql_temporary_table_detector_matches_electron_rules() {
+        for sql in [
+            "CREATE TEMPORARY TABLE t (id INT)",
+            "CALL my_proc()",
+            "EXECUTE stmt",
+            "/*!80000 CREATE TEMPORARY TABLE t (id INT) */",
+        ] {
+            assert!(
+                may_create_mysql_temporary_table(sql),
+                "expected true for {sql:?}"
+            );
+        }
+        for sql in [
+            "SELECT 'temporary' AS label",
+            "DELETE FROM temporary_logs WHERE id = 1",
+            "INSERT INTO logs (msg) VALUES ('call me')",
+            "UPDATE logs SET msg = 'execute' WHERE id = 1",
+        ] {
+            assert!(
+                !may_create_mysql_temporary_table(sql),
+                "expected false for {sql:?}"
+            );
+        }
     }
 }

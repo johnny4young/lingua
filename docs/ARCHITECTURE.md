@@ -2379,8 +2379,9 @@ without typing the password again deletes the stored one. `sqlDbService.ts` re-c
 the Free quota against the verified license tier inside the catalog's
 serialized write, caps session-only connections, resolves the host name and
 passes the pinned address with the host name for TLS identity and SNI,
-refuses `verify-ca` without a CA file (except on SQL Server, whose driver
-always checks the name) and half a client certificate before the lookup, the
+refuses `verify-ca` without a CA file (except on SQL Server in Electron, whose `tedious` driver
+always checks the name; `rust/desktop` uses `PinnedTls` and requires a CA file on SQL Server too)
+and half a client certificate before the lookup, the
 keychain read and the tunnel (`sslProblem` in `src/shared/sqlConnections.ts`,
 which the form shares and `check_settings` in `rust/desktop/src/sql_http_tls.rs`
 mirrors, there too before the lookup and the keychain read),
