@@ -25,9 +25,9 @@ use crate::sql_engine::{
 use crate::sql_http::{HttpQueryResult, SslConfig, row_object};
 use crate::sql_http_tls::{self, PinnedTls};
 use crate::sql_socket::{
-    Asked, CLOSE_TIMEOUT, ServerRows, SessionPool, SignIn, SocketClient, SocketConfig,
+    Asked, CLOSE_TIMEOUT, Route, ServerRows, SessionPool, SignIn, SocketClient, SocketConfig,
     SocketStream, Started, StopGate, classify_io_error, commit_error, driver_to_edit_err,
-    edit_time_left, parse_host_for_tls, probe_server_target, sign_in, watch_server,
+    edit_time_left, parse_host_for_tls, probe_server, sign_in, watch_server,
 };
 use crate::sql_tcp::Socket;
 
@@ -261,6 +261,7 @@ enum Step {
 
 pub struct MssqlClient {
     wire: Wire,
+    route: Route,
     encrypted: bool,
     tx_descriptor: u64,
     reply: Reply,
@@ -286,6 +287,7 @@ impl MssqlClient {
         };
 
         let mut tcp = sign_in.connect_config(config)?;
+        let route = Route::of(config, &tcp)?;
         let mut packet_id = 1u8;
 
         // 1. PRELOGIN negotiation (MS-TDS §2.2.6.5).
@@ -380,6 +382,7 @@ impl MssqlClient {
 
         let mut client = Self {
             wire: Wire::new(stream),
+            route,
             encrypted,
             tx_descriptor: 0,
             reply: Reply::default(),
@@ -1033,13 +1036,10 @@ impl SocketClient for MssqlClient {
 
     /// The thread that reads the reply sends the ATTENTION on this session's socket. SQL Server
     /// answers it only once the statement is undone.
-    fn canceller(&self, config: &SocketConfig) -> Box<dyn FnMut() -> Asked + Send> {
-        let peer = self.wire.stream.sock().peer_addr().ok();
-        let tunnel = config.tunnel.clone();
-        let host = config.host.clone();
-        let port = config.port;
+    fn canceller(&self, _config: &SocketConfig) -> Box<dyn FnMut() -> Asked + Send> {
+        let route = self.route.clone();
         watch_server(move || {
-            probe_server_target(peer, tunnel.as_ref(), &host, port, PROBE_TIMEOUT, |sock| {
+            probe_server(&route, PROBE_TIMEOUT, |sock| {
                 let hello = build_prelogin_packet(ENCRYPT_NOT_SUP);
                 write_tds_message(sock, PKT_PRELOGIN, &hello, &mut 1, TDS_PACKET_SIZE)?;
                 read_tds_message_raw(sock).map(|_| ())

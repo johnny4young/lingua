@@ -58,6 +58,29 @@ pub struct SocketConfig {
     pub tunnel: Option<Arc<SshTunnel>>,
 }
 
+/// How to reach the server a session runs on again, even if its name now means another one.
+#[derive(Clone)]
+pub(crate) enum Route {
+    Direct(SocketAddr),
+    Tunnel(Arc<SshTunnel>, String, u16),
+}
+
+impl Route {
+    pub(crate) fn of(config: &SocketConfig, sock: &Socket) -> Result<Self, SqlDriverError> {
+        match &config.tunnel {
+            Some(tunnel) => Ok(Self::Tunnel(
+                Arc::clone(tunnel),
+                config.host.clone(),
+                config.port,
+            )),
+            None => sock
+                .peer_addr()
+                .map(Self::Direct)
+                .map_err(|err| classify_io_error(&err)),
+        }
+    }
+}
+
 impl fmt::Debug for SocketConfig {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("SocketConfig")
@@ -230,39 +253,32 @@ impl SignIn {
         self.watch_socket(sock)
     }
 
-    /// Connects either through the configured SSH tunnel or directly to the resolved addresses.
+    /// Connects through the configured SSH tunnel, or directly to the resolved addresses.
     pub(crate) fn connect_config(
         self: &Arc<Self>,
         config: &SocketConfig,
     ) -> Result<Socket, SqlDriverError> {
-        if let Some(ref tunnel) = config.tunnel {
-            let stream = tunnel.open_channel(&config.host, config.port, self.time_left())?;
-            self.watch_socket(Socket::from_tunnel(stream))
-        } else {
-            self.connect(&config.addrs)
+        match &config.tunnel {
+            Some(tunnel) => self.connect_tunnel(tunnel, &config.host, config.port),
+            None => self.connect(&config.addrs),
         }
     }
 
-    /// Connects to a specific peer address or through an existing SSH tunnel.
-    pub(crate) fn connect_target(
+    pub(crate) fn connect_route(self: &Arc<Self>, route: &Route) -> Result<Socket, SqlDriverError> {
+        match route {
+            Route::Direct(addr) => self.connect(&[*addr]),
+            Route::Tunnel(tunnel, host, port) => self.connect_tunnel(tunnel, host, *port),
+        }
+    }
+
+    fn connect_tunnel(
         self: &Arc<Self>,
-        addr: Option<SocketAddr>,
-        tunnel: Option<&Arc<SshTunnel>>,
+        tunnel: &Arc<SshTunnel>,
         host: &str,
         port: u16,
     ) -> Result<Socket, SqlDriverError> {
-        if let Some(tunnel) = tunnel {
-            let stream = tunnel.open_channel(host, port, self.time_left())?;
-            self.watch_socket(Socket::from_tunnel(stream))
-        } else if let Some(addr) = addr {
-            self.connect(&[addr])
-        } else {
-            Err(SqlDriverError::connect(
-                "tcp",
-                "unreachable",
-                "No target address or SSH tunnel available.",
-            ))
-        }
+        let stream = tunnel.open_channel(host, port, self.time_left())?;
+        self.watch_socket(Socket::from_tunnel(stream))
     }
 
     fn watch_socket(self: &Arc<Self>, sock: Socket) -> Result<Socket, SqlDriverError> {
@@ -443,25 +459,16 @@ impl Asked {
     }
 }
 
-#[cfg(test)]
+/// Whether a server that takes a new connection also answers on it. One that cannot be reached says
+/// nothing about a session that is open: a firewall may drop or refuse new connections only, and the
+/// keepalive of the session's own socket ends it when the host is gone.
 pub(crate) fn probe_server(
-    addr: SocketAddr,
-    budget: Duration,
-    greet: impl FnOnce(&mut Socket) -> Result<(), SqlDriverError>,
-) -> Asked {
-    probe_server_target(Some(addr), None, "", 0, budget, greet)
-}
-
-pub(crate) fn probe_server_target(
-    addr: Option<SocketAddr>,
-    tunnel: Option<&Arc<SshTunnel>>,
-    host: &str,
-    port: u16,
+    route: &Route,
     budget: Duration,
     greet: impl FnOnce(&mut Socket) -> Result<(), SqlDriverError>,
 ) -> Asked {
     let sign_in = SignIn::new(budget);
-    let Ok(mut sock) = sign_in.connect_target(addr, tunnel, host, port) else {
+    let Ok(mut sock) = sign_in.connect_route(route) else {
         return Asked::Accepted;
     };
     match sign_in.finish(greet(&mut sock)) {
@@ -1400,7 +1407,7 @@ mod tests {
     const UNREACHED: &str = "192.0.2.1:1433";
 
     fn probe(addr: SocketAddr) -> Asked {
-        probe_server(addr, Duration::from_millis(100), |sock| {
+        probe_server(&Route::Direct(addr), Duration::from_millis(100), |sock| {
             sock.read_exact(&mut [0])
                 .map_err(|err| classify_io_error(&err))
         })

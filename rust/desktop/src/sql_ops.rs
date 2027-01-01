@@ -367,7 +367,7 @@ impl SqlService {
         let Some(mut record) = sanitize_connection_draft(draft) else {
             return Ok(json!({ "ok": false, "reason": "invalid" }));
         };
-        if self.draft_has_blocked_path(&record) {
+        if self.draft_has_blocked_path(&record) || self.draft_key_refused(&record) {
             return Ok(json!({ "ok": false, "reason": "invalid" }));
         }
         let existing_id = args
@@ -655,7 +655,7 @@ impl SqlService {
         let Some(mut record) = sanitize_connection_draft(draft) else {
             return json!({ "ok": false, "reason": "invalid" });
         };
-        if self.draft_has_blocked_path(&record) {
+        if self.draft_has_blocked_path(&record) || self.draft_key_refused(&record) {
             return json!({ "ok": false, "reason": "invalid" });
         }
         let mut adhoc = self
@@ -788,6 +788,10 @@ impl SqlService {
         } else {
             None
         };
+        // The sheet fills this key in; naming it in ~/.ssh/config is the user's choice.
+        if let Some(key) = config.as_ref().and_then(|c| c["identityFile"].as_str()) {
+            self.ssh_targets.choose_key(Path::new(key));
+        }
         let agent = match key_count {
             Some(keys) => json!({ "available": agent_available, "keys": keys }),
             None => json!({ "available": agent_available }),
@@ -810,6 +814,9 @@ impl SqlService {
         };
         if blocked {
             return json!({ "canceled": true, "blocked": true });
+        }
+        if is_ssh_key {
+            self.ssh_targets.choose_key(&chosen);
         }
         json!({
             "canceled": false,
@@ -846,6 +853,21 @@ impl SqlService {
             }
         }
         false
+    }
+
+    /// A tunnel key inside ~/.ssh must be one the user chose or one already saved.
+    fn draft_key_refused(&self, record: &Map<String, Value>) -> bool {
+        let Some(ssh) = record.get("ssh") else {
+            return false;
+        };
+        let saved = self
+            .saved_connections
+            .lock()
+            .expect("saved_connections mutex");
+        !self.ssh_targets.key_allowed(
+            ssh,
+            saved.iter().filter_map(|c| c["ssh"]["keyPath"].as_str()),
+        )
     }
 
     fn lookup_target(&self, target: &Value) -> Option<Value> {
@@ -896,6 +918,15 @@ impl SqlService {
                 "ok": false,
                 "totalMs": started.elapsed().as_millis() as u64,
                 "steps": [{ "id": step, "status": "failed", "detail": "Path is blocked by filesystem policy.", "fix": "blocked-path" }]
+            });
+        }
+        if target.get("draft").is_some()
+            && conn.as_object().is_some_and(|c| self.draft_key_refused(c))
+        {
+            return json!({
+                "ok": false,
+                "totalMs": started.elapsed().as_millis() as u64,
+                "steps": [{ "id": "ssh", "status": "failed", "detail": "Choose the key file again with Choose key.", "fix": "ssh-key" }]
             });
         }
         if engine == "sqlite" || engine == "duckdb" {
@@ -2650,6 +2681,14 @@ impl SqlService {
     }
 
     fn import_file(&self, args: &[Value]) -> Value {
+        let result = self.import_picked_file(args);
+        let found = result["found"].as_array().into_iter().flatten();
+        self.ssh_targets
+            .offer_imported(found.filter_map(|c| c["draft"].get("ssh")));
+        result
+    }
+
+    fn import_picked_file(&self, args: &[Value]) -> Value {
         let Some(source) = args
             .first()
             .and_then(Value::as_str)
@@ -4058,12 +4097,12 @@ fn persist_connections(user_data_dir: &Path, stored: &StoredConnections) -> Resu
 }
 
 fn read_ssh_alias(alias: &str) -> Option<Value> {
-    let cfg_path = user_home_dir().join(".ssh").join("config");
-    let raw = fs::read_to_string(cfg_path).ok()?;
-    read_ssh_alias_from_str(alias, &raw)
+    let home = user_home_dir();
+    let raw = fs::read_to_string(home.join(".ssh").join("config")).ok()?;
+    read_ssh_alias_from_str(alias, &raw, &home)
 }
 
-fn read_ssh_alias_from_str(alias: &str, raw: &str) -> Option<Value> {
+fn read_ssh_alias_from_str(alias: &str, raw: &str, home: &Path) -> Option<Value> {
     if alias.is_empty()
         || alias.len() > 128
         || alias.contains('*')
@@ -4124,8 +4163,11 @@ fn read_ssh_alias_from_str(alias: &str, raw: &str) -> Option<Value> {
                 }
             }
             "identityfile" => {
+                let file = val
+                    .strip_prefix("~/")
+                    .map(|rest| home.join(rest).to_string_lossy().into_owned());
                 out.entry("identityFile".to_string())
-                    .or_insert_with(|| Value::String(val));
+                    .or_insert_with(|| Value::String(file.unwrap_or(val)));
             }
             _ => {}
         }
@@ -4381,6 +4423,8 @@ mod tests {
 Host *
   User default-user
   HostName wildcard.internal
+Host tilde
+  IdentityFile ~/.ssh/work
 Host prod
   HostName prod.example.com
   User deploy
@@ -4389,8 +4433,14 @@ Host prod
 Match host other
   User overridden
 ";
-        assert!(read_ssh_alias_from_str("*", cfg).is_none());
-        let prod = read_ssh_alias_from_str("prod", cfg).expect("prod");
+        let home = Path::new("/home/me");
+        assert!(read_ssh_alias_from_str("*", cfg, home).is_none());
+        let tilde = read_ssh_alias_from_str("tilde", cfg, home).expect("tilde");
+        assert_eq!(
+            tilde["identityFile"],
+            json!(home.join(".ssh/work").to_string_lossy())
+        );
+        let prod = read_ssh_alias_from_str("prod", cfg, home).expect("prod");
         assert_eq!(prod["hostName"], "prod.example.com");
         assert_eq!(prod["user"], "deploy");
         assert_eq!(prod["port"], 2222);
@@ -6256,6 +6306,42 @@ Match host other
         fn confirm_yes_no(&self, _copy: &crate::fs_ops::ConfirmDialogCopy) -> i32 {
             0
         }
+    }
+
+    #[test]
+    fn a_draft_may_name_a_key_inside_ssh_only_once_the_user_chose_it() {
+        let user_data = env::temp_dir().join(format!("lingua-sql-key-{}", generate_uuid_v4()));
+        fs::create_dir_all(&user_data).unwrap();
+        let key = user_home_dir().join(".ssh").join("lingua-test-key");
+        let svc = SqlService::new(
+            user_data.clone(),
+            Arc::new(FsSandbox::new(&user_data)),
+            Arc::new(FixedFileDialog(key.clone())),
+            free_license(&user_data),
+            Arc::new(SecretVault::session_only()),
+        );
+        let mut draft = postgres("Tunnel");
+        draft["ssh"] = json!({
+            "host": "bastion.invalid", "port": 22, "user": "ops",
+            "auth": "key", "keyPath": key.to_string_lossy(),
+        });
+
+        let tested = svc.test_connection(&[json!({ "draft": draft })]);
+        assert_eq!(tested["steps"][0]["id"], "ssh", "{tested}");
+        assert_eq!(tested["steps"][0]["fix"], "ssh-key", "{tested}");
+        assert_eq!(svc.save(&[draft.clone()]).unwrap()["reason"], "invalid");
+        assert_eq!(svc.open_adhoc(&[draft.clone()])["reason"], "invalid");
+
+        // An import allows the key for the tunnel it listed, and for no other.
+        svc.ssh_targets.offer_imported([&draft["ssh"]].into_iter());
+        let mut other = draft.clone();
+        other["ssh"]["host"] = json!("elsewhere.invalid");
+        assert_eq!(svc.open_adhoc(&[draft.clone()])["ok"], true);
+        assert_eq!(svc.open_adhoc(&[other.clone()])["reason"], "invalid");
+
+        svc.pick_file(&[json!("ssh-key")]);
+        assert_eq!(svc.save(&[other]).unwrap()["ok"], true);
+        let _ = fs::remove_dir_all(&user_data);
     }
 
     #[test]

@@ -6,27 +6,33 @@
 //! `direct-tcpip` channels stay entirely in memory as `TunnelStream` objects—no local
 //! TCP port is ever opened for another process to reach.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet};
 #[cfg(unix)]
 use std::env;
 use std::fs;
+use std::future::Future;
 use std::io::{self, Read, Write};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, LazyLock, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 use russh::client::{self, AuthResult, Handle};
+use russh::keys::agent::client::AgentClient;
 use russh::keys::{
-    HashAlg, PrivateKeyWithHashAlg, PublicKeyOrCertificate, decode_secret_key, ssh_key,
+    Algorithm, HashAlg, PrivateKeyWithHashAlg, PublicKeyOrCertificate, decode_secret_key, ssh_key,
 };
+use russh::{AlgorithmKind, ChannelStream, Preferred};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{
+    AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader, ReadHalf,
+    WriteHalf,
+};
 use tokio::net::TcpStream as TokioTcpStream;
 use tokio::runtime::{Builder as RuntimeBuilder, Runtime};
-use tokio::sync::{Notify, mpsc};
+use tokio::sync::{Mutex as AsyncMutex, watch};
 use tokio::time::timeout as tokio_timeout;
 
 use crate::fs_ops::base64_encode;
@@ -36,26 +42,23 @@ use crate::fs_permissions::{
 };
 use crate::ipc::write_private_file_atomic;
 use crate::sql_engine::SqlDriverError;
-use crate::sql_postgres::hex_lower;
+use crate::sql_import::read_small_file;
+use crate::sql_postgres::{base64_decode, hex_lower};
 
 const HOST_KEYS_FILE: &str = "sql-ssh-host-keys.json";
 const MAX_KNOWN_HOSTS_BYTES: usize = 4 * 1024 * 1024;
 const MAX_KEY_BYTES: usize = 64 * 1024;
 const READY_TIMEOUT: Duration = Duration::from_secs(15);
 const KEEPALIVE_INTERVAL: Duration = Duration::from_secs(15);
-const TUNNEL_READ_HIGH_WATER: usize = 256 * 1024;
-const TUNNEL_WRITE_QUEUE: usize = 64;
 const MAX_PENDING_KEYS: usize = 128;
 
-static SSH_RUNTIME: LazyLock<Arc<Runtime>> = LazyLock::new(|| {
-    Arc::new(
-        RuntimeBuilder::new_multi_thread()
-            .worker_threads(2)
-            .thread_name("lingua-ssh")
-            .enable_all()
-            .build()
-            .expect("build tokio runtime for SSH tunnels"),
-    )
+static SSH_RUNTIME: LazyLock<Runtime> = LazyLock::new(|| {
+    RuntimeBuilder::new_multi_thread()
+        .worker_threads(2)
+        .thread_name("lingua-ssh")
+        .enable_all()
+        .build()
+        .expect("build tokio runtime for SSH tunnels")
 });
 
 // -------------------------------------------------- Host keys & known_hosts
@@ -284,44 +287,45 @@ pub fn judge_host_key(known: &[KnownHostKey], fingerprint: &str) -> HostKeyVerdi
     }
 }
 
-fn base64_decode(input: &str) -> Option<Vec<u8>> {
-    let mut out = Vec::with_capacity(input.len() * 3 / 4);
-    let mut buf = 0u32;
-    let mut bits = 0u8;
-    for b in input.bytes() {
-        if b == b'=' {
-            break;
-        }
-        let val = match b {
-            b'A'..=b'Z' => b - b'A',
-            b'a'..=b'z' => b - b'a' + 26,
-            b'0'..=b'9' => b - b'0' + 52,
-            b'+' => 62,
-            b'/' => 63,
-            b' ' | b'\n' | b'\r' | b'\t' => continue,
-            _ => return None,
-        };
-        buf = (buf << 6) | u32::from(val);
-        bits += 6;
-        if bits >= 8 {
-            bits -= 8;
-            out.push((buf >> bits) as u8);
-            buf &= (1 << bits) - 1;
-        }
-    }
-    Some(out)
+/// The host key algorithms to ask for, so a server that holds several keys presents a known one.
+fn known_key_algorithms(known: &[KnownHostKey]) -> Option<Vec<Algorithm>> {
+    let asked: Vec<Algorithm> = Preferred::DEFAULT
+        .key
+        .iter()
+        .filter(|alg| {
+            let key_type = match alg {
+                Algorithm::Rsa { .. } => "ssh-rsa",
+                other => other.as_str(),
+            };
+            known.iter().any(|k| !k.revoked && k.key_type == key_type)
+        })
+        .cloned()
+        .collect();
+    (!asked.is_empty()).then_some(asked)
 }
 
 // ------------------------------------------- Host key store & key-path guard
 
 /// Persists SSH host keys trusted inside Lingua (`sql-ssh-host-keys.json`, mode `0o600`),
-/// tracks pending unknown keys from the last failed hop, and validates `~/.ssh` key files.
+/// tracks pending unknown keys from the last failed hop, and decides which key files a tunnel
+/// may use.
 pub struct SshTargetStore {
     store_path: PathBuf,
     home_dir: PathBuf,
     sandbox: Arc<FsSandbox>,
     lock: Mutex<()>,
     pending: Mutex<HashMap<String, KnownHostKey>>,
+    /// Keys inside `~/.ssh` the user picked or `~/.ssh/config` names, by real path.
+    chosen_keys: Mutex<HashSet<PathBuf>>,
+    /// The tunnels the last import offered; each allows its key for that same tunnel only.
+    imported: Mutex<HashSet<String>>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum KeyFamily {
+    Free,
+    Ssh,
+    Blocked,
 }
 
 impl SshTargetStore {
@@ -336,6 +340,8 @@ impl SshTargetStore {
             sandbox,
             lock: Mutex::new(()),
             pending: Mutex::new(HashMap::new()),
+            chosen_keys: Mutex::new(HashSet::new()),
+            imported: Mutex::new(HashSet::new()),
         }
     }
 
@@ -391,12 +397,9 @@ impl SshTargetStore {
     }
 
     fn known_hosts_text(&self) -> Option<String> {
-        let p = self.home_dir.join(".ssh").join("known_hosts");
-        let meta = fs::metadata(&p).ok()?;
-        if !meta.is_file() || meta.len() > MAX_KNOWN_HOSTS_BYTES as u64 {
-            return None;
-        }
-        fs::read_to_string(p).ok()
+        let file = self.home_dir.join(".ssh").join("known_hosts");
+        let raw = read_small_file(&file, MAX_KNOWN_HOSTS_BYTES)?;
+        Some(String::from_utf8_lossy(&raw).into_owned())
     }
 
     pub fn known_keys(&self, host: &str, port: u16) -> Vec<KnownHostKey> {
@@ -473,40 +476,95 @@ impl SshTargetStore {
                 "The key file is in a protected folder Lingua does not open.",
             ));
         }
-        let meta = fs::metadata(path).map_err(|_| {
-            SqlDriverError::connect("ssh", "ssh-key", "The key file cannot be read.")
-        })?;
-        if !meta.is_file() || meta.len() > MAX_KEY_BYTES as u64 {
-            return Err(SqlDriverError::connect(
-                "ssh",
-                "ssh-key",
-                "The key file cannot be read or exceeds 64 KiB.",
-            ));
-        }
-        fs::read_to_string(path)
-            .map_err(|_| SqlDriverError::connect("ssh", "ssh-key", "The key file cannot be read."))
+        read_small_file(path, MAX_KEY_BYTES)
+            .map(|raw| String::from_utf8_lossy(&raw).into_owned())
+            .ok_or_else(|| {
+                SqlDriverError::connect("ssh", "ssh-key", "The key file cannot be read.")
+            })
     }
 
     pub fn is_ssh_key_path_blocked(&self, file: &Path) -> bool {
-        let norm = normalize_lexical_path(file);
-        let real = real_path_or_ancestor(file).map(|p| without_macos_temp_firmlink(&p));
-        let is_in_ssh = is_ssh_folder_file(&norm, &self.home_dir)
-            && real
-                .as_ref()
-                .is_some_and(|r| is_ssh_folder_file(r, &self.home_dir));
-        let check = |candidate: &Path| match self.sandbox.blocked_path_family(candidate) {
-            None => false,
-            Some(BlockedPathFamily::Credentials) if is_in_ssh => false,
-            Some(_) => true,
+        self.key_family(file) == KeyFamily::Blocked
+    }
+
+    fn key_family(&self, file: &Path) -> KeyFamily {
+        let Some(real) = real_path_or_ancestor(file) else {
+            return KeyFamily::Blocked;
         };
-        if check(&norm) {
-            return true;
-        }
-        match real {
-            Some(r) => check(&r),
-            None => true,
+        let families = [
+            normalize_lexical_path(file),
+            without_macos_temp_firmlink(&real),
+        ]
+        .map(|path| self.sandbox.blocked_path_family(&path));
+        if families == [None, None] {
+            KeyFamily::Free
+        } else if families
+            .iter()
+            .all(|f| matches!(f, None | Some(BlockedPathFamily::Credentials)))
+            && is_ssh_folder_file(file, &self.home_dir)
+        {
+            KeyFamily::Ssh
+        } else {
+            KeyFamily::Blocked
         }
     }
+
+    /// Lets a draft name a key inside `~/.ssh` that the user chose.
+    pub fn choose_key(&self, file: &Path) {
+        if self.key_family(file) == KeyFamily::Ssh {
+            self.chosen_keys
+                .lock()
+                .expect("ssh chosen keys mutex")
+                .insert(real_or_same(file));
+        }
+    }
+
+    /// Tunnels an import listed, so saving one of them may use its key without picking it again.
+    pub fn offer_imported<'a>(&self, tunnels: impl Iterator<Item = &'a Value>) {
+        *self.imported.lock().expect("ssh imported tunnels mutex") =
+            tunnels.map(tunnel_identity).collect();
+    }
+
+    /// Whether a draft's tunnel may name its key: any outside the protected folders, and inside
+    /// `~/.ssh` only one the user chose, one already saved, or the one of an imported tunnel.
+    pub fn key_allowed<'a>(&self, ssh: &Value, mut saved: impl Iterator<Item = &'a str>) -> bool {
+        let Some(file) = ssh["keyPath"].as_str().map(Path::new) else {
+            return true;
+        };
+        match self.key_family(file) {
+            KeyFamily::Free => true,
+            KeyFamily::Blocked => false,
+            KeyFamily::Ssh => {
+                let real = real_or_same(file);
+                self.chosen_keys
+                    .lock()
+                    .expect("ssh chosen keys mutex")
+                    .contains(&real)
+                    || saved.any(|path| real_or_same(Path::new(path)) == real)
+                    || self
+                        .imported
+                        .lock()
+                        .expect("ssh imported tunnels mutex")
+                        .contains(&tunnel_identity(ssh))
+            }
+        }
+    }
+}
+
+fn real_or_same(file: &Path) -> PathBuf {
+    fs::canonicalize(file).unwrap_or_else(|_| file.to_path_buf())
+}
+
+fn tunnel_identity(ssh: &Value) -> String {
+    let hop = |hop: &Value| json!([hop["host"], hop["port"], hop["user"]]);
+    let jumps: Vec<Value> = ssh["jumps"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(hop)
+        .collect();
+    let key = ssh["keyPath"].as_str().map(|p| real_or_same(Path::new(p)));
+    json!([hop(ssh), key, jumps]).to_string()
 }
 
 fn is_ssh_folder_file(file: &Path, home: &Path) -> bool {
@@ -524,162 +582,91 @@ fn is_ssh_folder_file(file: &Path, home: &Path) -> bool {
 
 // --------------------------------------------------- TunnelStream (sync I/O)
 
-struct TunnelReadState {
-    buf: VecDeque<u8>,
-    eof: bool,
-    err: Option<String>,
-    closed: bool,
-}
+type TunnelIo = ChannelStream<client::Msg>;
 
 struct TunnelStreamCore {
-    read_state: Mutex<TunnelReadState>,
-    read_cv: Condvar,
-    read_space_notify: Notify,
-    write_tx: mpsc::Sender<Vec<u8>>,
-    cancel_notify: Notify,
-    closed: AtomicBool,
+    reader: AsyncMutex<Option<BufReader<ReadHalf<TunnelIo>>>>,
+    writer: AsyncMutex<Option<WriteHalf<TunnelIo>>>,
+    closed: watch::Sender<bool>,
+    /// A replaced tunnel stays up while one of its streams is in use.
+    _tunnel: Arc<SshTunnel>,
 }
 
-/// Full-duplex synchronous `Read + Write` stream over an in-memory SSH `direct-tcpip` channel.
+impl Drop for TunnelStreamCore {
+    fn drop(&mut self) {
+        // russh tells the server that the channel is gone from a task of its own.
+        let _runtime = SSH_RUNTIME.enter();
+        self.reader.get_mut().take();
+        self.writer.get_mut().take();
+    }
+}
+
+/// Full-duplex blocking `Read + Write` stream over an in-memory SSH `direct-tcpip` channel. The
+/// channel closes with `close`, or with the last clone.
 #[derive(Clone)]
 pub(crate) struct TunnelStream {
     core: Arc<TunnelStreamCore>,
 }
 
 impl TunnelStream {
-    fn from_channel(channel: russh::Channel<client::Msg>) -> Self {
-        let (write_tx, mut write_rx) = mpsc::channel::<Vec<u8>>(TUNNEL_WRITE_QUEUE);
-        let core = Arc::new(TunnelStreamCore {
-            read_state: Mutex::new(TunnelReadState {
-                buf: VecDeque::new(),
-                eof: false,
-                err: None,
-                closed: false,
+    fn new(io: TunnelIo, tunnel: Arc<SshTunnel>) -> Self {
+        let (reader, writer) = tokio::io::split(io);
+        Self {
+            core: Arc::new(TunnelStreamCore {
+                reader: AsyncMutex::new(Some(BufReader::new(reader))),
+                writer: AsyncMutex::new(Some(writer)),
+                closed: watch::Sender::new(false),
+                _tunnel: tunnel,
             }),
-            read_cv: Condvar::new(),
-            read_space_notify: Notify::new(),
-            write_tx,
-            cancel_notify: Notify::new(),
-            closed: AtomicBool::new(false),
-        });
-
-        let stream = channel.into_stream();
-        let (mut rd, mut wr) = tokio::io::split(stream);
-
-        let rd_core = Arc::clone(&core);
-        SSH_RUNTIME.spawn(async move {
-            let mut tmp = [0u8; 16 * 1024];
-            loop {
-                // Backpressure when buffered unread bytes exceed high-water mark.
-                loop {
-                    let full = {
-                        let st = rd_core.read_state.lock().expect("tunnel read mutex");
-                        if st.closed {
-                            return;
-                        }
-                        st.buf.len() >= TUNNEL_READ_HIGH_WATER
-                    };
-                    if !full {
-                        break;
-                    }
-                    tokio::select! {
-                        _ = rd_core.read_space_notify.notified() => {}
-                        _ = rd_core.cancel_notify.notified() => return,
-                    }
-                }
-                let res = tokio::select! {
-                    r = rd.read(&mut tmp) => r,
-                    _ = rd_core.cancel_notify.notified() => return,
-                };
-                let mut st = rd_core.read_state.lock().expect("tunnel read mutex");
-                match res {
-                    Ok(0) => {
-                        st.eof = true;
-                        rd_core.read_cv.notify_all();
-                        return;
-                    }
-                    Ok(n) => {
-                        st.buf.extend(&tmp[..n]);
-                        rd_core.read_cv.notify_all();
-                    }
-                    Err(e) => {
-                        st.err = Some(e.to_string());
-                        rd_core.read_cv.notify_all();
-                        return;
-                    }
-                }
-            }
-        });
-
-        let wr_core = Arc::clone(&core);
-        SSH_RUNTIME.spawn(async move {
-            loop {
-                let maybe = tokio::select! {
-                    item = write_rx.recv() => item,
-                    _ = wr_core.cancel_notify.notified() => None,
-                };
-                let Some(chunk) = maybe else {
-                    let _ = wr.shutdown().await;
-                    return;
-                };
-                if wr.write_all(&chunk).await.is_err() || wr.flush().await.is_err() {
-                    wr_core.close();
-                    return;
-                }
-            }
-        });
-
-        Self { core }
+        }
     }
 
+    /// Ends a read or write in progress, from any thread, and then the channel.
     pub(crate) fn close(&self) {
-        self.core.close();
+        if self.core.closed.send_replace(true) {
+            return;
+        }
+        let core = Arc::clone(&self.core);
+        SSH_RUNTIME.spawn(async move {
+            core.reader.lock().await.take();
+            core.writer.lock().await.take();
+        });
     }
 
     pub(crate) fn is_closed(&self) -> bool {
-        self.core.closed.load(Ordering::SeqCst)
+        *self.core.closed.borrow()
+    }
+
+    fn wait<T>(
+        &self,
+        limit: Option<Duration>,
+        io: impl Future<Output = io::Result<T>>,
+    ) -> io::Result<T> {
+        let mut closed = self.core.closed.subscribe();
+        SSH_RUNTIME.block_on(async {
+            tokio::select! {
+                biased;
+                _ = closed.wait_for(|closed| *closed) => Err(io::ErrorKind::ConnectionAborted.into()),
+                done = tokio_timeout(limit.unwrap_or(Duration::MAX), io) => {
+                    done.unwrap_or_else(|_| Err(io::ErrorKind::TimedOut.into()))
+                }
+            }
+        })
     }
 
     /// Non-blocking peek of the first unread byte; `WouldBlock` when idle and alive.
     pub(crate) fn peek_nonblocking(&self) -> io::Result<Option<u8>> {
-        let st = self.core.read_state.lock().expect("tunnel read mutex");
-        if st.closed {
-            return Err(io::ErrorKind::ConnectionAborted.into());
-        }
-        if let Some(&b) = st.buf.front() {
-            return Ok(Some(b));
-        }
-        if let Some(ref e) = st.err {
-            return Err(io::Error::other(e.clone()));
-        }
-        if st.eof {
-            return Ok(None);
-        }
-        Err(io::ErrorKind::WouldBlock.into())
+        self.wait(Some(Duration::ZERO), async {
+            let mut reader = self.core.reader.lock().await;
+            let reader = reader.as_mut().ok_or(io::ErrorKind::ConnectionAborted)?;
+            Ok(reader.fill_buf().await?.first().copied())
+        })
+        .map_err(would_block)
     }
 
     pub(crate) fn read_nonblocking(&self, buf: &mut [u8]) -> io::Result<usize> {
-        let mut st = self.core.read_state.lock().expect("tunnel read mutex");
-        if st.closed {
-            return Err(io::ErrorKind::ConnectionAborted.into());
-        }
-        if !st.buf.is_empty() {
-            let n = buf.len().min(st.buf.len());
-            for slot in buf.iter_mut().take(n) {
-                *slot = st.buf.pop_front().unwrap();
-            }
-            if st.buf.len() < TUNNEL_READ_HIGH_WATER / 2 {
-                self.core.read_space_notify.notify_one();
-            }
-            return Ok(n);
-        }
-        if let Some(ref e) = st.err {
-            return Err(io::Error::other(e.clone()));
-        }
-        if st.eof {
-            return Ok(0);
-        }
-        Err(io::ErrorKind::WouldBlock.into())
+        self.read_with_timeout(buf, Some(Duration::ZERO))
+            .map_err(would_block)
     }
 
     pub(crate) fn read_with_timeout(
@@ -687,48 +674,11 @@ impl TunnelStream {
         buf: &mut [u8],
         limit: Option<Duration>,
     ) -> io::Result<usize> {
-        if buf.is_empty() {
-            return Ok(0);
-        }
-        let started = Instant::now();
-        let mut st = self.core.read_state.lock().expect("tunnel read mutex");
-        loop {
-            if st.closed {
-                return Err(io::ErrorKind::ConnectionAborted.into());
-            }
-            if !st.buf.is_empty() {
-                let n = buf.len().min(st.buf.len());
-                for slot in buf.iter_mut().take(n) {
-                    *slot = st.buf.pop_front().unwrap();
-                }
-                if st.buf.len() < TUNNEL_READ_HIGH_WATER / 2 {
-                    self.core.read_space_notify.notify_one();
-                }
-                return Ok(n);
-            }
-            if let Some(ref e) = st.err {
-                return Err(io::Error::other(e.clone()));
-            }
-            if st.eof {
-                return Ok(0);
-            }
-            let wait = match limit {
-                Some(lim) => {
-                    let rem = lim.saturating_sub(started.elapsed());
-                    if rem.is_zero() {
-                        return Err(io::ErrorKind::TimedOut.into());
-                    }
-                    rem.min(Duration::from_millis(50))
-                }
-                None => Duration::from_millis(50),
-            };
-            st = self
-                .core
-                .read_cv
-                .wait_timeout(st, wait)
-                .expect("tunnel read condvar")
-                .0;
-        }
+        self.wait(limit, async {
+            let mut reader = self.core.reader.lock().await;
+            let reader = reader.as_mut().ok_or(io::ErrorKind::ConnectionAborted)?;
+            reader.read(buf).await
+        })
     }
 
     pub(crate) fn write_with_timeout(
@@ -739,35 +689,19 @@ impl TunnelStream {
         if buf.is_empty() {
             return Ok(0);
         }
-        if self.core.closed.load(Ordering::SeqCst) {
-            return Err(io::ErrorKind::ConnectionAborted.into());
-        }
-        let chunk = buf.to_vec();
-        let tx = self.core.write_tx.clone();
-        let send_res = SSH_RUNTIME.block_on(async {
-            match limit {
-                Some(lim) => match tokio_timeout(lim, tx.send(chunk)).await {
-                    Ok(Ok(())) => Ok(()),
-                    Ok(Err(_)) => Err(io::ErrorKind::BrokenPipe.into()),
-                    Err(_) => Err(io::ErrorKind::TimedOut.into()),
-                },
-                None => tx
-                    .send(chunk)
-                    .await
-                    .map_err(|_| io::Error::from(io::ErrorKind::BrokenPipe)),
-            }
-        });
-        send_res.map(|()| buf.len())
+        self.wait(limit, async {
+            let mut writer = self.core.writer.lock().await;
+            let writer = writer.as_mut().ok_or(io::ErrorKind::ConnectionAborted)?;
+            writer.write(buf).await
+        })
     }
 }
 
-impl TunnelStreamCore {
-    fn close(&self) {
-        self.closed.store(true, Ordering::SeqCst);
-        let mut st = self.read_state.lock().expect("tunnel read mutex");
-        st.closed = true;
-        self.read_cv.notify_all();
-        self.cancel_notify.notify_waiters();
+fn would_block(err: io::Error) -> io::Error {
+    if err.kind() == io::ErrorKind::TimedOut {
+        io::ErrorKind::WouldBlock.into()
+    } else {
+        err
     }
 }
 
@@ -896,7 +830,7 @@ fn hop_label(hop: &SshHopSpec) -> String {
 }
 
 fn classify_hop_error(
-    err: &str,
+    err: &russh::Error,
     hop: &SshHopSpec,
     seen: Option<HopKeyCheckState>,
 ) -> SqlDriverError {
@@ -927,7 +861,36 @@ fn classify_hop_error(
             ),
         );
     }
-    SqlDriverError::connect("ssh", "ssh-unreachable", format!("{name}: {err}"))
+    // Asked only for the known key types, a server with none of them fails before it shows a key.
+    if matches!(
+        err,
+        russh::Error::NoCommonAlgo {
+            kind: AlgorithmKind::Key,
+            ..
+        }
+    ) && known_key_algorithms(&hop.known).is_some()
+    {
+        return SqlDriverError::connect(
+            "ssh",
+            "ssh-host-changed",
+            format!("{name} has no key of the type known for it; the tunnel was not opened."),
+        );
+    }
+    unreachable_hop(format!("{name}: {err}"))
+}
+
+fn unreachable_hop(message: String) -> SqlDriverError {
+    SqlDriverError::connect("ssh", "ssh-unreachable", message)
+}
+
+fn unlock_key(pem: &str, passphrase: Option<&str>) -> Result<ssh_key::PrivateKey, SqlDriverError> {
+    decode_secret_key(pem, passphrase).map_err(|e| {
+        SqlDriverError::connect(
+            "ssh",
+            "ssh-key",
+            format!("Could not unlock SSH private key: {e}"),
+        )
+    })
 }
 
 async fn authenticate_hop(
@@ -959,13 +922,7 @@ async fn authenticate_hop(
             }
         }
         SshAuthSpec::Key { pem, passphrase } => {
-            let key = decode_secret_key(pem, passphrase.as_deref()).map_err(|e| {
-                SqlDriverError::connect(
-                    "ssh",
-                    "ssh-key",
-                    format!("Could not unlock SSH private key: {e}"),
-                )
-            })?;
+            let key = unlock_key(pem, passphrase.as_deref())?;
             let hash_alg = if key.algorithm().is_rsa() {
                 handle
                     .best_supported_rsa_hash()
@@ -1002,74 +959,29 @@ async fn authenticate_hop(
 }
 
 #[cfg(unix)]
-async fn authenticate_via_agent(
-    handle: &mut Handle<HopHandler>,
-    hop: &SshHopSpec,
-) -> Result<(), SqlDriverError> {
-    let name = hop_label(hop);
-    let mut agent = russh::keys::agent::client::AgentClient::connect_env()
-        .await
-        .map_err(|_| {
-            SqlDriverError::connect(
-                "ssh",
-                "ssh-auth",
-                "No SSH agent is running for Lingua. Start one, or sign in with a key.",
-            )
-        })?;
-    let identities = agent
-        .request_identities()
-        .await
-        .map_err(|e| SqlDriverError::connect("ssh", "ssh-auth", format!("SSH agent error: {e}")))?;
-    if identities.is_empty() {
-        return Err(SqlDriverError::connect(
-            "ssh",
-            "ssh-auth",
-            "The SSH agent has no keys loaded.",
-        ));
-    }
-    let best_rsa = handle
-        .best_supported_rsa_hash()
-        .await
-        .ok()
-        .flatten()
-        .flatten();
-    for id in identities {
-        let pub_key = id.public_key().into_owned();
-        let hash_alg = if pub_key.algorithm().is_rsa() {
-            best_rsa
-        } else {
-            None
-        };
-        if let Ok(AuthResult::Success) = handle
-            .authenticate_publickey_with(&hop.user, pub_key, hash_alg, &mut agent)
-            .await
-        {
-            return Ok(());
-        }
-    }
-    Err(SqlDriverError::connect(
-        "ssh",
-        "ssh-auth",
-        format!("{name} refused every key in the SSH agent."),
-    ))
+async fn connect_agent()
+-> Result<AgentClient<impl AsyncRead + AsyncWrite + Send + Unpin + 'static>, russh::keys::Error> {
+    AgentClient::connect_env().await
 }
 
 #[cfg(windows)]
+async fn connect_agent()
+-> Result<AgentClient<impl AsyncRead + AsyncWrite + Send + Unpin + 'static>, russh::keys::Error> {
+    AgentClient::connect_named_pipe(r"\\.\pipe\openssh-ssh-agent").await
+}
+
 async fn authenticate_via_agent(
     handle: &mut Handle<HopHandler>,
     hop: &SshHopSpec,
 ) -> Result<(), SqlDriverError> {
     let name = hop_label(hop);
-    let mut agent =
-        russh::keys::agent::client::AgentClient::connect_named_pipe(r"\\.\pipe\openssh-ssh-agent")
-            .await
-            .map_err(|_| {
-                SqlDriverError::connect(
-                    "ssh",
-                    "ssh-auth",
-                    "No SSH agent is running for Lingua. Start one, or sign in with a key.",
-                )
-            })?;
+    let mut agent = connect_agent().await.map_err(|_| {
+        SqlDriverError::connect(
+            "ssh",
+            "ssh-auth",
+            "No SSH agent is running for Lingua. Start one, or sign in with a key.",
+        )
+    })?;
     let identities = agent
         .request_identities()
         .await
@@ -1126,16 +1038,7 @@ pub fn ssh_agent_status() -> (bool, Option<usize>) {
     }
     let res = SSH_RUNTIME.block_on(async {
         tokio_timeout(Duration::from_millis(1_500), async {
-            #[cfg(unix)]
-            let mut agent = russh::keys::agent::client::AgentClient::connect_env()
-                .await
-                .ok()?;
-            #[cfg(windows)]
-            let mut agent = russh::keys::agent::client::AgentClient::connect_named_pipe(
-                r"\\.\pipe\openssh-ssh-agent",
-            )
-            .await
-            .ok()?;
+            let mut agent = connect_agent().await.ok()?;
             let ids = agent.request_identities().await.ok()?;
             Some(ids.len())
         })
@@ -1149,160 +1052,108 @@ pub fn ssh_agent_status() -> (bool, Option<usize>) {
     }
 }
 
+/// Signs in to `hop` over `stream`, once its host key checks out.
+async fn open_hop(
+    stream: impl AsyncRead + AsyncWrite + Unpin + Send + 'static,
+    hop: &SshHopSpec,
+    auth: &SshAuthSpec,
+    deadline: Instant,
+) -> Result<Handle<HopHandler>, SqlDriverError> {
+    let mut config = client::Config::default();
+    config.keepalive_interval = Some(KEEPALIVE_INTERVAL);
+    if let Some(asked) = known_key_algorithms(&hop.known) {
+        config.preferred.key = asked.into();
+    }
+    let seen = Arc::new(Mutex::new(None));
+    let handler = HopHandler {
+        hop: hop.clone(),
+        seen: Arc::clone(&seen),
+    };
+    let signed_in = tokio_timeout(time_left(deadline), async {
+        let mut handle = client::connect_stream(Arc::new(config), stream, handler)
+            .await
+            .map_err(|e| {
+                let seen = seen.lock().expect("hop key check mutex").take();
+                classify_hop_error(&e, hop, seen)
+            })?;
+        authenticate_hop(&mut handle, hop, auth).await?;
+        Ok(handle)
+    });
+    signed_in.await.unwrap_or_else(|_| {
+        Err(unreachable_hop(format!(
+            "{}: the SSH sign-in timed out.",
+            hop_label(hop)
+        )))
+    })
+}
+
+/// One channel through `from`, whose server connects to `host:port`.
+async fn forward(
+    from: &Handle<HopHandler>,
+    host: &str,
+    port: u16,
+    budget: Duration,
+) -> Result<TunnelIo, SqlDriverError> {
+    let opening = from.channel_open_direct_tcpip(host, u32::from(port), "127.0.0.1", 0);
+    match tokio_timeout(budget, opening).await {
+        Ok(Ok(channel)) => Ok(channel.into_stream()),
+        Ok(Err(e)) => Err(unreachable_hop(format!(
+            "Could not forward to {host}:{port}: {e}"
+        ))),
+        Err(_) => Err(unreachable_hop(format!(
+            "Timed out opening SSH channel to {host}:{port}."
+        ))),
+    }
+}
+
+/// What is left of a connect, of which one sign-in or channel gets at most `READY_TIMEOUT`.
+fn time_left(deadline: Instant) -> Duration {
+    deadline
+        .saturating_duration_since(Instant::now())
+        .min(READY_TIMEOUT)
+}
+
 /// An open multi-hop SSH tunnel whose final hop forwards `direct-tcpip` channels.
 pub struct SshTunnel {
     fingerprint: String,
-    hops_handles: Mutex<Vec<Handle<HopHandler>>>,
+    hops: Arc<Vec<Handle<HopHandler>>>,
     closed: AtomicBool,
 }
 
 impl SshTunnel {
     pub fn connect(config: &SshTunnelConfig) -> Result<Arc<Self>, SqlDriverError> {
         if config.hops.is_empty() || config.first_addrs.is_empty() {
-            return Err(SqlDriverError::connect(
-                "ssh",
-                "ssh-unreachable",
-                "SSH tunnel has no hops configured.",
-            ));
+            return Err(unreachable_hop("SSH tunnel has no hops configured.".into()));
         }
         // Fail fast on a bad private key before touching the network.
         if let SshAuthSpec::Key { pem, passphrase } = &config.auth {
-            let _ = decode_secret_key(pem, passphrase.as_deref()).map_err(|e| {
-                SqlDriverError::connect(
-                    "ssh",
-                    "ssh-key",
-                    format!("Could not unlock SSH private key: {e}"),
-                )
-            })?;
+            unlock_key(pem, passphrase.as_deref())?;
         }
 
-        let budget = config.connect_timeout.max(Duration::from_secs(1));
-        let deadline = Instant::now() + budget;
-        let fingerprint = config.fingerprint();
-        let handles = SSH_RUNTIME.block_on(async {
-            let mut open: Vec<Handle<HopHandler>> = Vec::with_capacity(config.hops.len());
-            for (idx, hop) in config.hops.iter().enumerate() {
-                let remaining = deadline
-                    .saturating_duration_since(Instant::now())
-                    .min(READY_TIMEOUT);
-                if remaining.is_zero() {
-                    return Err(SqlDriverError::connect(
-                        "ssh",
-                        "ssh-unreachable",
-                        format!("{} timed out while opening the SSH tunnel.", hop_label(hop)),
-                    ));
-                }
-                let mut ssh_cfg = client::Config::default();
-                ssh_cfg.keepalive_interval = Some(KEEPALIVE_INTERVAL);
-                ssh_cfg.inactivity_timeout = None;
-                let ssh_cfg = Arc::new(ssh_cfg);
-
-                let seen = Arc::new(Mutex::new(None));
-                let handler = HopHandler {
-                    hop: hop.clone(),
-                    seen: Arc::clone(&seen),
-                };
-
-                let mut handle = if idx == 0 {
-                    let tcp = connect_first_hop_tcp(&config.first_addrs, remaining)
-                        .await
-                        .map_err(|e| {
-                            SqlDriverError::connect(
-                                "ssh",
-                                "ssh-unreachable",
-                                format!("{}: {e}", hop_label(hop)),
-                            )
-                        })?;
-                    match tokio_timeout(remaining, client::connect_stream(ssh_cfg, tcp, handler))
-                        .await
-                    {
-                        Ok(Ok(h)) => h,
-                        Ok(Err(e)) => {
-                            let seen_val = seen.lock().expect("hop key check").take();
-                            return Err(classify_hop_error(&e.to_string(), hop, seen_val));
-                        }
-                        Err(_) => {
-                            return Err(SqlDriverError::connect(
-                                "ssh",
-                                "ssh-unreachable",
-                                format!("{}: SSH handshake timed out.", hop_label(hop)),
-                            ));
-                        }
+        let deadline = Instant::now() + config.connect_timeout.max(Duration::from_secs(1));
+        let hops = SSH_RUNTIME.block_on(async {
+            let mut open = Vec::with_capacity(config.hops.len());
+            for hop in &config.hops {
+                let next = match open.last() {
+                    None => {
+                        let tcp = connect_first_hop_tcp(&config.first_addrs, time_left(deadline))
+                            .await
+                            .map_err(|e| unreachable_hop(format!("{}: {e}", hop_label(hop))))?;
+                        open_hop(tcp, hop, &config.auth, deadline).await?
                     }
-                } else {
-                    let prev = open.last().expect("previous SSH hop");
-                    let channel = match tokio_timeout(
-                        remaining,
-                        prev.channel_open_direct_tcpip(
-                            &hop.host,
-                            u32::from(hop.port),
-                            "127.0.0.1",
-                            0,
-                        ),
-                    )
-                    .await
-                    {
-                        Ok(Ok(ch)) => ch,
-                        Ok(Err(e)) => {
-                            return Err(SqlDriverError::connect(
-                                "ssh",
-                                "ssh-unreachable",
-                                format!("Could not forward to {}: {e}", hop_label(hop)),
-                            ));
-                        }
-                        Err(_) => {
-                            return Err(SqlDriverError::connect(
-                                "ssh",
-                                "ssh-unreachable",
-                                format!("Timed out forwarding to {}.", hop_label(hop)),
-                            ));
-                        }
-                    };
-                    let stream = channel.into_stream();
-                    match tokio_timeout(remaining, client::connect_stream(ssh_cfg, stream, handler))
-                        .await
-                    {
-                        Ok(Ok(h)) => h,
-                        Ok(Err(e)) => {
-                            let seen_val = seen.lock().expect("hop key check").take();
-                            return Err(classify_hop_error(&e.to_string(), hop, seen_val));
-                        }
-                        Err(_) => {
-                            return Err(SqlDriverError::connect(
-                                "ssh",
-                                "ssh-unreachable",
-                                format!("{}: SSH handshake timed out.", hop_label(hop)),
-                            ));
-                        }
+                    Some(from) => {
+                        let io = forward(from, &hop.host, hop.port, time_left(deadline)).await?;
+                        open_hop(io, hop, &config.auth, deadline).await?
                     }
                 };
-
-                let auth_remaining = deadline
-                    .saturating_duration_since(Instant::now())
-                    .max(Duration::from_secs(1));
-                match tokio_timeout(
-                    auth_remaining,
-                    authenticate_hop(&mut handle, hop, &config.auth),
-                )
-                .await
-                {
-                    Ok(Ok(())) => open.push(handle),
-                    Ok(Err(e)) => return Err(e),
-                    Err(_) => {
-                        return Err(SqlDriverError::connect(
-                            "ssh",
-                            "ssh-unreachable",
-                            format!("{}: SSH authentication timed out.", hop_label(hop)),
-                        ));
-                    }
-                }
+                open.push(next);
             }
-            Ok(open)
+            Ok::<_, SqlDriverError>(open)
         })?;
 
         Ok(Arc::new(Self {
-            fingerprint,
-            hops_handles: Mutex::new(handles),
+            fingerprint: config.fingerprint(),
+            hops: Arc::new(hops),
             closed: AtomicBool::new(false),
         }))
     }
@@ -1312,75 +1163,38 @@ impl SshTunnel {
     }
 
     pub fn is_alive(&self) -> bool {
-        if self.closed.load(Ordering::SeqCst) {
-            return false;
-        }
-        let guard = self.hops_handles.lock().expect("ssh handles mutex");
-        !guard.is_empty() && guard.iter().all(|h| !h.is_closed())
+        !self.closed.load(Ordering::SeqCst) && self.hops.iter().all(|h| !h.is_closed())
     }
 
     /// Opens an in-memory forwarded `direct-tcpip` channel to `target_host:target_port`.
     pub(crate) fn open_channel(
-        &self,
+        self: &Arc<Self>,
         target_host: &str,
         target_port: u16,
         timeout: Duration,
     ) -> Result<TunnelStream, SqlDriverError> {
-        if !self.is_alive() {
-            return Err(SqlDriverError::connect(
-                "ssh",
-                "ssh-unreachable",
-                "The SSH tunnel closed.",
-            ));
-        }
+        let bastion = self
+            .hops
+            .last()
+            .filter(|_| self.is_alive())
+            .ok_or_else(|| unreachable_hop("The SSH tunnel closed.".into()))?;
         let budget = timeout.max(Duration::from_secs(1));
-        let host = target_host.to_string();
-        let guard = self.hops_handles.lock().expect("ssh handles mutex");
-        let Some(last) = guard.last() else {
-            return Err(SqlDriverError::connect(
-                "ssh",
-                "ssh-unreachable",
-                "The SSH tunnel closed.",
-            ));
-        };
-        let channel = SSH_RUNTIME.block_on(async {
-            match tokio_timeout(
-                budget,
-                last.channel_open_direct_tcpip(&host, u32::from(target_port), "127.0.0.1", 0),
-            )
-            .await
-            {
-                Ok(Ok(ch)) => Ok(ch),
-                Ok(Err(e)) => Err(SqlDriverError::connect(
-                    "ssh",
-                    "ssh-unreachable",
-                    format!("Could not forward to {host}:{target_port}: {e}"),
-                )),
-                Err(_) => Err(SqlDriverError::connect(
-                    "ssh",
-                    "ssh-unreachable",
-                    format!("Timed out opening SSH channel to {host}:{target_port}."),
-                )),
-            }
-        })?;
-        Ok(TunnelStream::from_channel(channel))
+        let io = SSH_RUNTIME.block_on(forward(bastion, target_host, target_port, budget))?;
+        Ok(TunnelStream::new(io, Arc::clone(self)))
     }
 
     pub fn close(&self) {
-        self.closed.store(true, Ordering::SeqCst);
-        let handles: Vec<Handle<HopHandler>> = {
-            let mut guard = self.hops_handles.lock().expect("ssh handles mutex");
-            std::mem::take(&mut *guard)
-        };
-        if !handles.is_empty() {
-            SSH_RUNTIME.spawn(async move {
-                for h in handles.into_iter().rev() {
-                    let _ = h
-                        .disconnect(russh::Disconnect::ByApplication, "", "en")
-                        .await;
-                }
-            });
+        if self.closed.swap(true, Ordering::SeqCst) {
+            return;
         }
+        let hops = Arc::clone(&self.hops);
+        SSH_RUNTIME.spawn(async move {
+            for hop in hops.iter().rev() {
+                let _ = hop
+                    .disconnect(russh::Disconnect::ByApplication, "", "en")
+                    .await;
+            }
+        });
     }
 }
 
@@ -1417,36 +1231,33 @@ async fn connect_first_hop_tcp(
 
 #[derive(Default)]
 pub struct SshTunnelPool {
-    /// Pooled tunnels keyed by connection ID (or config fingerprint).
+    /// The tunnel of each connection, by connection ID.
     by_conn: Mutex<HashMap<String, Arc<SshTunnel>>>,
 }
 
 impl SshTunnelPool {
+    /// The connection's tunnel, or a new one. A tunnel it replaces closes with its last stream, so
+    /// a query that still runs through it can finish.
     pub fn acquire(
         &self,
         conn_id: &str,
         config: &SshTunnelConfig,
     ) -> Result<Arc<SshTunnel>, SqlDriverError> {
         let fp = config.fingerprint();
-        {
-            let mut guard = self.by_conn.lock().expect("ssh pool mutex");
-            if let Some(existing) = guard.get(conn_id) {
-                if existing.fingerprint() == fp && existing.is_alive() {
-                    return Ok(Arc::clone(existing));
-                }
-                let old = guard.remove(conn_id);
-                if let Some(t) = old {
-                    t.close();
-                }
-            }
+        let usable = |pool: &HashMap<String, Arc<SshTunnel>>| {
+            pool.get(conn_id)
+                .filter(|t| t.fingerprint() == fp && t.is_alive())
+                .cloned()
+        };
+        if let Some(existing) = usable(&self.by_conn.lock().expect("ssh pool mutex")) {
+            return Ok(existing);
         }
         let tunnel = SshTunnel::connect(config)?;
-        if !conn_id.is_empty() {
-            let mut guard = self.by_conn.lock().expect("ssh pool mutex");
-            if let Some(old) = guard.insert(conn_id.to_string(), Arc::clone(&tunnel)) {
-                old.close();
-            }
+        let mut pool = self.by_conn.lock().expect("ssh pool mutex");
+        if let Some(existing) = usable(&pool) {
+            return Ok(existing);
         }
+        pool.insert(conn_id.to_string(), Arc::clone(&tunnel));
         Ok(tunnel)
     }
 
@@ -1475,6 +1286,7 @@ pub(crate) mod tests {
     use russh::keys::ssh_key::{LineEnding, PrivateKey};
     use russh::server::{self, Auth, ChannelOpenHandle, Msg, Session, VerifiedPublicKey};
     use tokio::net::TcpListener as TokioTcpListener;
+    use tokio::sync::Notify;
 
     use super::*;
 
@@ -1569,6 +1381,13 @@ pub(crate) mod tests {
             reply: ChannelOpenHandle,
             _session: &mut Session,
         ) -> Result<(), Self::Error> {
+            if host_to_connect == "slow.test" {
+                tokio::spawn(async move {
+                    tokio::time::sleep(Duration::from_secs(5)).await;
+                    drop(reply);
+                });
+                return Ok(());
+            }
             let target = format!("{host_to_connect}:{port_to_connect}");
             match TokioTcpStream::connect(&target).await {
                 Ok(mut upstream) => {
@@ -1596,17 +1415,24 @@ pub(crate) mod tests {
 
     impl MockSshServer {
         pub(crate) fn spawn(auth: MockSshAuth) -> Self {
+            Self::spawn_with_keys(auth, &[Algorithm::Ed25519])
+        }
+
+        /// A server that holds one key of each algorithm; the last one is the one it reports.
+        fn spawn_with_keys(auth: MockSshAuth, algorithms: &[Algorithm]) -> Self {
             let mut rng = TestRng::fresh();
-            let host_key = PrivateKey::random(&mut rng, ssh_key::Algorithm::Ed25519)
-                .expect("generate ed25519 host key");
-            let host_pub = host_key.public_key().clone();
+            let keys: Vec<PrivateKey> = algorithms
+                .iter()
+                .map(|alg| PrivateKey::random(&mut rng, alg.clone()).expect("generate host key"))
+                .collect();
+            let host_pub = keys.last().expect("a host key").public_key().clone();
             let host_fingerprint = host_pub.fingerprint(HashAlg::Sha256).to_string();
             let host_key_type = host_pub.algorithm().as_str().to_string();
 
             let mut cfg = server::Config::default();
             cfg.auth_rejection_time = Duration::from_millis(50);
             cfg.auth_rejection_time_initial = Some(Duration::from_millis(0));
-            cfg.keys.push(host_key);
+            cfg.keys = keys;
             let cfg = Arc::new(cfg);
 
             let stop = Arc::new(Notify::new());
@@ -1704,115 +1530,183 @@ pub(crate) mod tests {
         assert_eq!(judge_host_key(&[], &fp), HostKeyVerdict::Unknown);
     }
 
-    #[test]
-    fn ssh_tunnel_checks_host_keys_authenticates_key_and_forwards_multihop() {
-        // Echo target behind the second SSH hop.
-        let echo_listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let echo_addr = echo_listener.local_addr().unwrap();
-        let echo_thread = std::thread::spawn(move || {
-            if let Ok((mut s, _)) = echo_listener.accept() {
-                let mut buf = [0u8; 32];
-                if let Ok(n) = s.read(&mut buf) {
-                    let _ = s.write_all(&buf[..n]);
-                }
+    fn password_auth() -> MockSshAuth {
+        MockSshAuth::Password("pw".into())
+    }
+
+    fn config(
+        hops: &[(&MockSshServer, Vec<KnownHostKey>)],
+        auth: Option<SshAuthSpec>,
+    ) -> SshTunnelConfig {
+        SshTunnelConfig {
+            hops: hops
+                .iter()
+                .map(|(server, known)| SshHopSpec {
+                    host: "127.0.0.1".into(),
+                    port: server.addr.port(),
+                    user: "alice".into(),
+                    known: known.clone(),
+                })
+                .collect(),
+            first_addrs: vec![hops[0].0.addr],
+            auth: auth.unwrap_or(SshAuthSpec::Password("pw".into())),
+            connect_timeout: Duration::from_secs(5),
+        }
+    }
+
+    fn other_key(key_type: &str) -> KnownHostKey {
+        KnownHostKey {
+            key_type: key_type.into(),
+            fingerprint: format!("SHA256:{}", "A".repeat(43)),
+            revoked: false,
+        }
+    }
+
+    /// Echoes what one client sends, and ends when that client is gone.
+    fn echo_target() -> (SocketAddr, std::thread::JoinHandle<()>) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let echo = std::thread::spawn(move || {
+            let (mut sock, _) = listener.accept().unwrap();
+            let mut buf = [0u8; 32];
+            while let Ok(n) = sock.read(&mut buf)
+                && n > 0
+            {
+                sock.write_all(&buf[..n]).unwrap();
             }
         });
+        (addr, echo)
+    }
 
+    fn assert_echoes(stream: &mut TunnelStream) {
+        stream.write_all(b"hello-ssh").unwrap();
+        let mut got = [0u8; 9];
+        stream.read_exact(&mut got).unwrap();
+        assert_eq!(&got, b"hello-ssh");
+    }
+
+    const WAIT: Duration = Duration::from_secs(5);
+
+    #[test]
+    fn ssh_tunnel_checks_host_keys_authenticates_key_and_forwards_multihop() {
+        let (target, echo) = echo_target();
         let mut rng = TestRng::fresh();
-        let client_key = PrivateKey::random(&mut rng, ssh_key::Algorithm::Ed25519).unwrap();
+        let client_key = PrivateKey::random(&mut rng, Algorithm::Ed25519).unwrap();
         let client_fp = client_key
             .public_key()
             .fingerprint(HashAlg::Sha256)
             .to_string();
-        let enc_pem = client_key
-            .encrypt(&mut rng, "pass123")
-            .unwrap()
-            .to_openssh(LineEnding::LF)
-            .unwrap()
-            .to_string();
-
+        let auth = SshAuthSpec::Key {
+            pem: client_key
+                .encrypt(&mut rng, "pass123")
+                .unwrap()
+                .to_openssh(LineEnding::LF)
+                .unwrap()
+                .to_string(),
+            passphrase: Some("pass123".into()),
+        };
         let hop1 = MockSshServer::spawn(MockSshAuth::PublicKey(client_fp.clone()));
         let hop2 = MockSshServer::spawn(MockSshAuth::PublicKey(client_fp));
 
-        // 1. Unknown host key returns ssh-host-unknown with host_key metadata.
-        let unknown_cfg = SshTunnelConfig {
-            hops: vec![SshHopSpec {
-                host: "127.0.0.1".into(),
-                port: hop1.addr.port(),
-                user: "alice".into(),
-                known: vec![],
-            }],
-            first_addrs: vec![hop1.addr],
-            auth: SshAuthSpec::Key {
-                pem: enc_pem.clone(),
-                passphrase: Some("pass123".into()),
-            },
-            connect_timeout: Duration::from_secs(5),
-        };
-        let err = SshTunnel::connect(&unknown_cfg).err().unwrap();
+        let unknown = config(&[(&hop1, vec![])], Some(auth.clone()));
+        let err = SshTunnel::connect(&unknown).err().unwrap();
         assert_eq!(err.fix, Some("ssh-host-unknown"));
         assert_eq!(
             err.host_key.as_ref().map(|k| k.fingerprint.as_str()),
             Some(hop1.host_fingerprint.as_str())
         );
 
-        // 2. Changed host key returns ssh-host-changed.
-        let changed_cfg = SshTunnelConfig {
-            hops: vec![SshHopSpec {
-                host: "127.0.0.1".into(),
-                port: hop1.addr.port(),
-                user: "alice".into(),
-                known: vec![KnownHostKey {
-                    key_type: "ssh-ed25519".into(),
-                    fingerprint: "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA".into(),
-                    revoked: false,
-                }],
-            }],
-            first_addrs: vec![hop1.addr],
-            auth: SshAuthSpec::Key {
-                pem: enc_pem.clone(),
-                passphrase: Some("pass123".into()),
-            },
-            connect_timeout: Duration::from_secs(5),
-        };
-        assert_eq!(
-            SshTunnel::connect(&changed_cfg).err().unwrap().fix,
-            Some("ssh-host-changed")
+        let changed = config(
+            &[(&hop1, vec![other_key("ssh-ed25519")])],
+            Some(auth.clone()),
         );
+        let err = SshTunnel::connect(&changed).err().unwrap();
+        assert_eq!(err.fix, Some("ssh-host-changed"));
 
-        // 3. Multi-hop jump (hop1 -> hop2) forwards direct-tcpip to echo target.
-        let multi_cfg = SshTunnelConfig {
-            hops: vec![
-                SshHopSpec {
-                    host: "127.0.0.1".into(),
-                    port: hop1.addr.port(),
-                    user: "alice".into(),
-                    known: vec![hop1.known_key()],
-                },
-                SshHopSpec {
-                    host: "127.0.0.1".into(),
-                    port: hop2.addr.port(),
-                    user: "alice".into(),
-                    known: vec![hop2.known_key()],
-                },
-            ],
-            first_addrs: vec![hop1.addr],
-            auth: SshAuthSpec::Key {
-                pem: enc_pem,
-                passphrase: Some("pass123".into()),
-            },
-            connect_timeout: Duration::from_secs(5),
+        let hops = [
+            (&hop1, vec![hop1.known_key()]),
+            (&hop2, vec![hop2.known_key()]),
+        ];
+        let tunnel = SshTunnel::connect(&config(&hops, Some(auth))).expect("open the tunnel");
+        let mut stream = tunnel
+            .open_channel("127.0.0.1", target.port(), WAIT)
+            .expect("open a channel");
+        assert_echoes(&mut stream);
+        stream.close();
+        echo.join().unwrap();
+    }
+
+    #[test]
+    fn a_server_with_several_host_keys_is_asked_for_the_known_one() {
+        let p256 = Algorithm::Ecdsa {
+            curve: ssh_key::EcdsaCurve::NistP256,
         };
-        let tunnel = SshTunnel::connect(&multi_cfg).expect("open multi-hop tunnel");
-        let mut ch = tunnel
-            .open_channel("127.0.0.1", echo_addr.port(), Duration::from_secs(5))
-            .expect("open direct-tcpip channel");
-        ch.write_all(b"hello-ssh").unwrap();
-        let mut got = [0u8; 9];
-        ch.read_exact(&mut got).unwrap();
-        assert_eq!(&got, b"hello-ssh");
-        ch.close();
-        tunnel.close();
-        let _ = echo_thread.join();
+        let server = MockSshServer::spawn_with_keys(password_auth(), &[Algorithm::Ed25519, p256]);
+        SshTunnel::connect(&config(&[(&server, vec![server.known_key()])], None))
+            .expect("the known key is trusted");
+
+        // With no key of the known type, the server may be another machine.
+        let rsa = config(&[(&server, vec![other_key("ssh-rsa")])], None);
+        let err = SshTunnel::connect(&rsa).err().unwrap();
+        assert_eq!(err.fix, Some("ssh-host-changed"), "{}", err.message);
+    }
+
+    #[test]
+    fn a_dropped_stream_closes_its_channel() {
+        let (target, echo) = echo_target();
+        let server = MockSshServer::spawn(password_auth());
+        let tunnel =
+            SshTunnel::connect(&config(&[(&server, vec![server.known_key()])], None)).unwrap();
+        let mut stream = tunnel
+            .open_channel("127.0.0.1", target.port(), WAIT)
+            .unwrap();
+        assert_echoes(&mut stream);
+        drop(stream);
+        let until = Instant::now() + WAIT;
+        while !echo.is_finished() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(echo.is_finished(), "the target still holds the connection");
+    }
+
+    #[test]
+    fn a_slow_channel_does_not_hold_up_the_tunnel() {
+        let (target, echo) = echo_target();
+        let server = MockSshServer::spawn(password_auth());
+        let tunnel =
+            SshTunnel::connect(&config(&[(&server, vec![server.known_key()])], None)).unwrap();
+        let slow = {
+            let tunnel = Arc::clone(&tunnel);
+            std::thread::spawn(move || tunnel.open_channel("slow.test", 1, Duration::from_secs(3)))
+        };
+        std::thread::sleep(Duration::from_millis(200));
+        let mut stream = tunnel
+            .open_channel("127.0.0.1", target.port(), WAIT)
+            .unwrap();
+        assert_echoes(&mut stream);
+        assert!(!slow.is_finished(), "the slow channel was waited for");
+        assert!(slow.join().unwrap().is_err());
+        drop(stream);
+        echo.join().unwrap();
+    }
+
+    #[test]
+    fn a_replaced_tunnel_stays_up_while_a_stream_uses_it() {
+        let (target, echo) = echo_target();
+        let server = MockSshServer::spawn(password_auth());
+        let known = server.known_key();
+        let pool = SshTunnelPool::default();
+        let first = pool
+            .acquire("conn", &config(&[(&server, vec![known.clone()])], None))
+            .unwrap();
+        let mut stream = first
+            .open_channel("127.0.0.1", target.port(), WAIT)
+            .unwrap();
+        drop(first);
+        let more_keys = config(&[(&server, vec![known, other_key("ssh-rsa")])], None);
+        pool.acquire("conn", &more_keys).unwrap();
+        assert_echoes(&mut stream);
+        drop(stream);
+        echo.join().unwrap();
     }
 }
