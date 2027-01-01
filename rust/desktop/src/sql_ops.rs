@@ -1,4 +1,5 @@
 use std::collections::{HashMap, HashSet};
+#[cfg(test)]
 use std::env;
 use std::fs;
 use std::io::ErrorKind;
@@ -40,6 +41,10 @@ use crate::sql_mssql::{MssqlClient, MssqlSessionPool};
 use crate::sql_mysql::{MysqlClient, MysqlSessionPool};
 use crate::sql_postgres::{PgClient, PgSessionPool};
 use crate::sql_socket::{SocketClient, SocketConfig};
+use crate::sql_ssh::{
+    SshAuthSpec, SshHopSpec, SshTargetStore, SshTunnel, SshTunnelConfig, SshTunnelPool,
+    ssh_agent_status,
+};
 
 const CONNECTIONS_FILE: &str = "sql-connections.json";
 const CONNECTIONS_LOCK: &str = "sql-connections.lock";
@@ -51,7 +56,6 @@ const FREE_SAVED_CONNECTIONS: usize = 3;
 const INTROSPECT_BUDGET: Duration = Duration::from_secs(30);
 const MAX_ADHOC_CONNECTIONS: usize = 20;
 const MAX_SESSION_SECRETS: usize = 128;
-const MAX_TRUSTED_HOST_KEYS: usize = 256;
 const DNS_LOOKUP_TIMEOUT: Duration = Duration::from_secs(5);
 const TCP_TEST_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -92,7 +96,9 @@ pub struct SqlService {
     adhoc_connections: Mutex<Vec<Value>>,
     session_secrets: Mutex<HashMap<String, StoredSecrets>>,
     keep_on_success: Mutex<HashSet<String>>,
-    trusted_host_keys: Mutex<HashMap<String, String>>,
+    keep_ssh_on_success: Mutex<HashSet<String>>,
+    ssh_targets: Arc<SshTargetStore>,
+    ssh_tunnels: Arc<SshTunnelPool>,
     mutation_lock: Mutex<()>,
     runs: SqlRunManager,
     pg_sessions: Arc<PgSessionPool>,
@@ -123,6 +129,7 @@ impl SqlService {
             .flatten()
             .unwrap_or_default()
             .listed;
+        let ssh_targets = Arc::new(SshTargetStore::new(&user_data_dir, Arc::clone(&sandbox)));
         Self {
             user_data_dir,
             sandbox,
@@ -134,7 +141,9 @@ impl SqlService {
             adhoc_connections: Mutex::new(Vec::new()),
             session_secrets: Mutex::new(HashMap::new()),
             keep_on_success: Mutex::new(HashSet::new()),
-            trusted_host_keys: Mutex::new(HashMap::new()),
+            keep_ssh_on_success: Mutex::new(HashSet::new()),
+            ssh_targets,
+            ssh_tunnels: Arc::new(SshTunnelPool::default()),
             mutation_lock: Mutex::new(()),
             runs: SqlRunManager::default(),
             pg_sessions: Arc::new(PgSessionPool::default()),
@@ -153,6 +162,7 @@ impl SqlService {
         self.pg_sessions.stop_all();
         self.mysql_sessions.stop_all();
         self.mssql_sessions.stop_all();
+        self.ssh_tunnels.stop_all();
     }
 
     pub fn stop_for_root(&self, root_id: &str) {
@@ -477,6 +487,13 @@ impl SqlService {
         self.pg_sessions.drop_session(&id);
         self.mysql_sessions.drop_session(&id);
         self.mssql_sessions.drop_session(&id);
+        self.ssh_tunnels.drop_connection(&id);
+        if ssh_target_changed || !keeps_ssh_secret || ssh_password.is_some() {
+            self.keep_ssh_on_success
+                .lock()
+                .expect("keep_ssh_on_success mutex")
+                .remove(&id);
+        }
 
         {
             let mut secrets = self.session_secrets.lock().expect("sql secrets mutex");
@@ -615,9 +632,14 @@ impl SqlService {
         self.pg_sessions.drop_session(id);
         self.mysql_sessions.drop_session(id);
         self.mssql_sessions.drop_session(id);
+        self.ssh_tunnels.drop_connection(id);
         self.keep_on_success
             .lock()
             .expect("keep_on_success mutex")
+            .remove(id);
+        self.keep_ssh_on_success
+            .lock()
+            .expect("keep_ssh_on_success mutex")
             .remove(id);
         self.session_secrets
             .lock()
@@ -702,7 +724,26 @@ impl SqlService {
             entry.database = Some(pw.to_string());
         }
         drop(secrets);
-        if kind != "ssh" {
+        if kind == "ssh" {
+            let is_saved_ssh_keychain = self
+                .saved_connections
+                .lock()
+                .expect("saved_connections mutex")
+                .iter()
+                .any(|c| {
+                    c["id"].as_str() == Some(id)
+                        && c["ssh"]["secretMode"].as_str() == Some("keychain")
+                });
+            let mut keep = self
+                .keep_ssh_on_success
+                .lock()
+                .expect("keep_ssh_on_success mutex");
+            if is_saved_ssh_keychain {
+                keep.insert(id.to_string());
+            } else {
+                keep.remove(id);
+            }
+        } else {
             let is_saved_keychain = self
                 .saved_connections
                 .lock()
@@ -736,37 +777,38 @@ impl SqlService {
         let Some(port) = valid_port(port_u64) else {
             return json!({ "ok": false });
         };
-        let key = format!("{host}:{port}");
-        let mut guard = self
-            .trusted_host_keys
-            .lock()
-            .expect("trusted_host_keys mutex");
-        if guard.len() >= MAX_TRUSTED_HOST_KEYS && !guard.contains_key(&key) {
-            return json!({ "ok": false });
-        }
-        guard.insert(key, fp.to_string());
-        json!({ "ok": true })
+        json!({ "ok": self.ssh_targets.trust(host, port, fp) })
     }
 
     fn ssh_info(&self, args: &[Value]) -> Value {
         let alias = args.first().and_then(Value::as_str).unwrap_or("").trim();
-        let agent_available = env::var_os("SSH_AUTH_SOCK").is_some();
+        let (agent_available, key_count) = ssh_agent_status();
         let config = if !alias.is_empty() {
             read_ssh_alias(alias)
         } else {
             None
         };
+        let agent = match key_count {
+            Some(keys) => json!({ "available": agent_available, "keys": keys }),
+            None => json!({ "available": agent_available }),
+        };
         json!({
             "config": config,
-            "agent": { "available": agent_available },
+            "agent": agent,
         })
     }
 
-    fn pick_file(&self, _args: &[Value]) -> Value {
+    fn pick_file(&self, args: &[Value]) -> Value {
         let Some(chosen) = self.dialogs.pick_any_file() else {
             return json!({ "canceled": true });
         };
-        if self.sandbox.is_blocked_lexical_or_real(&chosen) {
+        let is_ssh_key = args.first().and_then(Value::as_str) == Some("ssh-key");
+        let blocked = if is_ssh_key {
+            self.ssh_targets.is_ssh_key_path_blocked(&chosen)
+        } else {
+            self.sandbox.is_blocked_lexical_or_real(&chosen)
+        };
+        if blocked {
             return json!({ "canceled": true, "blocked": true });
         }
         json!({
@@ -925,23 +967,20 @@ impl SqlService {
             });
         }
 
-        if conn["ssh"].is_object() {
-            return json!({
-                "ok": false,
-                "totalMs": started.elapsed().as_millis() as u64,
-                "steps": [{ "id": "ssh", "status": "failed", "detail": "SSH tunnels are not supported in this shell." }]
-            });
-        }
-
         if is_http_sql_engine(engine) {
             let explicit_pw = target
                 .get("password")
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            let explicit_ssh = target
+                .get("sshPassword")
                 .and_then(Value::as_str)
                 .map(str::to_string);
             let is_saved_target = target.get("connectionId").is_some();
             return self.test_http_connection(
                 &conn,
                 explicit_pw.as_deref(),
+                explicit_ssh.as_deref(),
                 is_saved_target,
                 started,
             );
@@ -952,10 +991,15 @@ impl SqlService {
                 .get("password")
                 .and_then(Value::as_str)
                 .map(str::to_string);
+            let explicit_ssh = target
+                .get("sshPassword")
+                .and_then(Value::as_str)
+                .map(str::to_string);
             let is_saved_target = target.get("connectionId").is_some();
             return self.test_socket_connection(
                 &conn,
                 explicit_pw.as_deref(),
+                explicit_ssh.as_deref(),
                 is_saved_target,
                 started,
             );
@@ -1150,15 +1194,6 @@ impl SqlService {
         }
 
         if is_http_sql_engine(engine) {
-            if conn["ssh"].is_object() {
-                return failed_sql_run(
-                    engine,
-                    started.elapsed().as_millis() as u64,
-                    "connection-failed",
-                    "SSH tunnels are not supported in this shell.",
-                    Some("ssh-unreachable"),
-                );
-            }
             if let Some(obj) = conn.as_object()
                 && self.draft_has_blocked_path(obj)
             {
@@ -1174,26 +1209,42 @@ impl SqlService {
                 !options.force_read_only && options.read_write_confirm.is_some() && writes;
             let timeout = Duration::from_millis(options.timeout_ms);
             let password = self.resolve_db_password(&conn, None);
+            let ssh_secret = self.resolve_ssh_secret(&conn, None);
             let used_pw = password.as_ref().ok().cloned().flatten();
+            let used_ssh = ssh_secret.as_ref().ok().cloned().flatten();
             let (target, statement, read_only) = (conn.clone(), sql.to_string(), guarded.read_only);
+            let ssh_targets = Arc::clone(&self.ssh_targets);
+            let ssh_tunnels = Arc::clone(&self.ssh_tunnels);
+            let pool_id = conn_id.to_string();
             let run_outcome = self.runs.execute_http_run(
                 &run,
                 engine,
                 writes,
                 options.timeout_ms,
                 move |control| {
-                    connect_http_engine(&target, password, read_only, timeout)?
-                        .driver
-                        .run(&statement, host_read_write, control)
+                    connect_http_engine(
+                        &target,
+                        password,
+                        ssh_secret,
+                        &ssh_targets,
+                        &ssh_tunnels,
+                        Some(&pool_id),
+                        read_only,
+                        timeout,
+                    )?
+                    .driver
+                    .run(&statement, host_read_write, control)
                 },
             );
             return match run_outcome {
                 Ok(res) => {
                     self.keep_asked_password(&conn, used_pw.as_deref());
+                    self.keep_asked_ssh_secret(&conn, used_ssh.as_deref());
                     res
                 }
                 Err(mut err) => {
                     self.forget_refused_password(&conn, &mut err);
+                    self.handle_ssh_error(&conn, true, &mut err);
                     let status = if err.timed_out {
                         "timeout"
                     } else if err.cancelled {
@@ -1226,15 +1277,6 @@ impl SqlService {
                     None,
                 );
             }
-            if conn["ssh"].is_object() {
-                return failed_sql_run(
-                    engine,
-                    started.elapsed().as_millis() as u64,
-                    "connection-failed",
-                    "SSH tunnels are not supported in this shell.",
-                    Some("ssh-unreachable"),
-                );
-            }
             if let Some(obj) = conn.as_object()
                 && self.draft_has_blocked_path(obj)
             {
@@ -1250,7 +1292,9 @@ impl SqlService {
                 !options.force_read_only && options.read_write_confirm.is_some() && writes;
             let timeout = Duration::from_millis(options.timeout_ms);
             let password = self.resolve_db_password(&conn, None);
+            let ssh_secret = self.resolve_ssh_secret(&conn, None);
             let used_pw = password.as_ref().ok().cloned().flatten();
+            let used_ssh = ssh_secret.as_ref().ok().cloned().flatten();
             let (target, statement, read_only) = (conn.clone(), sql.to_string(), guarded.read_only);
             let engine_owned = engine.to_string();
             let session_id = if options.force_read_only {
@@ -1258,16 +1302,28 @@ impl SqlService {
             } else {
                 conn_id.to_string()
             };
+            let pool_id = conn_id.to_string();
             let pg_sessions = Arc::clone(&self.pg_sessions);
             let mysql_sessions = Arc::clone(&self.mysql_sessions);
             let mssql_sessions = Arc::clone(&self.mssql_sessions);
+            let ssh_targets = Arc::clone(&self.ssh_targets);
+            let ssh_tunnels = Arc::clone(&self.ssh_tunnels);
             let run_outcome = self.runs.execute_http_run(
                 &run,
                 engine,
                 writes,
                 options.timeout_ms,
                 move |control| {
-                    let prepared = build_socket_config(&target, password, read_only, timeout)?;
+                    let prepared = build_socket_config(
+                        &target,
+                        password,
+                        ssh_secret,
+                        &ssh_targets,
+                        &ssh_tunnels,
+                        Some(&pool_id),
+                        read_only,
+                        timeout,
+                    )?;
                     match engine_owned.as_str() {
                         "postgres" => pg_sessions.run_query(
                             &session_id,
@@ -1299,10 +1355,12 @@ impl SqlService {
             return match run_outcome {
                 Ok(res) => {
                     self.keep_asked_password(&conn, used_pw.as_deref());
+                    self.keep_asked_ssh_secret(&conn, used_ssh.as_deref());
                     res
                 }
                 Err(mut err) => {
                     self.forget_refused_password(&conn, &mut err);
+                    self.handle_ssh_error(&conn, true, &mut err);
                     let status = if err.timed_out {
                         "timeout"
                     } else if err.cancelled {
@@ -1399,8 +1457,7 @@ impl SqlService {
         if !matches!(
             engine,
             "neon" | "clickhouse" | "postgres" | "mysql" | "sqlserver"
-        ) || conn["ssh"].is_object()
-            || !crate::sql_engine::is_estimable_sql_statement(engine, sql)
+        ) || !crate::sql_engine::is_estimable_sql_statement(engine, sql)
         {
             return Value::Null;
         }
@@ -1421,9 +1478,14 @@ impl SqlService {
                 Some(Ok(ctx)) => Some(ctx),
                 None => None,
             };
-            let Ok(prepared) =
-                self.prepare_socket_config(&conn, None, true, Duration::from_secs(15))
-            else {
+            let Ok(prepared) = self.prepare_socket_config(
+                &conn,
+                None,
+                None,
+                Some(conn_id),
+                true,
+                Duration::from_secs(15),
+            ) else {
                 return Value::Null;
             };
             let Ok(mut client) = connect_socket_client(engine, &prepared) else {
@@ -1446,8 +1508,14 @@ impl SqlService {
                 _ => Value::Null,
             };
         }
-        let Ok(prepared) = self.prepare_http_engine(&conn, None, true, Duration::from_secs(15))
-        else {
+        let Ok(prepared) = self.prepare_http_engine(
+            &conn,
+            None,
+            None,
+            Some(conn_id),
+            true,
+            Duration::from_secs(15),
+        ) else {
             return Value::Null;
         };
         let est = match prepared.driver {
@@ -1500,12 +1568,6 @@ impl SqlService {
             };
         }
         if is_http_sql_engine(engine) {
-            if conn["ssh"].is_object() {
-                return json!({
-                    "errorMessage": "SSH tunnels are not supported in this shell.",
-                    "fix": "ssh-unreachable",
-                });
-            }
             if let Some(obj) = conn.as_object()
                 && self.draft_has_blocked_path(obj)
             {
@@ -1514,10 +1576,18 @@ impl SqlService {
                     "fix": "blocked-path",
                 });
             }
-            let prepared = match self.prepare_http_engine(&conn, None, true, INTROSPECT_BUDGET) {
+            let prepared = match self.prepare_http_engine(
+                &conn,
+                None,
+                None,
+                Some(conn_id),
+                true,
+                INTROSPECT_BUDGET,
+            ) {
                 Ok(p) => p,
                 Err(mut err) => {
                     self.forget_refused_password(&conn, &mut err);
+                    self.handle_ssh_error(&conn, true, &mut err);
                     let mut out = json!({ "errorMessage": err.message });
                     if let Some(fix) = err.fix {
                         out["fix"] = Value::String(fix.to_string());
@@ -1526,6 +1596,7 @@ impl SqlService {
                 }
             };
             let used_pw = prepared.password.clone();
+            let used_ssh = prepared.ssh_secret.clone();
             let res = match prepared.driver {
                 HttpSqlDriver::D1(client) => client.introspect(&req),
                 HttpSqlDriver::Libsql(client) => client.introspect(&req),
@@ -1535,10 +1606,12 @@ impl SqlService {
             return match res {
                 Ok(val) => {
                     self.keep_asked_password(&conn, used_pw.as_deref());
+                    self.keep_asked_ssh_secret(&conn, used_ssh.as_deref());
                     val
                 }
                 Err(mut err) => {
                     self.forget_refused_password(&conn, &mut err);
+                    self.handle_ssh_error(&conn, true, &mut err);
                     let mut out = json!({ "errorMessage": err.message });
                     if let Some(fix) = err.fix {
                         out["fix"] = Value::String(fix.to_string());
@@ -1548,12 +1621,6 @@ impl SqlService {
             };
         }
         if is_socket_sql_engine(engine) {
-            if conn["ssh"].is_object() {
-                return json!({
-                    "errorMessage": "SSH tunnels are not supported in this shell.",
-                    "fix": "ssh-unreachable",
-                });
-            }
             if let Some(obj) = conn.as_object()
                 && self.draft_has_blocked_path(obj)
             {
@@ -1562,10 +1629,18 @@ impl SqlService {
                     "fix": "blocked-path",
                 });
             }
-            let prepared = match self.prepare_socket_config(&conn, None, true, INTROSPECT_BUDGET) {
+            let prepared = match self.prepare_socket_config(
+                &conn,
+                None,
+                None,
+                Some(conn_id),
+                true,
+                INTROSPECT_BUDGET,
+            ) {
                 Ok(p) => p,
                 Err(mut err) => {
                     self.forget_refused_password(&conn, &mut err);
+                    self.handle_ssh_error(&conn, true, &mut err);
                     let mut out = json!({ "errorMessage": err.message });
                     if let Some(fix) = err.fix {
                         out["fix"] = Value::String(fix.to_string());
@@ -1574,6 +1649,7 @@ impl SqlService {
                 }
             };
             let used_pw = prepared.config.password.clone();
+            let used_ssh = prepared.ssh_secret.clone();
             let res = connect_socket_client(engine, &prepared).and_then(|mut client| {
                 client.set_io_timeout(Some(INTROSPECT_BUDGET));
                 let out = client.introspect(&req);
@@ -1583,10 +1659,12 @@ impl SqlService {
             return match res {
                 Ok(val) => {
                     self.keep_asked_password(&conn, used_pw.as_deref());
+                    self.keep_asked_ssh_secret(&conn, used_ssh.as_deref());
                     val
                 }
                 Err(mut err) => {
                     self.forget_refused_password(&conn, &mut err);
+                    self.handle_ssh_error(&conn, true, &mut err);
                     let mut out = json!({ "errorMessage": err.message });
                     if let Some(fix) = err.fix {
                         out["fix"] = Value::String(fix.to_string());
@@ -1716,8 +1794,14 @@ impl SqlService {
                     "fix": "blocked-path",
                 });
             }
-            let mut prepared = match self.prepare_http_engine(&conn, None, false, INTROSPECT_BUDGET)
-            {
+            let mut prepared = match self.prepare_http_engine(
+                &conn,
+                None,
+                None,
+                Some(conn_id),
+                false,
+                INTROSPECT_BUDGET,
+            ) {
                 Ok(p) => p,
                 Err(err) => {
                     let mut out = json!({
@@ -1787,6 +1871,7 @@ impl SqlService {
                         message: err.message.clone(),
                         step: None,
                         fix: err.fix,
+                        host_key: None,
                         cancelled: false,
                         timed_out: false,
                         explained: false,
@@ -1809,14 +1894,6 @@ impl SqlService {
         }
 
         if is_socket_sql_engine(&guarded.engine) {
-            if conn["ssh"].is_object() {
-                return json!({
-                    "ok": false,
-                    "reason": "failed",
-                    "message": "SSH tunnels are not supported in this shell.",
-                    "fix": "ssh-unreachable",
-                });
-            }
             if let Some(obj) = conn.as_object()
                 && self.draft_has_blocked_path(obj)
             {
@@ -1827,10 +1904,18 @@ impl SqlService {
                     "fix": "blocked-path",
                 });
             }
-            let prepared = match self.prepare_socket_config(&conn, None, false, INTROSPECT_BUDGET) {
+            let prepared = match self.prepare_socket_config(
+                &conn,
+                None,
+                None,
+                Some(conn_id),
+                false,
+                INTROSPECT_BUDGET,
+            ) {
                 Ok(p) => p,
                 Err(mut err) => {
                     self.forget_refused_password(&conn, &mut err);
+                    self.handle_ssh_error(&conn, true, &mut err);
                     let mut out = json!({
                         "ok": false,
                         "reason": "failed",
@@ -1843,10 +1928,12 @@ impl SqlService {
                 }
             };
             let used_pw = prepared.config.password.clone();
+            let used_ssh = prepared.ssh_secret.clone();
             let mut client = match connect_socket_client(&guarded.engine, &prepared) {
                 Ok(c) => c,
                 Err(mut err) => {
                     self.forget_refused_password(&conn, &mut err);
+                    self.handle_ssh_error(&conn, true, &mut err);
                     let mut out = json!({
                         "ok": false,
                         "reason": "failed",
@@ -1870,6 +1957,7 @@ impl SqlService {
                 Err(mut err) => {
                     client.close();
                     self.forget_refused_password(&conn, &mut err);
+                    self.handle_ssh_error(&conn, true, &mut err);
                     let mut out = json!({
                         "ok": false,
                         "reason": "failed",
@@ -1901,6 +1989,7 @@ impl SqlService {
             return match apply_res {
                 Ok(applied) => {
                     self.keep_asked_password(&conn, used_pw.as_deref());
+                    self.keep_asked_ssh_secret(&conn, used_ssh.as_deref());
                     json!({ "ok": true, "applied": applied })
                 }
                 Err(err) => {
@@ -1908,6 +1997,7 @@ impl SqlService {
                         message: err.message.clone(),
                         step: None,
                         fix: err.fix,
+                        host_key: None,
                         cancelled: false,
                         timed_out: false,
                         explained: false,
@@ -2073,39 +2163,210 @@ impl SqlService {
         }
     }
 
+    fn resolve_ssh_secret(
+        &self,
+        conn: &Value,
+        explicit: Option<&str>,
+    ) -> Result<Option<String>, SqlDriverError> {
+        let Some(ssh) = conn.get("ssh").and_then(Value::as_object) else {
+            return Ok(None);
+        };
+        let mode = ssh
+            .get("secretMode")
+            .and_then(Value::as_str)
+            .unwrap_or("none");
+        if mode == "none" {
+            return Ok(None);
+        }
+        if let Some(pw) = explicit {
+            return Ok(Some(pw.to_string()));
+        }
+        let id = conn["id"].as_str().unwrap_or("");
+        if let Some(pw) = self
+            .session_secrets
+            .lock()
+            .expect("sql secrets mutex")
+            .get(id)
+            .and_then(|s| s.ssh.clone())
+        {
+            return Ok(Some(pw));
+        }
+        if mode == "keychain"
+            && let Some(key) = secret_ref(conn, "ssh")
+            && let Some(pw) = self.secrets.get_internal(key)
+        {
+            return Ok(Some(pw));
+        }
+        Err(SqlDriverError::connect(
+            "ssh",
+            "ssh-password-needed",
+            "The SSH sign-in needs its password or key passphrase.",
+        ))
+    }
+
+    fn handle_ssh_error(&self, conn: &Value, is_saved_target: bool, err: &mut SqlDriverError) {
+        if let Some(ref hk) = err.host_key {
+            self.ssh_targets.remember(hk);
+        }
+        if !is_saved_target || !matches!(err.fix, Some("ssh-auth" | "ssh-key")) {
+            return;
+        }
+        let id = conn["id"].as_str().unwrap_or("");
+        if id.is_empty() {
+            return;
+        }
+        let mode = conn["ssh"]["secretMode"].as_str().unwrap_or("none");
+        let was_asked = self
+            .keep_ssh_on_success
+            .lock()
+            .expect("keep_ssh_on_success mutex")
+            .remove(id);
+        if mode == "session" || was_asked {
+            let mut secrets = self.session_secrets.lock().expect("sql secrets mutex");
+            if let Some(entry) = secrets.get_mut(id) {
+                entry.ssh = None;
+                if entry.database.is_none() {
+                    secrets.remove(id);
+                }
+            }
+            err.fix = Some("ssh-password-needed");
+        }
+    }
+
+    fn keep_asked_ssh_secret(&self, conn: &Value, used_secret: Option<&str>) {
+        let Some(used) = used_secret else { return };
+        let id = conn["id"].as_str().unwrap_or("");
+        if id.is_empty() || !self.secrets.is_encrypted() {
+            return;
+        }
+        let should_keep = self
+            .keep_ssh_on_success
+            .lock()
+            .expect("keep_ssh_on_success mutex")
+            .remove(id);
+        if !should_keep {
+            return;
+        }
+        let typed = self
+            .session_secrets
+            .lock()
+            .expect("sql secrets mutex")
+            .get(id)
+            .and_then(|s| s.ssh.clone());
+        if typed.as_deref() != Some(used) {
+            return;
+        }
+        let _mutation = self.mutation_lock.lock().expect("sql mutation mutex");
+        let Ok((_lock, mut stored)) = self.begin_change() else {
+            return;
+        };
+        let next = &mut stored.listed;
+        let Some(idx) = next.iter().position(|c| c["id"].as_str() == Some(id)) else {
+            return;
+        };
+        if next[idx]["ssh"]["secretMode"].as_str() != Some("keychain") {
+            return;
+        }
+        let Some(curr_obj) = next[idx].as_object() else {
+            return;
+        };
+        if !same_connection_target(conn, curr_obj) {
+            return;
+        }
+        let key = fresh_secret_id(id, "ssh");
+        if self.secrets.set_internal(&key, used).is_err() {
+            return;
+        }
+        let previous = next[idx].clone();
+        if !next[idx][SECRET_IDS].is_object() {
+            next[idx][SECRET_IDS] = json!({});
+        }
+        next[idx][SECRET_IDS]["ssh"] = json!(key);
+        let updated = next[idx].clone();
+        if persist_connections(&self.user_data_dir, &stored).is_err() {
+            let _ = self.secrets.delete_internal(&key);
+            return;
+        }
+        *self
+            .saved_connections
+            .lock()
+            .expect("saved_connections mutex") = stored.listed;
+        let _ = self.purge_unreferenced(id, &previous, &updated);
+        let mut secrets = self.session_secrets.lock().expect("sql secrets mutex");
+        if let Some(entry) = secrets.get_mut(id) {
+            if entry.ssh.as_deref() == Some(used) {
+                entry.ssh = None;
+            }
+            if entry.database.is_none() && entry.ssh.is_none() {
+                secrets.remove(id);
+            }
+        }
+    }
+
     fn prepare_http_engine(
         &self,
         conn: &Value,
         explicit_password: Option<&str>,
+        explicit_ssh: Option<&str>,
+        pool_conn_id: Option<&str>,
         read_only: bool,
         timeout: Duration,
     ) -> Result<PreparedHttpEngine, SqlDriverError> {
         let password = self.resolve_db_password(conn, explicit_password);
-        connect_http_engine(conn, password, read_only, timeout)
+        let ssh_secret = self.resolve_ssh_secret(conn, explicit_ssh);
+        connect_http_engine(
+            conn,
+            password,
+            ssh_secret,
+            &self.ssh_targets,
+            &self.ssh_tunnels,
+            pool_conn_id,
+            read_only,
+            timeout,
+        )
     }
 
     fn prepare_socket_config(
         &self,
         conn: &Value,
         explicit_password: Option<&str>,
+        explicit_ssh: Option<&str>,
+        pool_conn_id: Option<&str>,
         read_only: bool,
         timeout: Duration,
     ) -> Result<PreparedSocketConfig, SqlDriverError> {
         let password = self.resolve_db_password(conn, explicit_password);
-        build_socket_config(conn, password, read_only, timeout)
+        let ssh_secret = self.resolve_ssh_secret(conn, explicit_ssh);
+        build_socket_config(
+            conn,
+            password,
+            ssh_secret,
+            &self.ssh_targets,
+            &self.ssh_tunnels,
+            pool_conn_id,
+            read_only,
+            timeout,
+        )
     }
 
     fn test_socket_connection(
         &self,
         conn: &Value,
         explicit_password: Option<&str>,
+        explicit_ssh: Option<&str>,
         is_saved_target: bool,
         started: Instant,
     ) -> Value {
         let engine = conn["engine"].as_str().unwrap_or("");
+        let pool_id = is_saved_target
+            .then(|| conn["id"].as_str())
+            .flatten()
+            .filter(|s| !s.is_empty());
         let prepared = match self.prepare_socket_config(
             conn,
             explicit_password,
+            explicit_ssh,
+            pool_id,
             conn["readOnly"].as_bool().unwrap_or(true),
             Duration::from_secs(15),
         ) {
@@ -2114,16 +2375,12 @@ impl SqlService {
                 if is_saved_target {
                     self.forget_refused_password(conn, &mut err);
                 }
+                self.handle_ssh_error(conn, is_saved_target, &mut err);
                 let mut steps = Vec::new();
                 if err.step == Some("policy") && err.message.contains("resolves to a private") {
                     steps.push(json!({ "id": "resolve", "status": "ok" }));
                 }
-                steps.push(json!({
-                    "id": err.step.unwrap_or("server"),
-                    "status": "failed",
-                    "detail": err.message,
-                    "fix": err.fix.unwrap_or("unknown"),
-                }));
+                steps.push(failed_test_step(&err));
                 return json!({
                     "ok": false,
                     "totalMs": started.elapsed().as_millis() as u64,
@@ -2137,7 +2394,7 @@ impl SqlService {
                 "id": "resolve",
                 "status": "ok",
                 "ms": prepared.resolve_ms,
-                "detail": format!("{} → {}", prepared.config.host, prepared.first_addr.ip()),
+                "detail": format!("{} → {}", prepared.resolve_host, prepared.first_addr.ip()),
             }),
             json!({
                 "id": "policy",
@@ -2146,12 +2403,20 @@ impl SqlService {
                 "detail": if prepared.is_private { "private" } else { "public" },
             }),
         ];
+        if let Some(ref ssh) = prepared.ssh_step {
+            steps.push(json!({
+                "id": "ssh",
+                "status": "ok",
+                "ms": ssh.ssh_ms,
+                "detail": ssh.chain_detail,
+            }));
+        }
 
         let conn_start = Instant::now();
         let outcome = connect_socket_client(engine, &prepared).and_then(|mut client| {
             client.set_io_timeout(Some(Duration::from_secs(15)));
             let encrypted = client.is_encrypted();
-            let peer = client.peer_ip().unwrap_or(prepared.first_addr.ip());
+            let peer = client.peer_ip();
             let ver = client.version();
             client.close();
             ver.map(|v| (encrypted, peer, v))
@@ -2160,11 +2425,15 @@ impl SqlService {
 
         match outcome {
             Ok((encrypted, peer, server_version)) => {
+                let tcp_detail = match peer {
+                    Some(ip) => format!("{ip}:{}", prepared.config.port),
+                    None => format!("{}:{}", prepared.config.host, prepared.config.port),
+                };
                 steps.push(json!({
                     "id": "tcp",
                     "status": "ok",
                     "ms": conn_ms,
-                    "detail": format!("{peer}:{}", prepared.config.port),
+                    "detail": tcp_detail,
                 }));
                 if encrypted {
                     steps.push(json!({
@@ -2199,6 +2468,7 @@ impl SqlService {
                 }));
                 if is_saved_target {
                     self.keep_asked_password(conn, prepared.config.password.as_deref());
+                    self.keep_asked_ssh_secret(conn, prepared.ssh_secret.as_deref());
                 }
                 json!({
                     "ok": true,
@@ -2211,12 +2481,8 @@ impl SqlService {
                 if is_saved_target {
                     self.forget_refused_password(conn, &mut err);
                 }
-                steps.push(json!({
-                    "id": err.step.unwrap_or("server"),
-                    "status": "failed",
-                    "detail": err.message,
-                    "fix": err.fix.unwrap_or("unknown"),
-                }));
+                self.handle_ssh_error(conn, is_saved_target, &mut err);
+                steps.push(failed_test_step(&err));
                 json!({
                     "ok": false,
                     "totalMs": started.elapsed().as_millis() as u64,
@@ -2230,12 +2496,19 @@ impl SqlService {
         &self,
         conn: &Value,
         explicit_password: Option<&str>,
+        explicit_ssh: Option<&str>,
         is_saved_target: bool,
         started: Instant,
     ) -> Value {
+        let pool_id = is_saved_target
+            .then(|| conn["id"].as_str())
+            .flatten()
+            .filter(|s| !s.is_empty());
         let prepared = match self.prepare_http_engine(
             conn,
             explicit_password,
+            explicit_ssh,
+            pool_id,
             conn["readOnly"].as_bool().unwrap_or(true),
             Duration::from_secs(30),
         ) {
@@ -2244,15 +2517,11 @@ impl SqlService {
                 if is_saved_target {
                     self.forget_refused_password(conn, &mut err);
                 }
+                self.handle_ssh_error(conn, is_saved_target, &mut err);
                 return json!({
                     "ok": false,
                     "totalMs": started.elapsed().as_millis() as u64,
-                    "steps": [{
-                        "id": err.step.unwrap_or("server"),
-                        "status": "failed",
-                        "detail": err.message,
-                        "fix": err.fix.unwrap_or("unknown"),
-                    }]
+                    "steps": [failed_test_step(&err)]
                 });
             }
         };
@@ -2262,7 +2531,7 @@ impl SqlService {
                 "id": "resolve",
                 "status": "ok",
                 "ms": prepared.resolve_ms,
-                "detail": format!("{} → {}", prepared.host, prepared.first_addr.ip()),
+                "detail": format!("{} → {}", prepared.resolve_host, prepared.first_addr.ip()),
             }),
             json!({
                 "id": "policy",
@@ -2271,6 +2540,14 @@ impl SqlService {
                 "detail": if prepared.is_private { "private" } else { "public" },
             }),
         ];
+        if let Some(ref ssh) = prepared.ssh_step {
+            steps.push(json!({
+                "id": "ssh",
+                "status": "ok",
+                "ms": ssh.ssh_ms,
+                "detail": ssh.chain_detail,
+            }));
+        }
 
         let ver_start = Instant::now();
         let (encrypted, version_res) = match &prepared.driver {
@@ -2283,11 +2560,16 @@ impl SqlService {
 
         match version_res {
             Ok(server_version) => {
+                let tcp_detail = if prepared.ssh_step.is_some() {
+                    format!("{}:{}", prepared.host, prepared.port)
+                } else {
+                    format!("{}:{}", prepared.first_addr.ip(), prepared.port)
+                };
                 steps.push(json!({
                     "id": "tcp",
                     "status": "ok",
                     "ms": 0,
-                    "detail": format!("{}:{}", prepared.first_addr.ip(), prepared.port),
+                    "detail": tcp_detail,
                 }));
                 if encrypted {
                     steps.push(json!({
@@ -2322,6 +2604,7 @@ impl SqlService {
                 }));
                 if is_saved_target {
                     self.keep_asked_password(conn, prepared.password.as_deref());
+                    self.keep_asked_ssh_secret(conn, prepared.ssh_secret.as_deref());
                 }
                 json!({
                     "ok": true,
@@ -2334,12 +2617,8 @@ impl SqlService {
                 if is_saved_target {
                     self.forget_refused_password(conn, &mut err);
                 }
-                steps.push(json!({
-                    "id": err.step.unwrap_or("server"),
-                    "status": "failed",
-                    "detail": err.message,
-                    "fix": err.fix.unwrap_or("unknown"),
-                }));
+                self.handle_ssh_error(conn, is_saved_target, &mut err);
+                steps.push(failed_test_step(&err));
                 json!({
                     "ok": false,
                     "totalMs": started.elapsed().as_millis() as u64,
@@ -2484,6 +2763,191 @@ impl SqlService {
     }
 }
 
+struct SshTestStep {
+    ssh_ms: u64,
+    chain_detail: String,
+}
+
+struct PreparedSshTunnel {
+    tunnel: Arc<SshTunnel>,
+    first_host: String,
+    first_addr: SocketAddr,
+    resolve_ms: u64,
+    is_private: bool,
+    step: SshTestStep,
+    ssh_secret: Option<String>,
+}
+
+fn failed_test_step(err: &SqlDriverError) -> Value {
+    let mut step = json!({
+        "id": err.step.unwrap_or("server"),
+        "status": "failed",
+        "detail": err.message,
+        "fix": err.fix.unwrap_or("unknown"),
+    });
+    if let Some(ref hk) = err.host_key {
+        step["hostKey"] = json!({
+            "host": hk.host,
+            "port": hk.port,
+            "fingerprint": hk.fingerprint,
+        });
+    }
+    step
+}
+
+#[allow(clippy::too_many_arguments)]
+fn prepare_ssh_tunnel(
+    conn: &Value,
+    target_host: &str,
+    target_port: u16,
+    ssh_secret: Result<Option<String>, SqlDriverError>,
+    ssh_targets: &SshTargetStore,
+    ssh_tunnels: &SshTunnelPool,
+    pool_conn_id: Option<&str>,
+    timeout: Duration,
+) -> Result<PreparedSshTunnel, SqlDriverError> {
+    let ssh = conn
+        .get("ssh")
+        .and_then(Value::as_object)
+        .ok_or_else(|| SqlDriverError::connect("ssh", "ssh-unreachable", "Missing SSH config."))?;
+    let mut hops: Vec<SshHopSpec> = Vec::new();
+    if let Some(jumps) = ssh.get("jumps").and_then(Value::as_array) {
+        for jump in jumps {
+            let h = jump["host"].as_str().unwrap_or("").trim();
+            let p = jump["port"].as_u64().and_then(valid_port).unwrap_or(22);
+            let u = jump["user"].as_str().unwrap_or("").trim();
+            if h.is_empty() || u.is_empty() {
+                return Err(SqlDriverError::connect(
+                    "ssh",
+                    "ssh-unreachable",
+                    "Invalid SSH jump hop configuration.",
+                ));
+            }
+            hops.push(SshHopSpec {
+                host: h.to_string(),
+                port: p,
+                user: u.to_string(),
+                known: ssh_targets.known_keys(h, p),
+            });
+        }
+    }
+    let bastion_host = ssh.get("host").and_then(Value::as_str).unwrap_or("").trim();
+    let bastion_port = ssh
+        .get("port")
+        .and_then(Value::as_u64)
+        .and_then(valid_port)
+        .unwrap_or(22);
+    let bastion_user = ssh.get("user").and_then(Value::as_str).unwrap_or("").trim();
+    if bastion_host.is_empty() || bastion_user.is_empty() {
+        return Err(SqlDriverError::connect(
+            "ssh",
+            "ssh-unreachable",
+            "Invalid SSH bastion configuration.",
+        ));
+    }
+    hops.push(SshHopSpec {
+        host: bastion_host.to_string(),
+        port: bastion_port,
+        user: bastion_user.to_string(),
+        known: ssh_targets.known_keys(bastion_host, bastion_port),
+    });
+
+    let first_host = hops[0].host.clone();
+    let first_port = hops[0].port;
+    let allow_private = conn["allowPrivateHost"].as_bool().unwrap_or(true);
+    if !allow_private && is_blocked_hostname(&first_host) {
+        return Err(SqlDriverError::connect(
+            "policy",
+            "blocked-host",
+            "Private or loopback host blocked by policy.",
+        ));
+    }
+    let resolve_start = Instant::now();
+    let first_addrs =
+        resolve_host_with_timeout(&first_host, first_port, DNS_LOOKUP_TIMEOUT.min(timeout))
+            .map_err(|msg| SqlDriverError::connect("resolve", "dns", msg))?;
+    let resolve_ms = resolve_start.elapsed().as_millis() as u64;
+    if first_addrs.is_empty() {
+        return Err(SqlDriverError::connect(
+            "resolve",
+            "dns",
+            "No addresses returned.",
+        ));
+    }
+    let is_private = first_addrs.iter().any(|a| is_private_ip(a.ip()));
+    if !allow_private && is_private {
+        return Err(SqlDriverError::connect(
+            "policy",
+            "blocked-host",
+            "Host resolves to a private or loopback IP blocked by policy.",
+        ));
+    }
+
+    let ssh_secret = ssh_secret?;
+    let auth_kind = ssh.get("auth").and_then(Value::as_str).unwrap_or("agent");
+    let auth = match auth_kind {
+        "password" => SshAuthSpec::Password(ssh_secret.clone().unwrap_or_default()),
+        "key" => {
+            let key_path = ssh
+                .get("keyPath")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| {
+                    SqlDriverError::connect("ssh", "ssh-key", "SSH private key path is missing.")
+                })?;
+            let pem = ssh_targets.read_private_key(key_path)?;
+            SshAuthSpec::Key {
+                pem,
+                passphrase: ssh_secret.clone(),
+            }
+        }
+        "agent" => SshAuthSpec::Agent,
+        _ => {
+            return Err(SqlDriverError::connect(
+                "ssh",
+                "ssh-auth",
+                "Unsupported SSH authentication method.",
+            ));
+        }
+    };
+
+    let mut chain_parts: Vec<String> = hops.iter().map(|h| h.host.clone()).collect();
+    chain_parts.push(format!("{target_host}:{target_port}"));
+    let chain_detail = chain_parts.join(" → ");
+
+    let first_addr = first_addrs[0];
+    let remaining = timeout
+        .saturating_sub(resolve_start.elapsed())
+        .max(Duration::from_secs(1));
+    let tunnel_cfg = SshTunnelConfig {
+        hops,
+        first_addrs,
+        auth,
+        connect_timeout: remaining,
+    };
+
+    let ssh_start = Instant::now();
+    let tunnel = match pool_conn_id {
+        Some(cid) => ssh_tunnels.acquire(cid, &tunnel_cfg)?,
+        None => SshTunnel::connect(&tunnel_cfg)?,
+    };
+    let ssh_ms = ssh_start.elapsed().as_millis() as u64;
+
+    Ok(PreparedSshTunnel {
+        tunnel,
+        first_host,
+        first_addr,
+        resolve_ms,
+        is_private,
+        step: SshTestStep {
+            ssh_ms,
+            chain_detail,
+        },
+        ssh_secret,
+    })
+}
+
 enum HttpSqlDriver {
     D1(D1Client),
     Libsql(LibsqlClient),
@@ -2494,12 +2958,15 @@ enum HttpSqlDriver {
 struct PreparedHttpEngine {
     driver: HttpSqlDriver,
     host: String,
+    resolve_host: String,
     port: u16,
     first_addr: SocketAddr,
     resolve_ms: u64,
     is_private: bool,
     ssl_mode: String,
     password: Option<String>,
+    ssh_secret: Option<String>,
+    ssh_step: Option<SshTestStep>,
 }
 
 impl HttpSqlDriver {
@@ -2557,14 +3024,63 @@ fn check_http_addresses(
 }
 
 /// Looks up and checks the host before it reports a missing password, as Electron does.
+#[allow(clippy::too_many_arguments)]
 fn connect_http_engine(
     conn: &Value,
     password: Result<Option<String>, SqlDriverError>,
+    ssh_secret: Result<Option<String>, SqlDriverError>,
+    ssh_targets: &SshTargetStore,
+    ssh_tunnels: &SshTunnelPool,
+    pool_conn_id: Option<&str>,
     read_only: bool,
     timeout: Duration,
 ) -> Result<PreparedHttpEngine, SqlDriverError> {
     let engine = conn["engine"].as_str().unwrap_or("");
     let (host, port, secure, ssl) = http_endpoint_for(conn)?;
+    let started = Instant::now();
+
+    if engine == "clickhouse" && conn["ssh"].is_object() {
+        let ssh = prepare_ssh_tunnel(
+            conn,
+            &host,
+            port,
+            ssh_secret,
+            ssh_targets,
+            ssh_tunnels,
+            pool_conn_id,
+            timeout,
+        )?;
+        let password = password?;
+        let remaining = timeout
+            .saturating_sub(started.elapsed())
+            .max(Duration::from_secs(1));
+        let driver = HttpSqlDriver::ClickHouse(ClickHouseClient::connect_with_tunnel(
+            &host,
+            port,
+            Vec::new(),
+            &ssl,
+            conn["user"].as_str(),
+            password.as_deref(),
+            conn["database"].as_str(),
+            read_only,
+            remaining,
+            Some(ssh.tunnel),
+        )?);
+        return Ok(PreparedHttpEngine {
+            driver,
+            host,
+            resolve_host: ssh.first_host,
+            port,
+            first_addr: ssh.first_addr,
+            resolve_ms: ssh.resolve_ms,
+            is_private: ssh.is_private,
+            ssl_mode: ssl.mode,
+            password,
+            ssh_secret: ssh.ssh_secret,
+            ssh_step: Some(ssh.step),
+        });
+    }
+
     let allow_private = conn["allowPrivateHost"].as_bool().unwrap_or(true);
     if !allow_private && is_blocked_hostname(&host) {
         return Err(SqlDriverError::connect(
@@ -2643,6 +3159,7 @@ fn connect_http_engine(
     };
     Ok(PreparedHttpEngine {
         driver,
+        resolve_host: host.clone(),
         host,
         port,
         first_addr,
@@ -2650,6 +3167,8 @@ fn connect_http_engine(
         is_private,
         ssl_mode: ssl.mode,
         password,
+        ssh_secret: None,
+        ssh_step: None,
     })
 }
 
@@ -2763,9 +3282,12 @@ fn connect_socket_client(
 
 struct PreparedSocketConfig {
     config: SocketConfig,
+    resolve_host: String,
     first_addr: SocketAddr,
     resolve_ms: u64,
     is_private: bool,
+    ssh_secret: Option<String>,
+    ssh_step: Option<SshTestStep>,
 }
 
 fn ssl_config_from_record(conn: &Value) -> SslConfig {
@@ -2812,15 +3334,61 @@ fn socket_endpoint_for(conn: &Value) -> Result<(String, u16, SslConfig), SqlDriv
     Ok((host, port, ssl))
 }
 
-/// Resolves and checks a socket SQL host before reporting a missing password, matching Electron.
+/// Resolves and checks a socket SQL host (or first SSH hop) before reporting a missing password, matching Electron.
+#[allow(clippy::too_many_arguments)]
 fn build_socket_config(
     conn: &Value,
     password: Result<Option<String>, SqlDriverError>,
+    ssh_secret: Result<Option<String>, SqlDriverError>,
+    ssh_targets: &SshTargetStore,
+    ssh_tunnels: &SshTunnelPool,
+    pool_conn_id: Option<&str>,
     read_only: bool,
     timeout: Duration,
 ) -> Result<PreparedSocketConfig, SqlDriverError> {
     let (host, port, ssl) = socket_endpoint_for(conn)?;
     let allow_private = conn["allowPrivateHost"].as_bool().unwrap_or(true);
+    let started = Instant::now();
+
+    if conn["ssh"].is_object() {
+        let ssh = prepare_ssh_tunnel(
+            conn,
+            &host,
+            port,
+            ssh_secret,
+            ssh_targets,
+            ssh_tunnels,
+            pool_conn_id,
+            timeout,
+        )?;
+        let password = password?;
+        let remaining = timeout
+            .saturating_sub(started.elapsed())
+            .min(Duration::from_secs(10))
+            .max(Duration::from_secs(1));
+        return Ok(PreparedSocketConfig {
+            config: SocketConfig {
+                host,
+                port,
+                addrs: Vec::new(),
+                database: conn["database"].as_str().map(str::to_string),
+                user: conn["user"].as_str().map(str::to_string),
+                password,
+                ssl,
+                read_only,
+                connect_timeout: remaining,
+                allow_private_host: allow_private,
+                tunnel: Some(ssh.tunnel),
+            },
+            resolve_host: ssh.first_host,
+            first_addr: ssh.first_addr,
+            resolve_ms: ssh.resolve_ms,
+            is_private: ssh.is_private,
+            ssh_secret: ssh.ssh_secret,
+            ssh_step: Some(ssh.step),
+        });
+    }
+
     if !allow_private && is_blocked_hostname(&host) {
         return Err(SqlDriverError::connect(
             "policy",
@@ -2854,6 +3422,7 @@ fn build_socket_config(
         .min(Duration::from_secs(10))
         .max(Duration::from_secs(1));
     Ok(PreparedSocketConfig {
+        resolve_host: host.clone(),
         config: SocketConfig {
             host,
             port,
@@ -2865,10 +3434,13 @@ fn build_socket_config(
             read_only,
             connect_timeout: remaining,
             allow_private_host: allow_private,
+            tunnel: None,
         },
         first_addr,
         resolve_ms,
         is_private,
+        ssh_secret: None,
+        ssh_step: None,
     })
 }
 
@@ -3923,7 +4495,7 @@ Match host other
     }
 
     #[test]
-    fn a_test_through_ssh_says_it_is_unsupported_and_d1_needs_a_token() {
+    fn a_test_through_ssh_resolves_the_bastion_and_d1_needs_a_token() {
         let user_data = env::temp_dir().join(format!("lingua-sql-hop-{}", generate_uuid_v4()));
         let svc = free_service(&user_data);
         let mut tunnelled = postgres("Tunnel");
@@ -3935,13 +4507,8 @@ Match host other
             .unwrap()
             .unwrap();
         assert_eq!(ssh_res["ok"], false);
-        assert!(
-            ssh_res["steps"][0]["detail"]
-                .as_str()
-                .unwrap()
-                .contains("not supported"),
-            "{ssh_res}"
-        );
+        assert_eq!(ssh_res["steps"][0]["id"], "resolve", "{ssh_res}");
+        assert_eq!(ssh_res["steps"][0]["fix"], "dns", "{ssh_res}");
 
         let d1 = json!({
             "engine": "d1",
@@ -6501,6 +7068,351 @@ Match host other
 
         svc.stop_all();
         srv.join().unwrap();
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn ssh_tunnel_postgres_trust_host_key_execute_introspect_and_password_recovery() {
+        let (pg_addr, _cancel_rx, pg_server) = crate::sql_postgres::tests::spawn_mock_pg(
+            crate::sql_postgres::tests::MockAuth::Scram("db-secret".to_string()),
+        );
+        let ssh_srv = crate::sql_ssh::tests::MockSshServer::spawn(
+            crate::sql_ssh::tests::MockSshAuth::Password("ssh-secret".to_string()),
+        );
+        let root = env::temp_dir().join(format!("lingua-sql-ssh-pg-{}", generate_uuid_v4()));
+        let user_data = root.join("userdata");
+        fs::create_dir_all(&user_data).unwrap();
+        let svc = free_service(&user_data);
+
+        let saved = svc
+            .handle_invoke(
+                "sql-db:save",
+                &[
+                    json!({
+                        "engine": "postgres",
+                        "name": "SSH PG",
+                        "host": "127.0.0.1",
+                        "port": pg_addr.port(),
+                        "database": "app",
+                        "user": "postgres",
+                        "ssl": { "mode": "disable" },
+                        "readOnly": false,
+                        "allowPrivateHost": true,
+                        "passwordMode": "session",
+                        "ssh": {
+                            "host": "127.0.0.1",
+                            "port": ssh_srv.addr.port(),
+                            "user": "bastion",
+                            "auth": "password",
+                            "secretMode": "session"
+                        }
+                    }),
+                    Value::Null,
+                    json!("db-secret"),
+                    json!("wrong-ssh"),
+                ],
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(saved["ok"], true, "{saved}");
+        let id = saved["connection"]["id"].clone();
+
+        // 1. Unknown host key returns ssh-host-unknown with hostKey metadata.
+        let unknown = svc
+            .handle_invoke("sql-db:test", &[json!({ "connectionId": id })])
+            .unwrap()
+            .unwrap();
+        assert_eq!(unknown["ok"], false, "{unknown}");
+        let failed_step = &unknown["steps"][0];
+        assert_eq!(failed_step["id"], "ssh", "{unknown}");
+        assert_eq!(failed_step["fix"], "ssh-host-unknown", "{unknown}");
+        assert_eq!(
+            failed_step["hostKey"]["fingerprint"],
+            json!(ssh_srv.host_fingerprint),
+            "{unknown}"
+        );
+
+        // 2. Forged fingerprint is rejected; presented fingerprint is trusted and persisted.
+        let forged = svc
+            .handle_invoke(
+                "sql-db:trust-host-key",
+                &[
+                    json!("127.0.0.1"),
+                    json!(ssh_srv.addr.port()),
+                    json!("SHA256:forged00000000000000000000000000000000000000"),
+                ],
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(forged["ok"], false, "{forged}");
+
+        let trusted = svc
+            .handle_invoke(
+                "sql-db:trust-host-key",
+                &[
+                    json!("127.0.0.1"),
+                    json!(ssh_srv.addr.port()),
+                    json!(ssh_srv.host_fingerprint),
+                ],
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(trusted["ok"], true, "{trusted}");
+        assert!(user_data.join("sql-ssh-host-keys.json").exists());
+
+        // 3. Wrong SSH session password clears itself and surfaces ssh-password-needed.
+        let bad_pw = svc
+            .handle_invoke("sql-db:test", &[json!({ "connectionId": id })])
+            .unwrap()
+            .unwrap();
+        assert_eq!(bad_pw["ok"], false, "{bad_pw}");
+        assert_eq!(bad_pw["steps"][0]["fix"], "ssh-password-needed", "{bad_pw}");
+
+        // 4. Supplying the right SSH password makes test, execute, and introspect succeed.
+        svc.handle_invoke(
+            "sql-db:session-password",
+            &[id.clone(), json!("ssh-secret"), json!("ssh")],
+        )
+        .unwrap()
+        .unwrap();
+
+        let ok_test = svc
+            .handle_invoke("sql-db:test", &[json!({ "connectionId": id })])
+            .unwrap()
+            .unwrap();
+        assert_eq!(ok_test["ok"], true, "{ok_test}");
+        assert_eq!(ok_test["serverVersion"], "PostgreSQL 16.4");
+        assert!(
+            ok_test["steps"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|s| s["id"] == "ssh" && s["status"] == "ok"),
+            "{ok_test}"
+        );
+
+        let run = svc
+            .handle_invoke(
+                "sql-db:execute",
+                &[
+                    json!("ssh-pg-1"),
+                    id.clone(),
+                    json!("SELECT id, active, raw FROM items"),
+                    json!({ "timeoutMs": 5000 }),
+                ],
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(run["status"], "success", "{run}");
+        assert_eq!(run["rows"][0]["id"], 42);
+        assert_eq!(run["rows"][0]["active"], true);
+
+        let est = svc
+            .handle_invoke("sql-db:estimate", &[id.clone(), json!("DELETE FROM items")])
+            .unwrap()
+            .unwrap();
+        assert_eq!(est, json!(77));
+
+        let schemas = svc
+            .handle_invoke(
+                "sql-db:introspect",
+                &[id.clone(), json!({ "level": "schemas" })],
+            )
+            .unwrap()
+            .unwrap();
+        assert!(
+            schemas["schemas"]
+                .as_array()
+                .is_some_and(|arr| !arr.is_empty()),
+            "{schemas}"
+        );
+
+        svc.stop_all();
+        drop(ssh_srv);
+        let _ = std::net::TcpStream::connect(pg_addr);
+        drop(pg_server);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn ssh_tunnel_clickhouse_http_test_and_execute() {
+        let (ch_addr, ch_server) = spawn_mock_http(|_path, _headers, body| {
+            if body.contains("version()") {
+                (200, Vec::new(), "{\"v\":\"24.8.1\"}\n".to_string())
+            } else {
+                (
+                    200,
+                    Vec::new(),
+                    "[\"n\"]\n[\"Int64\"]\n[\"42\"]\n".to_string(),
+                )
+            }
+        });
+        let ssh_srv = crate::sql_ssh::tests::MockSshServer::spawn(
+            crate::sql_ssh::tests::MockSshAuth::Password("ch-ssh-pw".to_string()),
+        );
+        let root = env::temp_dir().join(format!("lingua-sql-ssh-ch-{}", generate_uuid_v4()));
+        let user_data = root.join("userdata");
+        fs::create_dir_all(&user_data).unwrap();
+        let svc = free_service(&user_data);
+
+        let saved = svc
+            .handle_invoke(
+                "sql-db:save",
+                &[
+                    json!({
+                        "engine": "clickhouse",
+                        "name": "SSH CH",
+                        "host": "127.0.0.1",
+                        "port": ch_addr.port(),
+                        "user": "default",
+                        "ssl": { "mode": "disable" },
+                        "readOnly": true,
+                        "allowPrivateHost": true,
+                        "passwordMode": "none",
+                        "ssh": {
+                            "host": "127.0.0.1",
+                            "port": ssh_srv.addr.port(),
+                            "user": "bastion",
+                            "auth": "password",
+                            "secretMode": "session"
+                        }
+                    }),
+                    Value::Null,
+                    Value::Null,
+                    json!("ch-ssh-pw"),
+                ],
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(saved["ok"], true, "{saved}");
+        let id = saved["connection"]["id"].clone();
+
+        // Trigger unknown-host-key flow and trust the bastion key.
+        let unknown = svc
+            .handle_invoke("sql-db:test", &[json!({ "connectionId": id })])
+            .unwrap()
+            .unwrap();
+        assert_eq!(unknown["steps"][0]["fix"], "ssh-host-unknown", "{unknown}");
+        let trusted = svc
+            .handle_invoke(
+                "sql-db:trust-host-key",
+                &[
+                    json!("127.0.0.1"),
+                    json!(ssh_srv.addr.port()),
+                    json!(ssh_srv.host_fingerprint),
+                ],
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(trusted["ok"], true);
+
+        let ok_test = svc
+            .handle_invoke("sql-db:test", &[json!({ "connectionId": id })])
+            .unwrap()
+            .unwrap();
+        assert_eq!(ok_test["ok"], true, "{ok_test}");
+        assert!(
+            ok_test["serverVersion"]
+                .as_str()
+                .unwrap_or("")
+                .contains("24.8.1"),
+            "{ok_test}"
+        );
+        assert!(
+            ok_test["steps"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|s| s["id"] == "ssh" && s["status"] == "ok"),
+            "{ok_test}"
+        );
+
+        let run = svc
+            .handle_invoke(
+                "sql-db:execute",
+                &[
+                    json!("ssh-ch-1"),
+                    id.clone(),
+                    json!("SELECT 42 AS n"),
+                    json!({ "timeoutMs": 5000 }),
+                ],
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(run["status"], "success", "{run}");
+        assert_eq!(run["rows"][0]["n"], "42");
+
+        svc.stop_all();
+        drop(ssh_srv);
+        shutdown_mock(ch_addr);
+        ch_server.join().unwrap();
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn ssh_tunnel_policy_blocks_private_bastion_and_protected_key_folder() {
+        let root = env::temp_dir().join(format!("lingua-sql-ssh-pol-{}", generate_uuid_v4()));
+        let user_data = root.join("userdata");
+        fs::create_dir_all(&user_data).unwrap();
+        let svc = free_service(&user_data);
+
+        // Private bastion blocked when allowPrivateHost is false.
+        let private_draft = json!({
+            "engine": "postgres",
+            "name": "Private SSH",
+            "host": "db.internal",
+            "port": 5432,
+            "ssl": { "mode": "disable" },
+            "allowPrivateHost": false,
+            "passwordMode": "none",
+            "ssh": {
+                "host": "127.0.0.1",
+                "port": 22,
+                "user": "ops",
+                "auth": "agent",
+                "secretMode": "none"
+            }
+        });
+        let blocked = svc
+            .handle_invoke("sql-db:test", &[json!({ "draft": private_draft })])
+            .unwrap()
+            .unwrap();
+        assert_eq!(blocked["ok"], false, "{blocked}");
+        assert!(
+            blocked["steps"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|s| s["id"] == "policy" && s["fix"] == "blocked-host"),
+            "{blocked}"
+        );
+
+        // Key inside a protected non-~/.ssh credentials folder is refused with ssh-key.
+        let aws_key = user_home_dir().join(".aws").join("credentials");
+        let bad_key_draft = json!({
+            "engine": "postgres",
+            "name": "Blocked Key",
+            "host": "db.internal",
+            "port": 5432,
+            "ssl": { "mode": "disable" },
+            "allowPrivateHost": true,
+            "passwordMode": "none",
+            "ssh": {
+                "host": "127.0.0.1",
+                "port": 22,
+                "user": "ops",
+                "auth": "key",
+                "keyPath": aws_key.to_string_lossy(),
+                "secretMode": "none"
+            }
+        });
+        let key_res = svc
+            .handle_invoke("sql-db:test", &[json!({ "draft": bad_key_draft })])
+            .unwrap()
+            .unwrap();
+        assert_eq!(key_res["ok"], false, "{key_res}");
+        assert_eq!(key_res["steps"][0]["fix"], "ssh-key", "{key_res}");
+
         let _ = fs::remove_dir_all(&root);
     }
 }

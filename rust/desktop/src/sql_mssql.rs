@@ -27,7 +27,7 @@ use crate::sql_http_tls::{self, PinnedTls};
 use crate::sql_socket::{
     Asked, CLOSE_TIMEOUT, ServerRows, SessionPool, SignIn, SocketClient, SocketConfig,
     SocketStream, Started, StopGate, classify_io_error, commit_error, driver_to_edit_err,
-    edit_time_left, parse_host_for_tls, probe_server, sign_in, watch_server,
+    edit_time_left, parse_host_for_tls, probe_server_target, sign_in, watch_server,
 };
 use crate::sql_tcp::Socket;
 
@@ -285,7 +285,7 @@ impl MssqlClient {
             None
         };
 
-        let mut tcp = sign_in.connect(&config.addrs)?;
+        let mut tcp = sign_in.connect_config(config)?;
         let mut packet_id = 1u8;
 
         // 1. PRELOGIN negotiation (MS-TDS §2.2.6.5).
@@ -409,32 +409,40 @@ impl MssqlClient {
                     "Invalid SQL Server routing redirect.",
                 ));
             }
-            if !config.allow_private_host && crate::http_ops::is_blocked_hostname(&alt_host) {
-                return Err(SqlDriverError::connect(
-                    "policy",
-                    "blocked-host",
-                    "Redirected host blocked by policy.",
-                ));
-            }
-            let addrs =
-                crate::sql_ops::resolve_host_with_timeout(&alt_host, alt_port, sign_in.time_left())
-                    .map_err(|msg| SqlDriverError::connect("resolve", "dns", msg))?;
-            if addrs.is_empty() {
-                return Err(SqlDriverError::connect(
-                    "resolve",
-                    "dns",
-                    "No addresses returned for redirected host.",
-                ));
-            }
-            if !config.allow_private_host
-                && addrs.iter().any(|a| crate::http_ops::is_private_ip(a.ip()))
-            {
-                return Err(SqlDriverError::connect(
-                    "policy",
-                    "blocked-host",
-                    "Redirected host resolves to a private or loopback IP blocked by policy.",
-                ));
-            }
+            let addrs = if config.tunnel.is_some() {
+                Vec::new()
+            } else {
+                if !config.allow_private_host && crate::http_ops::is_blocked_hostname(&alt_host) {
+                    return Err(SqlDriverError::connect(
+                        "policy",
+                        "blocked-host",
+                        "Redirected host blocked by policy.",
+                    ));
+                }
+                let addrs = crate::sql_ops::resolve_host_with_timeout(
+                    &alt_host,
+                    alt_port,
+                    sign_in.time_left(),
+                )
+                .map_err(|msg| SqlDriverError::connect("resolve", "dns", msg))?;
+                if addrs.is_empty() {
+                    return Err(SqlDriverError::connect(
+                        "resolve",
+                        "dns",
+                        "No addresses returned for redirected host.",
+                    ));
+                }
+                if !config.allow_private_host
+                    && addrs.iter().any(|a| crate::http_ops::is_private_ip(a.ip()))
+                {
+                    return Err(SqlDriverError::connect(
+                        "policy",
+                        "blocked-host",
+                        "Redirected host resolves to a private or loopback IP blocked by policy.",
+                    ));
+                }
+                addrs
+            };
             let mut next = config.clone();
             next.host = alt_host;
             next.port = alt_port;
@@ -1025,13 +1033,13 @@ impl SocketClient for MssqlClient {
 
     /// The thread that reads the reply sends the ATTENTION on this session's socket. SQL Server
     /// answers it only once the statement is undone.
-    fn canceller(&self, _config: &SocketConfig) -> Box<dyn FnMut() -> Asked + Send> {
-        let peer = self.wire.stream.sock().peer_addr();
+    fn canceller(&self, config: &SocketConfig) -> Box<dyn FnMut() -> Asked + Send> {
+        let peer = self.wire.stream.sock().peer_addr().ok();
+        let tunnel = config.tunnel.clone();
+        let host = config.host.clone();
+        let port = config.port;
         watch_server(move || {
-            let Ok(addr) = peer else {
-                return Asked::Silent;
-            };
-            probe_server(addr, PROBE_TIMEOUT, |sock| {
+            probe_server_target(peer, tunnel.as_ref(), &host, port, PROBE_TIMEOUT, |sock| {
                 let hello = build_prelogin_packet(ENCRYPT_NOT_SUP);
                 write_tds_message(sock, PKT_PRELOGIN, &hello, &mut 1, TDS_PACKET_SIZE)?;
                 read_tds_message_raw(sock).map(|_| ())
@@ -3300,6 +3308,7 @@ pub(crate) mod tests {
             read_only: false,
             connect_timeout: Duration::from_secs(5),
             allow_private_host: true,
+            tunnel: None,
         }
     }
 
@@ -3628,6 +3637,7 @@ pub(crate) mod tests {
                 read_only: false,
                 connect_timeout: Duration::from_secs(5),
                 allow_private_host: true,
+                tunnel: None,
             };
             let mut client = MssqlClient::connect(&c).unwrap_or_else(|e| panic!("{label}: {e:?}"));
             assert!(client.is_encrypted(), "{label}");

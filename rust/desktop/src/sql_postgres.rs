@@ -28,8 +28,9 @@ use crate::sql_http_tls::{self, PinnedTls};
 use crate::sql_socket::{
     Access, Asked, CLOSE_TIMEOUT, ServerRows, SessionPool, SignIn, SocketClient, SocketConfig,
     SocketStream, Started, classify_io_error, commit_error, driver_to_edit_err, edit_time_left,
-    parse_host_for_tls, probe_server, sign_in, skip_bytes, wait_while_alive,
+    parse_host_for_tls, probe_server_target, sign_in, skip_bytes, wait_while_alive,
 };
+use crate::sql_ssh::SshTunnel;
 use crate::sql_tcp::Socket;
 
 const MAX_PG_MESSAGE_BYTES: usize = if cfg!(test) { 4 } else { 64 } * 1024 * 1024;
@@ -99,7 +100,10 @@ impl PgServerError {
 
 pub struct PgClient {
     reader: BufReader<SocketStream>,
-    peer_addr: SocketAddr,
+    peer_addr: Option<SocketAddr>,
+    tunnel: Option<Arc<SshTunnel>>,
+    target_host: String,
+    target_port: u16,
     backend_pid: i32,
     backend_secret: i32,
     encrypted: bool,
@@ -123,8 +127,8 @@ impl PgClient {
             None
         };
 
-        let tcp = sign_in.connect(&config.addrs)?;
-        let peer_addr = tcp.peer_addr().map_err(|err| classify_io_error(&err))?;
+        let tcp = sign_in.connect_config(config)?;
+        let peer_addr = tcp.peer_addr().ok();
         let (stream, encrypted) = match pinned_tls {
             None => (SocketStream::Plain(tcp), false),
             Some(tls) => match request_tls(tcp, &tls)? {
@@ -143,6 +147,9 @@ impl PgClient {
         let mut client = Self {
             reader: BufReader::new(stream),
             peer_addr,
+            tunnel: config.tunnel.clone(),
+            target_host: config.host.clone(),
+            target_port: config.port,
             backend_pid: 0,
             backend_secret: 0,
             encrypted,
@@ -952,13 +959,23 @@ fn request_tls(
 
 /// Sends PostgreSQL's out-of-band `CancelRequest` over a fresh connection to the same server, with
 /// `tls` when the session is encrypted: whoever sees the key can cancel later statements too.
-fn send_cancel_request(addr: SocketAddr, tls: Option<&PinnedTls>, pid: i32, secret: i32) -> Asked {
+fn send_cancel_request(
+    addr: Option<SocketAddr>,
+    tunnel: Option<&Arc<SshTunnel>>,
+    host: &str,
+    port: u16,
+    tls: Option<&PinnedTls>,
+    pid: i32,
+    secret: i32,
+) -> Asked {
     let sign_in = SignIn::new(CANCEL_TIMEOUT);
-    let connected = sign_in.connect(&[addr]).and_then(|tcp| match tls {
-        None => Ok(SocketStream::Plain(tcp)),
-        Some(tls) => request_tls(tcp, tls)?
-            .map_err(|_| SqlDriverError::sql("The server declined to encrypt the cancel.")),
-    });
+    let connected = sign_in
+        .connect_target(addr, tunnel, host, port)
+        .and_then(|tcp| match tls {
+            None => Ok(SocketStream::Plain(tcp)),
+            Some(tls) => request_tls(tcp, tls)?
+                .map_err(|_| SqlDriverError::sql("The server declined to encrypt the cancel.")),
+        });
     let mut stream = match connected {
         Ok(stream) => stream,
         Err(err) => return Asked::unsent(&sign_in.finish::<()>(Err(err)).unwrap_err()),
@@ -1018,6 +1035,9 @@ impl SocketClient for PgClient {
 
     fn canceller(&self, config: &SocketConfig) -> Box<dyn FnMut() -> Asked + Send> {
         let (addr, pid, secret) = (self.peer_addr, self.backend_pid, self.backend_secret);
+        let tunnel = self.tunnel.clone();
+        let host = self.target_host.clone();
+        let port = self.target_port;
         let tls = self.encrypted.then(|| {
             parse_host_for_tls(&config.host).and_then(|host| PinnedTls::new(&host, &config.ssl))
         });
@@ -1026,7 +1046,7 @@ impl SocketClient for PgClient {
             _ if pid == 0 => Asked::Refused,
             tls => {
                 let tls = tls.as_ref().and_then(|tls| tls.as_ref().ok());
-                send_cancel_request(addr, tls, pid, secret)
+                send_cancel_request(addr, tunnel.as_ref(), &host, port, tls, pid, secret)
             }
         })
     }
@@ -1131,15 +1151,25 @@ impl ServerRows<PgClient> for PgPortalRows {
             // user's transaction, or what a function wrote for the rows already shown.
             client.set_io_timeout(None);
             let (sock, addr) = (client.stream().sock().closer(), client.peer_addr);
+            let tunnel = client.tunnel.clone();
+            let host = client.target_host.clone();
+            let port = client.target_port;
             wait_while_alive(
                 sock,
                 BATCH_LIMIT,
                 move || {
-                    probe_server(addr, CANCEL_TIMEOUT, |sock| {
-                        sock.write_all(&SSL_REQUEST)
-                            .and_then(|()| sock.read_exact(&mut [0]))
-                            .map_err(|err| classify_io_error(&err))
-                    })
+                    probe_server_target(
+                        addr,
+                        tunnel.as_ref(),
+                        &host,
+                        port,
+                        CANCEL_TIMEOUT,
+                        |sock| {
+                            sock.write_all(&SSL_REQUEST)
+                                .and_then(|()| sock.read_exact(&mut [0]))
+                                .map_err(|err| classify_io_error(&err))
+                        },
+                    )
                 },
                 || {
                     let _ = client.close_portal();
@@ -2299,6 +2329,7 @@ pub(crate) mod tests {
             read_only: false,
             connect_timeout: Duration::from_secs(5),
             allow_private_host: true,
+            tunnel: None,
         }
     }
 

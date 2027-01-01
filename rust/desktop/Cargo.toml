@@ -24,12 +24,14 @@ portable-pty = "0.9"
 regex = "1"
 rfd = { version = "0.15", features = ["common-controls-v6"] }
 rusqlite = { version = "0.44", default-features = false, features = ["bundled", "hooks", "column_decltype"] }
+russh = { version = "0.67", default-features = false, features = ["aws-lc-rs", "cipher-aes-cbc", "cipher-aes-ctr", "cipher-aes-gcm", "kex-dh", "kex-ecdh", "key-ecdsa", "key-rsa", "key-encryption", "hash-sha1"] }
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 rustls-webpki = { version = "0.103", default-features = false, features = ["std"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 sha2 = "0.10"
 socket2 = { version = "0.6.7", features = ["all"] }
 tao = "0.38"
+tokio = { version = "1", features = ["rt-multi-thread", "net", "io-util", "sync", "time"] }
 ureq = { version = "3", default-features = false, features = ["rustls"] }
 url = "2"
 webpki-roots = "1"

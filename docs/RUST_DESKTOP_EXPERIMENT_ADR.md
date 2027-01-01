@@ -157,6 +157,21 @@ migration.
     `SET SHOWPLAN_ALL` (`EXPLAIN` and write estimates), `sys`/`INFORMATION_SCHEMA`
     introspection, and `@@ROWCOUNT` transactional row edits.
 
+- Native in-memory SSH tunnels (`sql_ssh.rs`, powered by `russh`) wrap
+  PostgreSQL, MySQL / MariaDB, SQL Server, and ClickHouse connections over
+  multi-hop jump chains (`jumps` up to 3 + bastion) with zero local TCP ports
+  exposed. Hop 0 is DNS-pinned and checked against `allowPrivateHost` before
+  touching the Keychain or network, while the bastion resolves the database
+  host. Host keys are verified against `~/.ssh/known_hosts` (plain,
+  `[host]:port`, `*`/`?` globs, `!` negation, `|1|` HMAC-SHA1 hashed entries,
+  and `@revoked`) plus `sql-ssh-host-keys.json` (`0o600`), surfacing
+  `ssh-host-unknown` (`hostKey` for one-time `sql-db:trust-host-key` approval
+  that refuses changed/revoked keys) and `ssh-host-changed`. Supports password,
+  private key (OpenSSH/PEM with optional passphrase, permitting `~/.ssh` while
+  blocking other protected folders), and local SSH agent (`SSH_AUTH_SOCK` /
+  OpenSSH named pipe), with `ssh-password-needed` recovery, Keychain promotion,
+  and pooled tunnel reuse torn down on `save`, `delete`, and `stop_all`.
+
 Known gaps against the Electron app:
 
 - The preview iframe is blocked on Linux, where the WebView does not report
@@ -164,11 +179,11 @@ Known gaps against the Electron app:
 - Local SQL has no native DuckDB engine. `sql-local:status` reports it as
   unavailable, so the renderer uses DuckDB-WASM, and folder mounts are metadata
   only.
-- SSH tunnels and file DuckDB connections can be saved, imported, exported, and
-  tested via file-existence checks only (not SSH), with OS Keychain credential
-  persistence; neither SSH tunnels nor file DuckDB query/introspection/row-edit
-  engines are wired yet. Cross-source `remote(...)` staging
-  (`sql-db:stage-remote`) is not yet wired for any connection.
+- File DuckDB connections can be saved, imported, exported, and tested via
+  file-existence checks only, with OS Keychain credential persistence; the
+  file DuckDB query/introspection/row-edit engine is not wired yet.
+  Cross-source `remote(...)` staging (`sql-db:stage-remote`) is not yet wired
+  for any connection.
 
 - MySQL `caching_sha2_password` needs TLS for the first sign-in of an account,
   because the RSA password exchange is not implemented. Once the server has
