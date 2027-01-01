@@ -105,15 +105,22 @@ migration.
   detection; idle pooled sockets are probed before reuse and reconnected when
   closed by the server. Stop and the timeout reach a statement from its first
   byte to its last row and keep the session, with its transaction and temporary
-  tables; the socket closes only when the server does not take the cancel or
-  does not obey it within five seconds. The run then reports the statement's own
-  outcome, or says that it is unknown. A write that returns rows is read to its
-  end before its first page is shown, up to 64 MiB of rows. A session lost inside
-  a transaction fails the next statement once instead of running it on a new
-  session:
+  tables. When the server needs more than five seconds to end a stopped
+  statement, such as to undo a large write, the run is answered then, and later
+  runs on that connection fail with the reason until the server is done. The
+  socket closes only when the server does not take the cancel, or after 30
+  minutes. The run reports the statement's own outcome, or says that it is
+  unknown. One deadline covers a whole sign-in, for every address and redirect,
+  and Stop ends it too. A value that is too large or cannot be decoded fails its
+  result with the real reason, and the session and its transaction stay. A write
+  that returns rows, also a confirmed one on a read-only connection, is read to
+  its end before its first page is shown, up to 64 MiB of rows. A statement that
+  needs the session closes an open result that nobody is reading. A session lost
+  inside a transaction fails the next statement once instead of running it on a
+  new session:
   - PostgreSQL v3.0: Cleartext/MD5/SCRAM-SHA-256 auth, server-side portal
-    streaming, out-of-band `CancelRequest`, `EXPLAIN (FORMAT JSON)`, and shared
-    `pg_catalog` introspection.
+    streaming, out-of-band `CancelRequest` (encrypted when its session is),
+    `EXPLAIN (FORMAT JSON)`, and shared `pg_catalog` introspection.
   - MySQL / MariaDB Protocol 10: `mysql_native_password`,
     `caching_sha2_password`, `sha256_password` (TLS only), and
     `mysql_clear_password` auth, streaming text rows (`KILL QUERY`, sent to the
@@ -123,7 +130,9 @@ migration.
     prepared statements in `STRICT_ALL_TABLES` mode for row edits.
   - SQL Server TDS 7.4: TDS-wrapped `PRELOGIN` TLS handshake, `LOGIN7` auth
     (including `ENVCHANGE` `ROUTING_CHANGE` redirects under `allowPrivateHost`
-    policy), transaction descriptor tracking, incremental packet/row streaming
+    policy), the session settings that the Electron driver sends, whatever the
+    language of the login, transaction descriptor tracking, incremental
+    packet/row streaming
     for `SQL_BATCH`, parameterized `sp_executesql` RPCs, `ATTENTION` cancel,
     `varchar` text in the code page of its collation (an unknown one is an
     error), `sql_variant` and CLR columns (as base64),
@@ -148,6 +157,8 @@ Known gaps against the Electron app:
   cached the account, a plain connection works too.
 - PostgreSQL arrays, `point` and `circle` show the text that the server sends;
   the Electron app parses them.
+- MySQL geometry columns show their bytes as base64; the Electron app parses
+  them into coordinates.
 
 Deliberate differences from the Electron app in PostgreSQL, MySQL, and SQL
 Server connections:
@@ -156,6 +167,11 @@ Server connections:
   digits; the Electron app shows both as a float. A `datetimeoffset` keeps its
   offset instead of being converted to UTC.
 - `CALL` shows the first result set only; the Electron app mixes all of them.
+- A PostgreSQL `COMMIT` of a transaction that had failed is an error that says it
+  was rolled back; the Electron app reports a success.
+- A SQL Server write that is stopped just after it ran says that its changes may
+  be saved; the Electron app reports it as cancelled. In a batch, what earlier
+  statements changed stays in both apps.
 - `COPY` from or to the client ends with an answer; the Electron app waits for
   one that never comes.
 
