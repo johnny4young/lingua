@@ -130,9 +130,10 @@ migration.
   new session:
   - PostgreSQL v3.0: Cleartext/MD5/SCRAM-SHA-256 auth, server-side portal
     streaming (rows are shown as they arrive, and the size of a batch follows
-    the weight of its rows; a result closed inside a batch cancels it, or inside
-    the user's transaction, which a cancel would undo, lets it end for up to 30
-    minutes while the next statement waits), out-of-band `CancelRequest` (encrypted when its
+    the weight of its rows; a result closed inside a batch lets it end,
+    for up to 30 minutes while the next statement waits, because a cancel would
+    undo the user's transaction or what a function wrote; only a read-only
+    connection cancels it), out-of-band `CancelRequest` (encrypted when its
     session is),
     `EXPLAIN (FORMAT JSON)`, and shared `pg_catalog` introspection.
   - MySQL / MariaDB Protocol 10: `mysql_native_password`,

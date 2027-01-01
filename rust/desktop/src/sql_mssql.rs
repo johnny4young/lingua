@@ -4609,7 +4609,9 @@ pub(crate) mod tests {
         let control = Arc::new(RunControl::new("s"));
         let stopper = Arc::clone(&control);
         let stop = thread::spawn(move || {
-            thread::sleep(Duration::from_millis(80));
+            while !stopper.was_sent() {
+                thread::sleep(Duration::from_millis(2));
+            }
             stopper.cancel();
         });
         let config = cfg(addr, "pw", "disable");

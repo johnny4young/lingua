@@ -1114,8 +1114,21 @@ impl ServerRows<PgClient> for PgPortalRows {
 
     fn close(&mut self, client: &mut PgClient) {
         // What is left of a batch comes before the answer to the close.
-        if self.in_batch && self.access == Access::ReadWrite && client.in_transaction() {
-            // A cancel would undo the user's transaction, so the batch has to end by itself.
+        let mut waits = self.in_batch;
+        if self.in_batch && self.access != Access::ReadWrite {
+            // This run is rolled back below, so a cancel loses nothing.
+            match client.canceller(&self.config)() {
+                Asked::Unconfirmed => {
+                    // It could still end the next statement of this session.
+                    client.healthy = false;
+                    return;
+                }
+                asked => waits = asked != Asked::Accepted,
+            }
+        }
+        if waits {
+            // The batch has to end by itself. A cancel was not possible, or it would undo the
+            // user's transaction, or what a function wrote for the rows already shown.
             client.set_io_timeout(None);
             let (sock, addr) = (client.stream().sock().closer(), client.peer_addr);
             wait_while_alive(
@@ -1132,20 +1145,12 @@ impl ServerRows<PgClient> for PgPortalRows {
                     let _ = client.close_portal();
                 },
             );
-            return;
+            client.set_io_timeout(Some(CLOSE_TIMEOUT));
+        } else {
+            let _ = client.close_portal();
         }
-        if self.in_batch {
-            let asked = client.canceller(&self.config)();
-            if matches!(asked, Asked::Silent | Asked::Unconfirmed) {
-                // It could still end the next statement of this session.
-                client.healthy = false;
-                return;
-            }
-        }
-        let closed = client.close_portal();
         // Nobody saw this result to its end, so a confirmed write is not committed either.
         let _ = client.end_access(self.access, true);
-        debug_assert!(closed.is_ok() || !client.healthy);
     }
 }
 
@@ -2468,11 +2473,16 @@ pub(crate) mod tests {
     }
 
     fn write_pg_frame(stream: &mut impl Write, tag: u8, payload: &[u8]) {
+        try_pg_frame(stream, tag, payload).unwrap();
+    }
+
+    /// For a client that may have hung up already.
+    fn try_pg_frame(stream: &mut impl Write, tag: u8, payload: &[u8]) -> io::Result<()> {
         let len = (payload.len() + 4) as i32;
-        stream.write_all(&[tag]).unwrap();
-        stream.write_all(&len.to_be_bytes()).unwrap();
-        stream.write_all(payload).unwrap();
-        stream.flush().unwrap();
+        stream.write_all(&[tag])?;
+        stream.write_all(&len.to_be_bytes())?;
+        stream.write_all(payload)?;
+        stream.flush()
     }
 
     fn read_pg_startup(stream: &mut impl Read) {
@@ -2532,7 +2542,7 @@ pub(crate) mod tests {
             let _ = read_pg_tagged(&mut s);
             // Skip R(12) and send AuthenticationOk + ReadyForQuery directly.
             write_pg_frame(&mut s, b'R', &0_i32.to_be_bytes());
-            write_pg_frame(&mut s, b'Z', b"I");
+            let _ = try_pg_frame(&mut s, b'Z', b"I");
         });
         let err = PgClient::connect(&base_config(addr, Some("pw"), "disable"))
             .err()
@@ -2776,7 +2786,9 @@ pub(crate) mod tests {
         let ctl_hang = Arc::new(RunControl::new("pg-bh"));
         let ctl_hang_c = Arc::clone(&ctl_hang);
         thread::spawn(move || {
-            thread::sleep(Duration::from_millis(30));
+            while !ctl_hang_c.was_sent() {
+                thread::sleep(Duration::from_millis(2));
+            }
             ctl_hang_c.cancel();
         });
         let err = bh_pool
@@ -3064,8 +3076,10 @@ pub(crate) mod tests {
         server.join().unwrap();
     }
 
-    /// Like `scripted_pg`, and passes on the cancels that come on other connections.
+    /// Like `scripted_pg`, and passes on the cancels that come on other connections, or refuses
+    /// those.
     fn cancellable_pg(
+        refuses: bool,
         script: impl FnOnce(&mut TcpStream, &mpsc::Receiver<()>) + Send + 'static,
     ) -> (SocketAddr, std::thread::JoinHandle<()>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -3077,7 +3091,9 @@ pub(crate) mod tests {
             write_pg_frame(&mut sock, b'K', &[0, 0, 0, 7, 0, 0, 0, 9]);
             write_pg_frame(&mut sock, b'Z', b"I");
             let (cancel, cancels) = mpsc::channel();
+            let listener = (!refuses).then_some(listener);
             thread::spawn(move || {
+                let Some(listener) = listener else { return };
                 for mut side in listener.incoming().map_while(Result::ok) {
                     let mut start = [0; 8];
                     side.read_exact(&mut start).unwrap();
@@ -3094,71 +3110,101 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_result_left_inside_a_slow_batch_keeps_the_session_and_the_transaction() {
-        for in_transaction in [true, false] {
-            let (addr, server) = cancellable_pg(move |sock, cancels| {
-                let status = if in_transaction { b"T" } else { b"I" };
-                if in_transaction {
-                    wait_for(sock, b'H');
-                    write_pg_frame(sock, b'C', b"BEGIN\0");
-                    wait_for(sock, b'S');
-                    write_pg_frame(sock, b'Z', status);
-                }
-                wait_for(sock, b'H');
-                one_text_column(sock);
-                let wide = text_row(&vec![b'x'; BATCH_BYTES * 2 / 3]);
-                write_pg_frame(sock, b'D', &wide);
-                write_pg_frame(sock, b'D', &wide);
-                if in_transaction {
-                    // A cancel would undo the transaction.
-                    let slow = CLOSE_TIMEOUT + Duration::from_millis(500);
-                    assert!(cancels.recv_timeout(slow).is_err());
-                    write_pg_frame(sock, b's', &[]);
-                } else {
-                    cancels.recv_timeout(Duration::from_secs(4)).unwrap();
-                    let ended = pg_err_payload("ERROR", "57014", "canceling statement");
-                    write_pg_frame(sock, b'E', &ended);
-                }
-                wait_for(sock, b'S');
-                write_pg_frame(sock, b'Z', status);
-                wait_for(sock, b'H');
-                one_text_column(sock);
-                write_pg_frame(sock, b'D', &text_row(b"next"));
-                write_pg_frame(sock, b'C', b"SELECT 1\0");
-                wait_for(sock, b'S');
-                write_pg_frame(sock, b'Z', status);
-                wait_for(sock, b'X');
-            });
-            let pool = PgSessionPool::default();
-            let config = base_config(addr, None, "disable");
-            if in_transaction {
-                run_rows(&pool, &config, "BEGIN", (false, false)).unwrap();
+    fn a_result_left_inside_a_slow_batch_keeps_the_session_and_its_work() {
+        thread::scope(|scope| {
+            for (in_transaction, read_only, refuses) in [
+                (true, false, false),
+                // A function can write for the rows already shown.
+                (false, false, false),
+                (false, true, false),
+                // The cancel cannot be sent.
+                (false, true, true),
+            ] {
+                scope.spawn(move || leave_a_slow_batch(in_transaction, read_only, refuses));
             }
-            let control = RunControl::new("c");
-            let left = pool.run_query("c", &config, "SELECT n", false, &control);
-            let mut rows = left.unwrap().rows;
-            rows.next().unwrap().unwrap();
-            // As when the next statement closes the result that is still open.
-            control.cancel();
-            thread::scope(|scope| {
-                let (closing, closes) = mpsc::channel();
-                scope.spawn(move || {
-                    closing.send(()).unwrap();
-                    drop(rows);
-                });
-                closes.recv().unwrap();
-                let next = run_rows(&pool, &config, "SELECT n", (false, false));
-                assert_eq!(next, Ok(vec![json!({ "n": "next" })]), "{in_transaction}");
-            });
-            pool.stop_all();
-            server.join().unwrap();
+        });
+    }
+
+    fn leave_a_slow_batch(in_transaction: bool, read_only: bool, refuses: bool) {
+        let (addr, server) = cancellable_pg(refuses, move |sock, cancels| {
+            let status = if in_transaction { b"T" } else { b"I" };
+            if in_transaction {
+                wait_for(sock, b'H');
+                write_pg_frame(sock, b'C', b"BEGIN\0");
+                wait_for(sock, b'S');
+                write_pg_frame(sock, b'Z', status);
+            }
+            if read_only {
+                let sql = "SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY";
+                answer_simple(sock, sql, "SET", b'I');
+                answer_simple(sock, "BEGIN READ ONLY", "BEGIN", b'T');
+            }
+            wait_for(sock, b'H');
+            one_text_column(sock);
+            let wide = text_row(&vec![b'x'; BATCH_BYTES * 2 / 3]);
+            write_pg_frame(sock, b'D', &wide);
+            write_pg_frame(sock, b'D', &wide);
+            if read_only && !refuses {
+                cancels.recv_timeout(Duration::from_secs(4)).unwrap();
+                let ended = pg_err_payload("ERROR", "57014", "canceling statement");
+                write_pg_frame(sock, b'E', &ended);
+            } else {
+                let slow = CLOSE_TIMEOUT + Duration::from_millis(500);
+                if refuses {
+                    thread::sleep(slow);
+                } else {
+                    assert!(cancels.recv_timeout(slow).is_err());
+                }
+                write_pg_frame(sock, b's', &[]);
+            }
+            wait_for(sock, b'S');
+            write_pg_frame(sock, b'Z', status);
+            if read_only {
+                answer_simple(sock, "ROLLBACK", "ROLLBACK", b'I');
+                answer_simple(sock, "BEGIN READ ONLY", "BEGIN", b'T');
+            }
+            wait_for(sock, b'H');
+            one_text_column(sock);
+            write_pg_frame(sock, b'D', &text_row(b"next"));
+            write_pg_frame(sock, b'C', b"SELECT 1\0");
+            wait_for(sock, b'S');
+            write_pg_frame(sock, b'Z', status);
+            if read_only {
+                answer_simple(sock, "ROLLBACK", "ROLLBACK", b'I');
+            }
+            wait_for(sock, b'X');
+        });
+        let pool = PgSessionPool::default();
+        let mut config = base_config(addr, None, "disable");
+        config.read_only = read_only;
+        if in_transaction {
+            run_rows(&pool, &config, "BEGIN", (false, false)).unwrap();
         }
+        let control = RunControl::new("c");
+        let left = pool.run_query("c", &config, "SELECT n", false, &control);
+        let mut rows = left.unwrap().rows;
+        rows.next().unwrap().unwrap();
+        // As when the next statement closes the result that is still open.
+        control.cancel();
+        thread::scope(|scope| {
+            let (closing, closes) = mpsc::channel();
+            scope.spawn(move || {
+                closing.send(()).unwrap();
+                drop(rows);
+            });
+            closes.recv().unwrap();
+            let next = run_rows(&pool, &config, "SELECT n", (false, false));
+            let case = (in_transaction, read_only, refuses);
+            assert_eq!(next, Ok(vec![json!({ "n": "next" })]), "{case:?}");
+        });
+        pool.stop_all();
+        server.join().unwrap();
     }
 
     #[test]
     fn a_stopped_block_is_saved_in_parts_only_when_it_can_commit() {
         for confirmed in [true, false] {
-            let (addr, server) = cancellable_pg(move |sock, cancels| {
+            let (addr, server) = cancellable_pg(false, move |sock, cancels| {
                 if confirmed {
                     let read_only = "SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY";
                     answer_simple(sock, read_only, "SET", b'I');
@@ -3391,6 +3437,7 @@ pub(crate) mod tests {
             ..base_config(addr, None, "disable")
         };
         assert!(PgClient::connect(&config).err().unwrap().timed_out);
-        server.join().unwrap();
+        // The deadline can also end a slow sign-in, which the script does not expect.
+        let _ = server.join();
     }
 }
