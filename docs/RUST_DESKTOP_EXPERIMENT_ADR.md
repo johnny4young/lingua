@@ -111,10 +111,14 @@ migration.
   reason until the server is done. Meanwhile the cancel is sent again, every
   second and then every five, which also tells whether the server is still
   there. The socket closes when the server does not take the cancel, when it
-  leaves three in a row without an answer, or after 30 minutes. TCP keepalive
-  ends a connection that the network dropped after about three minutes. A socket
-  never waits long in one call (`sql_tcp.rs`), because Windows does not wake a
-  blocked read when another thread shuts its socket down. The run reports the
+  leaves three in a row without an answer, or after 30 minutes. SQL Server is
+  cancelled on the session's own socket, so there a second connection only asks
+  whether the server is alive. One that is accepted and then gets no answer
+  counts as silence; one that is refused or never gets through does not, because
+  a firewall can do that to new connections only. TCP keepalive on the session's
+  own socket ends a connection whose host is gone after about three minutes. A
+  socket never waits long in one call (`sql_tcp.rs`), because Windows does not
+  wake a blocked read when another thread shuts its socket down. The run reports the
   statement's own outcome, or says that it is unknown, also when a procedure or
   a batch was stopped partway outside a transaction. One deadline covers a whole sign-in, for every address and redirect,
   and Stop ends it too. A value that is too large or cannot be decoded fails its
@@ -126,7 +130,9 @@ migration.
   new session:
   - PostgreSQL v3.0: Cleartext/MD5/SCRAM-SHA-256 auth, server-side portal
     streaming (rows are shown as they arrive, and the size of a batch follows
-    the weight of its rows), out-of-band `CancelRequest` (encrypted when its
+    the weight of its rows; a result closed inside a batch cancels it, or inside
+    the user's transaction, which a cancel would undo, lets it end for up to 30
+    minutes while the next statement waits), out-of-band `CancelRequest` (encrypted when its
     session is),
     `EXPLAIN (FORMAT JSON)`, and shared `pg_catalog` introspection.
   - MySQL / MariaDB Protocol 10: `mysql_native_password`,
