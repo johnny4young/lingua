@@ -30,6 +30,8 @@ use crate::sql_socket::{
 
 const MAX_MYSQL_PACKET_BYTES: usize = 64 * 1024 * 1024;
 const MAX_MYSQL_COLUMNS: u64 = 65_535;
+/// How many cancels go together to a statement that outlived the first one.
+const KILL_BURST: usize = 100;
 const KILL_TIMEOUT: Duration = Duration::from_secs(3);
 const EDIT_LOCK_WAIT_S: u64 = 10;
 const BINARY_CHARSET: u16 = 63;
@@ -232,9 +234,8 @@ impl MysqlClient {
             Access::ReadOnly => "ROLLBACK",
             Access::ConfirmedWrite => "SET SESSION TRANSACTION READ ONLY",
         };
-        if self.healthy && self.exec_query_discard(sql).is_err() {
-            self.healthy = false;
-        }
+        // A late cancel can end the first try.
+        self.healthy &= (0..2).any(|_| self.healthy && self.exec_query_discard(sql).is_ok());
     }
 
     /// Reads what a killed statement still sends; the session is not reused if that takes too long.
@@ -943,12 +944,28 @@ enum TextQueryStart {
 }
 
 /// Sends `KILL QUERY` over a short connection and waits until the server has carried it out.
-fn send_kill_query(side: &SocketConfig, connection_id: u32) -> Asked {
-    let Ok(mut side) = MysqlClient::connect(side) else {
-        return Asked::Refused;
+/// SLEEP swallows one without an error, so a procedure can need several in a row.
+fn send_kill_query(side: &SocketConfig, connection_id: u32, times: usize) -> Asked {
+    let mut side = match MysqlClient::connect(side) {
+        Ok(side) => side,
+        Err(err) => return Asked::unsent(&err),
     };
     side.set_io_timeout(Some(KILL_TIMEOUT));
-    let killed = side.exec_query_discard(&format!("KILL QUERY {connection_id}"));
+    let kill = [
+        &[COM_QUERY],
+        format!("KILL QUERY {connection_id}").as_bytes(),
+    ]
+    .concat();
+    let killed = (0..times)
+        .try_for_each(|_| side.write_pkt(0, &kill))
+        .and_then(|()| {
+            (0..times).try_for_each(|_| match side.read_pkt()? {
+                (answer, _) if answer.first() == Some(&0xff) => {
+                    Err(parse_err_packet(&answer).into_query_error())
+                }
+                _ => Ok(()),
+            })
+        });
     let answered = side.healthy;
     side.quit();
     match killed {
@@ -990,7 +1007,12 @@ impl SocketClient for MysqlClient {
 
     fn canceller(&self, config: &SocketConfig) -> Box<dyn FnMut() -> Asked + Send> {
         let (side, id) = (self.side_config(config), self.connection_id);
-        Box::new(move || send_kill_query(&side, id))
+        let mut times = 1;
+        Box::new(move || {
+            let asked = send_kill_query(&side, id, times);
+            times = KILL_BURST;
+            asked
+        })
     }
 
     /// A KILL that came too late ends the next statement instead, so give it one.
@@ -1024,7 +1046,7 @@ impl ServerRows<MysqlClient> for MysqlTextRows {
     }
 
     fn close(&mut self, client: &mut MysqlClient) {
-        if send_kill_query(&self.side, client.connection_id) == Asked::Unconfirmed {
+        if send_kill_query(&self.side, client.connection_id, 1) == Asked::Unconfirmed {
             // It could still end the next statement of this session.
             client.healthy = false;
             return;
@@ -1048,6 +1070,7 @@ impl SessionPool<MysqlClient> {
         host_read_write: bool,
         control: &RunControl,
     ) -> Result<HttpQueryResult, SqlDriverError> {
+        control.describe("mysql", sql);
         self.run(session_id, config, control, |client| {
             client.made_temporary |= may_create_mysql_temporary_table(sql);
             let access = Access::of(config, host_read_write);
@@ -2795,6 +2818,93 @@ pub(crate) mod tests {
         pool.stop_all();
         shutdown_mock_mysql(addr, &stop);
         srv.join().unwrap();
+    }
+
+    #[test]
+    fn a_procedure_that_outlives_a_kill_gets_many_and_its_session_stays() {
+        let caps = CLIENT_PROTOCOL_41
+            | CLIENT_SECURE_CONNECTION
+            | CLIENT_PLUGIN_AUTH
+            | CLIENT_DEPRECATE_EOF;
+        /// Signs in and answers each statement with OK, or with what `special` says.
+        fn serve(sock: TcpStream, caps: u32, mut special: impl FnMut(&str) -> Option<Vec<u8>>) {
+            let (mut sock, mut reader) = (sock.try_clone().unwrap(), BufReader::new(sock));
+            let hello = mock_handshake_v10(caps, "mysql_native_password");
+            write_mysql_packet(&mut sock, 0, &hello).unwrap();
+            let ok = vec![0, 0, 0, 2, 0, 0, 0];
+            read_packet(&mut reader).unwrap();
+            write_mysql_packet(&mut sock, 2, &ok).unwrap();
+            while let Ok((packet, _)) = read_packet(&mut reader) {
+                if packet[0] != COM_QUERY {
+                    break;
+                }
+                let sql = String::from_utf8_lossy(&packet[1..]).into_owned();
+                let answer = special(&sql).unwrap_or_else(|| ok.clone());
+                if write_mysql_packet(&mut sock, 1, &answer).is_err() {
+                    break;
+                }
+            }
+        }
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (many, killed) = mpsc::channel();
+        let (log, statements) = mpsc::channel();
+        let server = thread::spawn(move || {
+            let (session, _) = listener.accept().unwrap();
+            let session = thread::spawn(move || {
+                let interrupted = b"\xff\x25\x05#70100Query execution was interrupted";
+                let mut rollbacks = 0;
+                serve(session, caps, |sql| {
+                    log.send(sql.to_string()).unwrap();
+                    rollbacks += usize::from(sql == "ROLLBACK");
+                    let ends = match sql {
+                        "CALL p()" => killed.recv_timeout(Duration::from_secs(5)).is_ok(),
+                        // The last KILL came late.
+                        "ROLLBACK" => rollbacks == 1,
+                        _ => false,
+                    };
+                    ends.then(|| interrupted.to_vec())
+                });
+            });
+            let mut counts = Vec::new();
+            for _ in 0..2 {
+                let (side, _) = listener.accept().unwrap();
+                let mut kills = 0;
+                serve(side, caps, |sql| {
+                    kills += usize::from(sql == "KILL QUERY 99");
+                    if kills == KILL_BURST {
+                        many.send(()).unwrap();
+                    }
+                    None
+                });
+                counts.push(kills);
+            }
+            session.join().unwrap();
+            counts
+        });
+        let pool = MysqlSessionPool::default();
+        let mut config = cfg(addr, "", "disable");
+        config.read_only = true;
+        let control = Arc::new(RunControl::new("c"));
+        let stopper = Arc::clone(&control);
+        let stop = thread::spawn(move || {
+            while !stopper.was_sent() {
+                thread::sleep(Duration::from_millis(2));
+            }
+            thread::sleep(Duration::from_millis(50));
+            stopper.cancel();
+        });
+        assert!(
+            pool.run_query("c", &config, "CALL p()", false, &control)
+                .is_err()
+        );
+        stop.join().unwrap();
+        let next = RunControl::new("c");
+        pool.run_query("c", &config, "DO 1", false, &next).unwrap();
+        pool.stop_all();
+        assert_eq!(server.join().unwrap(), [1, KILL_BURST]);
+        // A new session would have found nobody to sign it in.
+        assert!(statements.iter().any(|sql| sql == "DO 1"));
     }
 
     #[test]

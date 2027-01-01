@@ -8,7 +8,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::io::{self, Read, Write};
-use std::net::{Shutdown, TcpStream};
+use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -30,6 +30,7 @@ use crate::sql_socket::{
     SocketStream, Started, StopGate, classify_io_error, commit_error, driver_to_edit_err,
     edit_time_left, parse_host_for_tls, sign_in,
 };
+use crate::sql_tcp::Socket;
 
 const TDS_PACKET_SIZE: usize = 4096;
 const MAX_TDS_MESSAGE_BYTES: usize = if cfg!(test) { 4 } else { 64 } * 1024 * 1024;
@@ -37,6 +38,9 @@ const MAX_TDS_MESSAGE_BYTES: usize = if cfg!(test) { 4 } else { 64 } * 1024 * 10
 const MAX_VARIANT_BYTES: usize = 8016;
 /// How soon a reader notices a stop while the server says nothing.
 const STOP_POLL: Duration = Duration::from_millis(50);
+const PROBE_TIMEOUT: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 3 });
+/// How long an answer counts, so a stop does not open a connection every second.
+const PROBE_PAUSE: Duration = Duration::from_millis(if cfg!(test) { 100 } else { 4_000 });
 const EDIT_LOCK_WAIT_S: u64 = 10;
 
 const PKT_SQL_BATCH: u8 = 0x01;
@@ -100,7 +104,7 @@ const DEFAULT_COLLATION: [u8; 5] = [0x09, 0x04, 0xD0, 0x00, 0x34];
 /// Writes are buffered until `flush()` so each multi-record TLS flight ships as a single
 /// TDS message with `EOM=0x01` only on its final packet.
 struct TdsPreloginTlsAdapter<'a> {
-    sock: &'a mut TcpStream,
+    sock: &'a mut Socket,
     read_buf: Vec<u8>,
     read_pos: usize,
     write_buf: Vec<u8>,
@@ -109,7 +113,7 @@ struct TdsPreloginTlsAdapter<'a> {
 }
 
 impl<'a> TdsPreloginTlsAdapter<'a> {
-    fn new(sock: &'a mut TcpStream, max_packet_size: usize) -> Self {
+    fn new(sock: &'a mut Socket, max_packet_size: usize) -> Self {
         Self {
             sock,
             read_buf: Vec::new(),
@@ -733,9 +737,12 @@ impl MssqlClient {
 
     /// Ends the read-only transaction; the session is not reused when that fails.
     fn roll_back(&mut self) {
+        // Of the rows before it, which would be taken for its own.
+        let shown = self.value_error.take();
         if self.exec_batch("IF @@TRANCOUNT > 0 ROLLBACK").is_err() {
             self.wire.healthy = false;
         }
+        self.value_error = shown;
     }
 
     /// Reads the reply up to the next row or the end. Any error but the server's own leaves the
@@ -891,10 +898,11 @@ impl Wire {
 
     /// While a stop may come, reads wake up to look for it.
     fn apply_timeouts(&self) {
-        self.stream.set_timeouts(self.io_timeout);
+        let sock = self.stream.sock();
+        sock.set_timeout(self.io_timeout);
         if self.gate.is_some() {
             let poll = self.io_timeout.map_or(STOP_POLL, |t| t.min(STOP_POLL));
-            let _ = self.stream.sock().set_read_timeout(Some(poll));
+            sock.set_read_timeout(Some(poll));
         }
     }
 
@@ -982,6 +990,17 @@ impl From<SqlDriverError> for MssqlExecError {
     }
 }
 
+/// Whether the server still answers a new connection. It gives no name and no password.
+fn probe_server(addr: SocketAddr) -> Result<(), SqlDriverError> {
+    let sign_in = SignIn::new(PROBE_TIMEOUT);
+    let answer = sign_in.connect(&[addr]).and_then(|mut sock| {
+        let hello = build_prelogin_packet(ENCRYPT_NOT_SUP);
+        write_tds_message(&mut sock, PKT_PRELOGIN, &hello, &mut 1, TDS_PACKET_SIZE)?;
+        read_tds_message_raw(&mut sock).map(|_| ())
+    });
+    sign_in.finish(answer)
+}
+
 // ------------------------------------------------------ Persistent sessions
 
 impl SocketClient for MssqlClient {
@@ -1018,9 +1037,25 @@ impl SocketClient for MssqlClient {
         Self::name_context(self)
     }
 
-    /// The thread that reads the reply sends the ATTENTION.
+    /// The thread that reads the reply sends the ATTENTION. SQL Server answers it only once the
+    /// statement is undone, so a new connection tells whether the server is there at all.
     fn canceller(&self, _config: &SocketConfig) -> Box<dyn FnMut() -> Asked + Send> {
-        Box::new(|| Asked::Accepted)
+        let peer = self.wire.stream.sock().peer_addr();
+        let mut heard: Option<Instant> = None;
+        Box::new(move || {
+            if heard.is_none_or(|at| at.elapsed() > PROBE_PAUSE) {
+                match peer.as_ref().map(|addr| probe_server(*addr)) {
+                    Ok(Ok(())) => heard = Some(Instant::now()),
+                    Ok(Err(err)) => return Asked::unsent(&err),
+                    Err(_) => return Asked::Silent,
+                }
+            }
+            Asked::Accepted
+        })
+    }
+
+    fn finish_cancel(&mut self) {
+        self.settle_cancel();
     }
 
     fn watch(&mut self, gate: Option<Arc<StopGate>>) {
@@ -1031,12 +1066,14 @@ impl SocketClient for MssqlClient {
 
     /// Reads up to the answer of the ATTENTION, also when the statement had already finished.
     fn settle_cancel(&mut self) {
+        let shown = self.value_error.take();
         while self.wire.attention_sent && self.wire.healthy {
             if self.wire.reply_is_read() {
                 self.wire.expect_reply();
             }
             let _ = self.advance();
         }
+        self.value_error = shown;
     }
 
     fn take_value_error(&mut self) -> Option<SqlDriverError> {
@@ -1044,7 +1081,7 @@ impl SocketClient for MssqlClient {
     }
 
     fn close(self) {
-        let _ = self.wire.stream.sock().shutdown(Shutdown::Both);
+        self.wire.stream.sock().closer().close();
     }
 }
 
@@ -1090,6 +1127,7 @@ impl SessionPool<MssqlClient> {
         host_read_write: bool,
         control: &RunControl,
     ) -> Result<HttpQueryResult, SqlDriverError> {
+        control.describe("sqlserver", sql);
         self.run(session_id, config, control, |client| {
             if let Some(statement) = strip_explain_prefix(sql.trim_start()) {
                 return client.explain(statement);
@@ -2895,8 +2933,7 @@ fn civil_from_days_since_0001(days: i64) -> (i64, i64, i64) {
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use std::net::SocketAddr;
-    use std::net::TcpListener;
+    use std::net::{Shutdown, TcpListener, TcpStream};
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::thread;
 
@@ -3541,6 +3578,7 @@ pub(crate) mod tests {
                 )
                 .unwrap();
 
+                let mut tcp = Socket::new(tcp).unwrap();
                 let mut adapter = TdsPreloginTlsAdapter::new(&mut tcp, TDS_PACKET_SIZE);
                 let mut server_conn = rustls::ServerConnection::new(server_cfg).unwrap();
                 while server_conn.is_handshaking() {
@@ -3634,6 +3672,7 @@ pub(crate) mod tests {
                 TDS_PACKET_SIZE,
             )
             .unwrap();
+            let mut tcp = Socket::new(tcp).unwrap();
             let mut adapter = TdsPreloginTlsAdapter::new(&mut tcp, TDS_PACKET_SIZE);
             let mut server_conn = rustls::ServerConnection::new(server_cfg).unwrap();
             while server_conn.is_handshaking() {
@@ -4531,6 +4570,60 @@ pub(crate) mod tests {
         server.join().unwrap();
     }
 
+    #[test]
+    fn a_read_only_session_survives_unreadable_rows_that_nobody_reads() {
+        // More than one packet, so the rest is read only after the ATTENTION.
+        let mut rows = unreadable_row();
+        rows.truncate(rows.len() - 13);
+        for _ in 0..TDS_PACKET_SIZE {
+            rows.extend_from_slice(&[TOK_ROW, 1, 0, 0xE6]);
+        }
+        let done = || vec![tok_done(0, 0)];
+        let (addr, server) = scripted_mssql(vec![
+            done(),
+            vec![rows],
+            vec![tok_done(DONE_ATTN, 0)],
+            done(),
+            done(),
+            done(),
+            done(),
+        ]);
+        let pool = MssqlSessionPool::default();
+        let mut config = cfg(addr, "pw", "disable");
+        config.read_only = true;
+        let run = |sql: &str| {
+            let control = RunControl::new("c");
+            let started = pool.run_query("c", &config, sql, false, &control);
+            started.and_then(page)
+        };
+        let reason = run("SELECT c FROM t").unwrap_err().message;
+        assert!(reason.contains("collation"), "{reason}");
+        // A new session would find nobody to sign it in.
+        run("SELECT 1").unwrap();
+        pool.stop_all();
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn a_stop_ends_a_session_whose_server_answers_nobody() {
+        // It takes the statement and the ATTENTION, and says nothing.
+        let (addr, server) = scripted_mssql(vec![vec![], vec![]]);
+        let pool = MssqlSessionPool::default();
+        let control = Arc::new(RunControl::new("s"));
+        let stopper = Arc::clone(&control);
+        let stop = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(80));
+            stopper.cancel();
+        });
+        let started = Instant::now();
+        let config = cfg(addr, "pw", "disable");
+        let run = pool.run_query("s", &config, "WAITFOR DELAY '1:00'", false, &control);
+        stop.join().unwrap();
+        assert!(run.is_err());
+        assert!(started.elapsed() < Duration::from_millis(2_500));
+        server.join().unwrap();
+    }
+
     fn decode_col(type_id: u8) -> MssqlColMeta {
         MssqlColMeta {
             name: "c".into(),
@@ -4665,7 +4758,7 @@ pub(crate) mod tests {
                 ..Default::default()
             };
             let host = parse_host_for_tls("mssql.local").unwrap();
-            let tcp = TcpStream::connect(addr).unwrap();
+            let tcp = Socket::new(TcpStream::connect(addr).unwrap()).unwrap();
             let tls = PinnedTls::new(&host, &ssl)
                 .unwrap()
                 .wrap_stream(tcp)

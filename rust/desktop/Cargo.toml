@@ -28,6 +28,7 @@ rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", 
 rustls-webpki = { version = "0.103", default-features = false, features = ["std"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 sha2 = "0.10"
+socket2 = { version = "0.6.7", features = ["all"] }
 tao = "0.38"
 ureq = { version = "3", default-features = false, features = ["rustls"] }
 url = "2"

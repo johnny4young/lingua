@@ -26,6 +26,7 @@ mod sql_mysql;
 mod sql_ops;
 mod sql_postgres;
 mod sql_socket;
+mod sql_tcp;
 mod terminal_ops;
 mod utf8_stream;
 mod utility_popout;

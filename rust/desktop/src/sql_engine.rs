@@ -878,6 +878,133 @@ fn is_sqlserver_read_batch(sql: &str) -> bool {
             .any(|w| TSQL_STATEMENT_KEYWORDS.contains(&w.as_str()))
 }
 
+/// True when part of `sql` can be saved before a stop ends the rest: a procedure, or a SQL Server
+/// batch with another statement after one that writes.
+pub(crate) fn can_be_saved_in_parts(engine: &str, sql: &str) -> bool {
+    let first_is = |code: String, words: &[&str]| {
+        let first = ascii_words(&code).into_iter().next();
+        // MySQL runs what is inside /*! */.
+        first.map_or(sql.contains("/*!"), |first| words.contains(&first.as_str()))
+    };
+    match engine {
+        "postgres" => first_is(strip_generic_sql_code(sql).0, &["call", "do"]),
+        "mysql" => {
+            let dialect = Dialect {
+                escapes: "'\"",
+                dash_needs_space: true,
+                clickhouse: false,
+            };
+            // BEGIN NOT ATOMIC is a MariaDB block.
+            first_is(dialect_scan(sql, &dialect).0, &["call", "execute", "begin"])
+        }
+        _ => tsql_code(sql).is_some_and(|code| is_tsql_saved_in_parts(&code)),
+    }
+}
+
+fn is_tsql_saved_in_parts(code: &str) -> bool {
+    const WRITES: [&str; 11] = [
+        "insert", "update", "delete", "merge", "truncate", "create", "alter", "drop", "commit",
+        "restore", "bulk",
+    ];
+    const READS: [&str; 16] = [
+        "select",
+        "with",
+        "declare",
+        "set",
+        "use",
+        "print",
+        "waitfor",
+        "if",
+        "while",
+        "begin",
+        "rollback",
+        "save",
+        "backup",
+        "dbcc",
+        "raiserror",
+        "throw",
+    ];
+    let mut depth = 0_i32;
+    let mut words = Vec::new();
+    for piece in code.split_inclusive(|c: char| !(c.is_ascii_alphanumeric() || "_@#$".contains(c)))
+    {
+        let end = piece.find(|c: char| !(c.is_ascii_alphanumeric() || "_@#$".contains(c)));
+        let (word, mark) = piece.split_at(end.unwrap_or(piece.len()));
+        // What is in parentheses never starts a statement.
+        if depth == 0 && !word.is_empty() {
+            words.push(word.to_ascii_lowercase());
+        }
+        match mark {
+            "(" => depth += 1,
+            ")" => depth -= 1,
+            ";" if depth == 0 => words.push(";".into()),
+            _ => {}
+        }
+    }
+    let at = |i: usize| words.get(i).map_or("", String::as_str);
+    let Some(first) = words.iter().find(|word| *word != ";") else {
+        return false;
+    };
+    let defines =
+        |word: &str| matches!(word, "proc" | "procedure" | "function" | "trigger" | "view");
+    if matches!(first.as_str(), "create" | "alter") && words.iter().take(4).any(|w| defines(w)) {
+        // Its body is part of the definition.
+        return false;
+    }
+    if matches!(first.as_str(), "grant" | "revoke" | "deny") {
+        return false;
+    }
+    if !WRITES.contains(&first.as_str()) && !READS.contains(&first.as_str()) {
+        // EXEC, or a procedure called by its bare name.
+        return true;
+    }
+    let (mut wrote, mut lead, mut has_main) = (false, "", false);
+    for i in 0..words.len() {
+        let (word, before, after) = (at(i), if i == 0 { ";" } else { at(i - 1) }, at(i + 1));
+        let continues = match word {
+            // The query or the write that belongs to the WITH or the INSERT before it.
+            "select" => {
+                lead == "with"
+                    || (lead == "insert" && !has_main)
+                    || matches!(before, "union" | "all" | "except" | "intersect")
+            }
+            "insert" | "update" | "delete" | "merge" => {
+                lead == "with" || matches!(before, "then" | "on")
+            }
+            "values" => {
+                has_main = true;
+                continue;
+            }
+            "into" if lead == "select" => {
+                wrote = true;
+                continue;
+            }
+            "alter" | "drop" => {
+                before == "or" || (lead == "alter" && matches!(after, "column" | "constraint"))
+            }
+            "if" => after == "exists" && matches!(lead, "drop" | "alter"),
+            "with" | "set" | "use" if before != ";" => continue,
+            "while" | "exec" | "execute" | "goto" => return true,
+            _ if WRITES.contains(&word) || READS.contains(&word) => false,
+            _ => continue,
+        };
+        if continues {
+            if lead == "with" {
+                (lead, wrote) = (word, word != "select");
+            } else {
+                has_main |= word == "select";
+            }
+            continue;
+        }
+        if wrote {
+            return true;
+        }
+        (lead, has_main) = (word, false);
+        wrote = WRITES.contains(&word);
+    }
+    false
+}
+
 fn tsql_code(sql: &str) -> Option<String> {
     let bytes = sql.as_bytes();
     let len = bytes.len();
@@ -2105,6 +2232,7 @@ pub struct RunControl {
     /// A socket engine sent the statement, so only its server knows how it ends.
     sent: AtomicBool,
     writes: AtomicBool,
+    in_parts: AtomicBool,
     settled: Mutex<bool>,
     settled_cv: Condvar,
 }
@@ -2119,6 +2247,7 @@ impl RunControl {
             timed_out: AtomicBool::new(false),
             sent: AtomicBool::new(false),
             writes: AtomicBool::new(false),
+            in_parts: AtomicBool::new(false),
             settled: Mutex::new(false),
             settled_cv: Condvar::new(),
         }
@@ -2202,6 +2331,17 @@ impl RunControl {
     #[cfg(test)]
     pub(crate) fn set_writes(&self, writes: bool) {
         self.writes.store(writes, Ordering::SeqCst);
+    }
+
+    /// Notes what a stop of this statement can leave behind.
+    pub(crate) fn describe(&self, engine: &str, sql: &str) {
+        let in_parts = can_be_saved_in_parts(engine, sql);
+        self.in_parts.store(in_parts, Ordering::SeqCst);
+    }
+
+    /// True when the run may have saved a part of its work before it was stopped.
+    pub(crate) fn saves_in_parts(&self) -> bool {
+        self.writes() && self.in_parts.load(Ordering::SeqCst)
     }
 
     pub(crate) fn was_sent(&self) -> bool {
@@ -3437,6 +3577,69 @@ mod tests {
         let conn = Connection::open(&path).unwrap();
         conn.execute_batch(init_sql).unwrap();
         path
+    }
+
+    #[test]
+    fn only_a_procedure_or_a_batch_that_goes_on_after_a_write_is_saved_in_parts() {
+        for (engine, in_parts, whole) in [
+            (
+                "postgres",
+                vec!["CALL p()", "-- x\nDO $$ BEGIN COMMIT; END $$"],
+                vec![
+                    "INSERT INTO t VALUES ('call p()')",
+                    "UPDATE t SET a = 1",
+                    "",
+                ],
+            ),
+            (
+                "mysql",
+                vec!["/* x */ call p()", "BEGIN NOT ATOMIC SET @a = 1; END"],
+                vec!["INSERT INTO t VALUES (1)", "DELETE FROM t"],
+            ),
+            (
+                "sqlserver",
+                vec![
+                    "EXEC p",
+                    "dbo.p 1",
+                    "[dbo].[p]",
+                    "INSERT INTO t VALUES (1); WAITFOR DELAY '0:01'",
+                    "INSERT INTO t VALUES (1) WAITFOR DELAY '0:01'",
+                    "INSERT INTO t VALUES (1)\nSELECT * FROM t",
+                    "UPDATE t SET a = 1 DELETE FROM t",
+                    "SELECT a INTO b FROM t SELECT 1",
+                    "WITH c AS (SELECT 1 a) DELETE FROM c; SELECT 1",
+                    "WHILE 1 = 1 INSERT INTO t VALUES (1)",
+                    "COMMIT; WAITFOR DELAY '0:01'",
+                    "DECLARE @a int = 1; EXEC p @a",
+                ],
+                vec![
+                    "WAITFOR DELAY '0:01'; INSERT INTO t VALUES (1)",
+                    "SET NOCOUNT ON; UPDATE t SET a = 1",
+                    "INSERT INTO t (a) OUTPUT inserted.a SELECT a FROM u UNION ALL SELECT 1;",
+                    "WITH c AS (SELECT 1 a) INSERT INTO t SELECT a FROM c",
+                    "WITH c AS (SELECT 1 a) UPDATE c SET a = 1",
+                    "INSERT INTO t WITH (TABLOCK) SELECT a FROM u",
+                    "MERGE t USING u ON t.a = u.a WHEN MATCHED THEN UPDATE SET a = 1 WHEN NOT MATCHED THEN INSERT (a) VALUES (1) WHEN NOT MATCHED BY SOURCE THEN DELETE;",
+                    "DELETE FROM t WHERE a IN (SELECT a FROM u) OPTION (RECOMPILE)",
+                    "UPDATE t SET [exec] = 'exec p' -- ; delete",
+                    "CREATE PROCEDURE p AS INSERT INTO t VALUES (1); DELETE FROM t",
+                    "CREATE OR ALTER VIEW v AS SELECT 1 a",
+                    "CREATE TABLE t (a int REFERENCES u ON DELETE CASCADE ON UPDATE SET NULL)",
+                    "ALTER TABLE t ADD CONSTRAINT c FOREIGN KEY (a) REFERENCES u ON DELETE CASCADE",
+                    "ALTER TABLE t DROP COLUMN IF EXISTS a",
+                    "DROP TABLE IF EXISTS t",
+                    "SELECT 1; SELECT 2",
+                    "IF EXISTS (SELECT 1) BEGIN UPDATE t SET a = 1 END",
+                ],
+            ),
+        ] {
+            for sql in in_parts {
+                assert!(can_be_saved_in_parts(engine, sql), "{engine}: {sql}");
+            }
+            for sql in whole {
+                assert!(!can_be_saved_in_parts(engine, sql), "{engine}: {sql}");
+            }
+        }
     }
 
     #[test]

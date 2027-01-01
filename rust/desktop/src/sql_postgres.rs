@@ -8,7 +8,7 @@
 
 use std::collections::VecDeque;
 use std::io::{self, BufReader, Read, Write};
-use std::net::{SocketAddr, TcpStream};
+use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -30,9 +30,14 @@ use crate::sql_socket::{
     SocketStream, Started, classify_io_error, commit_error, driver_to_edit_err, edit_time_left,
     parse_host_for_tls, sign_in, skip_bytes,
 };
+use crate::sql_tcp::Socket;
 
 const MAX_PG_MESSAGE_BYTES: usize = if cfg!(test) { 4 } else { 64 } * 1024 * 1024;
-const PORTAL_BATCH_ROWS: u32 = 500;
+/// The first batch is small; what its rows weigh sets the size of the next ones.
+const FIRST_BATCH_ROWS: u32 = 50;
+const MAX_BATCH_ROWS: u32 = 500;
+/// What a batch should weigh, and how much of the first one is read before its rows are shown.
+const BATCH_BYTES: usize = 4 * 1024 * 1024;
 const CANCEL_TIMEOUT: Duration = Duration::from_secs(3);
 /// Stands for a row that was too large to keep; no server message has this type.
 const SKIPPED_ROW: u8 = 0;
@@ -282,8 +287,9 @@ impl PgClient {
             _ => Ok(()),
         };
         let open = failed || access == Access::ReadOnly || self.tx_status != b'I';
-        if open && self.healthy && self.exec_simple("ROLLBACK").is_err() {
-            self.healthy = false;
+        if open {
+            // A late cancel can end the first try.
+            self.healthy &= (0..2).any(|_| self.healthy && self.exec_simple("ROLLBACK").is_ok());
         }
         ended
     }
@@ -684,7 +690,7 @@ impl PgClient {
         append_parse(&mut buf, "", sql);
         append_bind(&mut buf, "", "", &[]);
         append_describe_portal(&mut buf, "");
-        append_execute(&mut buf, "", PORTAL_BATCH_ROWS);
+        append_execute(&mut buf, "", FIRST_BATCH_ROWS);
         append_flush(&mut buf);
         if let Err(err) = self.write_all_flushed(&buf) {
             self.healthy = false;
@@ -694,6 +700,7 @@ impl PgClient {
         let mut fields: Vec<PgField> = Vec::new();
         let mut names: Vec<String> = Vec::new();
         let mut rows: VecDeque<Value> = VecDeque::new();
+        let mut weight = RowWeight::default();
 
         loop {
             let (tag, body) = self.read_msg()?;
@@ -709,20 +716,24 @@ impl PgClient {
                     };
                     names = fields.iter().map(|f| f.name.clone()).collect();
                 }
-                b'D' => match parse_data_row(&body, &fields, &names) {
-                    Ok(row) => rows.push_back(row),
-                    Err(e) => {
-                        self.healthy = false;
-                        return Err(e);
+                b'D' | SKIPPED_ROW | b's' => {
+                    if tag == b'D' {
+                        weight.add(body.len());
+                        rows.push_back(self.portal_row(&body, &fields, &names)?);
+                        if weight.bytes < BATCH_BYTES {
+                            continue;
+                        }
                     }
-                },
-                b's' => {
-                    let columns = fields_to_metadata(&fields);
                     return Ok(PortalStart::Suspended {
-                        columns,
-                        fields,
-                        names,
-                        rows,
+                        columns: fields_to_metadata(&fields),
+                        rows: PgPortalRows {
+                            fields,
+                            names,
+                            buf: rows,
+                            in_batch: tag != b's',
+                            weight,
+                            access,
+                        },
                     });
                 }
                 b'C' => {
@@ -755,69 +766,33 @@ impl PgClient {
                 b'G' | b'W' => {
                     self.fail_copy_in(false)?;
                 }
-                b'E' => {
-                    let se = parse_pg_error(&body);
-                    if se.is_fatal() {
-                        self.healthy = false;
-                        return Err(se.into_query_error());
-                    }
-                    if self.sync_and_drain().is_err() {
-                        self.healthy = false;
-                    }
-                    let _ = self.end_access(access, true);
-                    return Err(se.into_query_error());
-                }
+                b'E' => return Err(self.portal_error(&body, access)),
                 _ => {}
             }
         }
     }
 
-    fn fetch_portal_batch(
+    fn portal_row(
         &mut self,
+        body: &[u8],
         fields: &[PgField],
         names: &[String],
-        access: Access,
-    ) -> Result<(VecDeque<Value>, bool), SqlDriverError> {
-        let mut buf = Vec::new();
-        append_execute(&mut buf, "", PORTAL_BATCH_ROWS);
-        append_flush(&mut buf);
-        self.write_all_flushed(&buf)?;
+    ) -> Result<Value, SqlDriverError> {
+        parse_data_row(body, fields, names).inspect_err(|_| self.healthy = false)
+    }
 
-        let mut rows = VecDeque::new();
-        loop {
-            let (tag, body) = self.read_msg()?;
-            match tag {
-                b'D' => match parse_data_row(&body, fields, names) {
-                    Ok(row) => rows.push_back(row),
-                    Err(e) => {
-                        self.healthy = false;
-                        return Err(e);
-                    }
-                },
-                b's' => return Ok((rows, false)),
-                b'C' | b'I' => {
-                    self.finish_portal_sync(access)?;
-                    return Ok((rows, true));
-                }
-                b'G' | b'W' => {
-                    self.fail_copy_in(false)?;
-                }
-                b'E' => {
-                    let se = parse_pg_error(&body);
-                    if se.is_fatal() {
-                        self.healthy = false;
-                        return Err(se.into_query_error());
-                    }
-                    if self.sync_and_drain().is_err() {
-                        self.healthy = false;
-                    }
-                    let _ = self.end_access(access, true);
-                    return Err(se.into_query_error());
-                }
-                b'N' | b'S' | b'A' => {}
-                _ => {}
-            }
+    /// The error that ended a portal; the session is ready for its next statement again.
+    fn portal_error(&mut self, body: &[u8], access: Access) -> SqlDriverError {
+        let se = parse_pg_error(body);
+        if se.is_fatal() {
+            self.healthy = false;
+            return se.into_query_error();
         }
+        if self.sync_and_drain().is_err() {
+            self.healthy = false;
+        }
+        let _ = self.end_access(access, true);
+        se.into_query_error()
     }
 
     fn finish_portal_sync(&mut self, access: Access) -> Result<(), SqlDriverError> {
@@ -939,17 +914,15 @@ enum PortalStart {
     },
     Suspended {
         columns: Vec<Value>,
-        fields: Vec<PgField>,
-        names: Vec<String>,
-        rows: VecDeque<Value>,
+        rows: PgPortalRows,
     },
 }
 
 /// PostgreSQL's SSLRequest. Gives the socket back when the server declines to encrypt.
 fn request_tls(
-    mut tcp: TcpStream,
+    mut tcp: Socket,
     tls: &PinnedTls,
-) -> Result<Result<SocketStream, TcpStream>, SqlDriverError> {
+) -> Result<Result<SocketStream, Socket>, SqlDriverError> {
     // Length 8, then the magic number 80877103.
     tcp.write_all(&[0, 0, 0, 8, 0x04, 0xd2, 0x16, 0x2f])
         .and_then(|()| tcp.flush())
@@ -977,9 +950,9 @@ fn send_cancel_request(addr: SocketAddr, tls: Option<&PinnedTls>, pid: i32, secr
         Some(tls) => request_tls(tcp, tls)?
             .map_err(|_| SqlDriverError::sql("The server declined to encrypt the cancel.")),
     });
-    let Ok(mut stream) = connected else {
-        let _ = sign_in.finish(Ok(()));
-        return Asked::Refused;
+    let mut stream = match connected {
+        Ok(stream) => stream,
+        Err(err) => return Asked::unsent(&sign_in.finish::<()>(Err(err)).unwrap_err()),
     };
     let mut req = [0u8; 16];
     req[0..4].copy_from_slice(&16_i32.to_be_bytes());
@@ -1063,31 +1036,78 @@ impl SocketClient for PgClient {
     }
 }
 
-/// A suspended portal, read `PORTAL_BATCH_ROWS` at a time.
+/// What the rows of a result weigh, to ask for as many as fit in `BATCH_BYTES`.
+#[derive(Default)]
+struct RowWeight {
+    rows: usize,
+    bytes: usize,
+}
+
+impl RowWeight {
+    fn add(&mut self, bytes: usize) {
+        self.rows += 1;
+        self.bytes += bytes;
+    }
+
+    fn next_batch(&self) -> u32 {
+        let each = self.bytes.div_ceil(self.rows.max(1)).max(1);
+        u32::try_from(BATCH_BYTES / each).map_or(MAX_BATCH_ROWS, |n| n.clamp(1, MAX_BATCH_ROWS))
+    }
+}
+
+/// A portal whose rows are taken from the socket one by one, so a batch is never held in memory.
 struct PgPortalRows {
     fields: Vec<PgField>,
     names: Vec<String>,
+    /// The start of the first batch.
     buf: VecDeque<Value>,
-    ended: bool,
+    /// The server is still sending a batch.
+    in_batch: bool,
+    weight: RowWeight,
     access: Access,
 }
 
 impl ServerRows<PgClient> for PgPortalRows {
     fn next_row(&mut self, client: &mut PgClient) -> Result<Option<Value>, SqlDriverError> {
-        if self.buf.is_empty() && !self.ended {
-            (self.buf, self.ended) =
-                client.fetch_portal_batch(&self.fields, &self.names, self.access)?;
+        if let Some(row) = self.buf.pop_front() {
+            return Ok(Some(row));
         }
-        Ok(self.buf.pop_front())
+        loop {
+            if !self.in_batch {
+                let mut buf = Vec::new();
+                append_execute(&mut buf, "", self.weight.next_batch());
+                append_flush(&mut buf);
+                client.write_all_flushed(&buf)?;
+                self.in_batch = true;
+            }
+            let (tag, body) = client.read_msg()?;
+            match tag {
+                b'D' => {
+                    self.weight.add(body.len());
+                    return client
+                        .portal_row(&body, &self.fields, &self.names)
+                        .map(Some);
+                }
+                // The session holds the reason.
+                SKIPPED_ROW => return Ok(Some(Value::Null)),
+                b's' => self.in_batch = false,
+                b'C' | b'I' => {
+                    client.finish_portal_sync(self.access)?;
+                    return Ok(None);
+                }
+                b'G' | b'W' => client.fail_copy_in(false)?,
+                b'E' => return Err(client.portal_error(&body, self.access)),
+                _ => {}
+            }
+        }
     }
 
     fn close(&mut self, client: &mut PgClient) {
-        if !self.ended {
-            // Nobody saw this result to its end, so a confirmed write is not committed either.
-            let closed = client.close_portal();
-            let _ = client.end_access(self.access, true);
-            debug_assert!(closed.is_ok() || !client.healthy);
-        }
+        // Nobody saw this result to its end, so a confirmed write is not committed either. What is
+        // left of a batch comes before the answer to the close.
+        let closed = client.close_portal();
+        let _ = client.end_access(self.access, true);
+        debug_assert!(closed.is_ok() || !client.healthy);
     }
 }
 
@@ -1104,6 +1124,7 @@ impl SessionPool<PgClient> {
         host_read_write: bool,
         control: &RunControl,
     ) -> Result<HttpQueryResult, SqlDriverError> {
+        control.describe("postgres", sql);
         self.run(session_id, config, control, |client| {
             let access = Access::of(config, host_read_write);
             Ok(match client.start_portal(sql, access)? {
@@ -1116,21 +1137,7 @@ impl SessionPool<PgClient> {
                     rows,
                     affected_rows,
                 },
-                PortalStart::Suspended {
-                    columns,
-                    fields,
-                    names,
-                    rows,
-                } => Started::Rows {
-                    columns,
-                    rows: PgPortalRows {
-                        fields,
-                        names,
-                        buf: rows,
-                        ended: false,
-                        access,
-                    },
-                },
+                PortalStart::Suspended { columns, rows } => Started::Rows { columns, rows },
             })
         })
     }
@@ -1727,8 +1734,7 @@ fn md5_digest(input: &[u8]) -> [u8; 16] {
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use std::net::Shutdown;
-    use std::net::TcpListener;
+    use std::net::{Shutdown, TcpListener, TcpStream};
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::mpsc;
@@ -2931,6 +2937,84 @@ pub(crate) mod tests {
             assert!(reason.contains("4 MB"), "{reason}");
             assert_eq!(reason.contains("The statement finished"), writes);
         }
+        let next = run_rows(&pool, &config, "SELECT n", (false, false));
+        assert_eq!(next.unwrap(), [json!({ "n": "next" })]);
+        pool.stop_all();
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn wide_rows_are_shown_before_their_batch_ends() {
+        let (seen, first_row) = mpsc::channel();
+        let batch_size = |sock: &mut TcpStream| loop {
+            let (tag, body) = read_pg_tagged(sock);
+            if tag == b'E' {
+                return read_i32(&body[1..5]);
+            }
+        };
+        let (addr, server) = scripted_pg(move |sock| {
+            assert_eq!(batch_size(sock), 50);
+            one_text_column(sock);
+            let wide = text_row(&vec![b'x'; BATCH_BYTES * 2 / 3]);
+            write_pg_frame(sock, b'D', &wide);
+            write_pg_frame(sock, b'D', &wide);
+            first_row.recv_timeout(Duration::from_secs(5)).unwrap();
+            write_pg_frame(sock, b'D', &text_row(b"third"));
+            write_pg_frame(sock, b's', &[]);
+            assert_eq!(batch_size(sock), 2);
+            write_pg_frame(sock, b'D', &text_row(b"fourth"));
+            write_pg_frame(sock, b'C', b"SELECT 4\0");
+            wait_for(sock, b'S');
+            write_pg_frame(sock, b'Z', b"I");
+            wait_for(sock, b'X');
+        });
+        let pool = PgSessionPool::default();
+        let config = base_config(addr, None, "disable");
+        let control = RunControl::new("c");
+        let answer = pool
+            .run_query("c", &config, "SELECT n", false, &control)
+            .unwrap();
+        let mut rows = answer.rows.map(Result::unwrap);
+        rows.next().unwrap();
+        seen.send(()).unwrap();
+        rows.next().unwrap();
+        assert_eq!(rows.next().unwrap(), json!({ "n": "third" }));
+        assert_eq!(rows.next().unwrap(), json!({ "n": "fourth" }));
+        assert!(rows.next().is_none());
+        drop(rows);
+        pool.stop_all();
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn a_result_closed_inside_a_batch_leaves_the_session_in_step() {
+        let (addr, server) = scripted_pg(|sock| {
+            wait_for(sock, b'H');
+            one_text_column(sock);
+            let wide = text_row(&vec![b'x'; BATCH_BYTES / 2 + 1]);
+            for _ in 0..4 {
+                write_pg_frame(sock, b'D', &wide);
+            }
+            write_pg_frame(sock, b's', &[]);
+            wait_for(sock, b'S');
+            write_pg_frame(sock, b'Z', b"I");
+            wait_for(sock, b'H');
+            one_text_column(sock);
+            write_pg_frame(sock, b'D', &text_row(b"next"));
+            write_pg_frame(sock, b'C', b"SELECT 1\0");
+            wait_for(sock, b'S');
+            write_pg_frame(sock, b'Z', b"I");
+            wait_for(sock, b'X');
+        });
+        let pool = PgSessionPool::default();
+        let config = base_config(addr, None, "disable");
+        let control = RunControl::new("c");
+        let mut wide = pool
+            .run_query("c", &config, "SELECT n", false, &control)
+            .unwrap()
+            .rows;
+        wide.next().unwrap().unwrap();
+        drop(wide);
         let next = run_rows(&pool, &config, "SELECT n", (false, false));
         assert_eq!(next.unwrap(), [json!({ "n": "next" })]);
         pool.stop_all();

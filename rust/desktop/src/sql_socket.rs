@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 use std::fmt;
 use std::io::{self, BufRead, Read, Write};
-use std::net::{Shutdown, SocketAddr, TcpStream};
+use std::net::SocketAddr;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -16,6 +16,7 @@ use url::Host;
 use crate::sql_engine::{RowEditFailure, RunControl, SqlDriverError, SqlEditError};
 use crate::sql_http::{HttpQueryResult, SslConfig};
 use crate::sql_postgres::hex_lower;
+use crate::sql_tcp::{Socket, SocketCloser};
 
 const SESSION_WAIT_POLL: Duration = Duration::from_millis(20);
 /// A stop that takes longer than this is answered while the server is still ending the statement.
@@ -28,8 +29,14 @@ const STOP_LIMIT: Duration = if cfg!(test) {
 } else {
     Duration::from_mins(30)
 };
-/// A cancel that arrives between two statements of a run does nothing, so it is sent again.
+/// A cancel can miss the statement, or end only one of a procedure, so it is sent again.
 const CANCEL_RETRY: Duration = Duration::from_millis(if cfg!(test) { 100 } else { 1_000 });
+/// The same once `STOP_ANSWER` is over, when it also tells whether the server is still there.
+const SLOW_RETRY: Duration = Duration::from_millis(if cfg!(test) { 150 } else { 5_000 });
+/// How long a server that takes no new connection has to answer on the session's own socket.
+const SILENCE: Duration = Duration::from_millis(if cfg!(test) { 250 } else { 2_000 });
+/// A server that leaves this many cancels in a row without an answer is gone.
+const SILENT_LIMIT: u32 = 3;
 /// Bounds the network work that closes a result nobody reads any more.
 pub(crate) const CLOSE_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -92,41 +99,36 @@ pub(crate) fn parse_host_for_tls(host: &str) -> Result<Host<String>, SqlDriverEr
 }
 
 pub(crate) enum SocketStream {
-    Plain(TcpStream),
-    Tls(Box<StreamOwned<ClientConnection, TcpStream>>),
+    Plain(Socket),
+    Tls(Box<StreamOwned<ClientConnection, Socket>>),
 }
 
 impl SocketStream {
-    pub(crate) fn sock(&self) -> &TcpStream {
+    pub(crate) fn sock(&self) -> &Socket {
         match self {
             Self::Plain(s) => s,
             Self::Tls(s) => s.get_ref(),
         }
     }
 
-    pub(crate) fn set_timeouts(&self, timeout: Option<Duration>) {
-        let _ = self.sock().set_read_timeout(timeout);
-        let _ = self.sock().set_write_timeout(timeout);
-    }
-
     /// Whether an idle session can be used again: the server did not close it and nothing is left
     /// to read, except data that starts with a byte `expected` accepts.
     pub(crate) fn is_idle_alive(&mut self, expected: fn(u8) -> bool) -> bool {
-        if self.sock().set_nonblocking(true).is_err() {
-            return false;
-        }
         let alive = match self {
-            Self::Plain(s) => {
+            Self::Plain(s) => s.without_waiting(|tcp| {
                 let mut first = [0u8; 1];
-                match s.peek(&mut first) {
+                match tcp.peek(&mut first) {
                     Ok(n) => n == 1 && expected(first[0]),
                     Err(err) => err.kind() == io::ErrorKind::WouldBlock,
                 }
-            }
+            }),
             // Under TLS 1.3 a close alert looks like data, so the records have to be read.
-            Self::Tls(s) => tls_is_idle(s, expected),
+            Self::Tls(s) => {
+                let StreamOwned { conn, sock } = &mut **s;
+                sock.without_waiting(|mut tcp| tls_is_idle(conn, &mut tcp, expected))
+            }
         };
-        self.sock().set_nonblocking(false).is_ok() && alive
+        alive.unwrap_or(false)
     }
 }
 
@@ -155,14 +157,11 @@ impl Write for SocketStream {
     }
 }
 
-fn tls_is_idle(
-    tls: &mut StreamOwned<ClientConnection, TcpStream>,
-    expected: fn(u8) -> bool,
-) -> bool {
+fn tls_is_idle(conn: &mut ClientConnection, tcp: &mut impl Read, expected: fn(u8) -> bool) -> bool {
     loop {
-        match tls.conn.read_tls(&mut tls.sock) {
+        match conn.read_tls(tcp) {
             Ok(0) => return false,
-            Ok(_) => match tls.conn.process_new_packets() {
+            Ok(_) => match conn.process_new_packets() {
                 Ok(state) if !state.peer_has_closed() => {}
                 _ => return false,
             },
@@ -170,7 +169,7 @@ fn tls_is_idle(
             Err(_) => return false,
         }
     }
-    match tls.conn.reader().fill_buf() {
+    match conn.reader().fill_buf() {
         Ok(waiting) => waiting.first().is_some_and(|&b| expected(b)),
         Err(err) => err.kind() == io::ErrorKind::WouldBlock,
     }
@@ -186,7 +185,7 @@ pub(crate) struct SignIn {
 
 #[derive(Default)]
 struct SignInState {
-    sock: Option<TcpStream>,
+    sock: Option<SocketCloser>,
     watched: bool,
     over: bool,
     late: bool,
@@ -196,7 +195,7 @@ struct SignInState {
 impl SignInState {
     fn close_socket(&self) {
         if let Some(sock) = &self.sock {
-            let _ = sock.shutdown(Shutdown::Both);
+            sock.close();
         }
     }
 }
@@ -222,18 +221,16 @@ impl SignIn {
     pub(crate) fn connect(
         self: &Arc<Self>,
         addrs: &[SocketAddr],
-    ) -> Result<TcpStream, SqlDriverError> {
+    ) -> Result<Socket, SqlDriverError> {
         let sock = crate::sql_ops::connect_any(addrs, self.time_left())
+            .and_then(Socket::new)
             .map_err(|err| SqlDriverError::connect("tcp", "unreachable", err.to_string()))?;
-        let _ = sock.set_nodelay(true);
-        let left = self.time_left().max(Duration::from_millis(1));
-        let _ = sock.set_read_timeout(Some(left));
-        let _ = sock.set_write_timeout(Some(left));
+        sock.set_timeout(Some(self.time_left()));
         let mut state = self.state();
         if state.stopped {
             return Err(SqlDriverError::cancelled("Query cancelled"));
         }
-        state.sock = Some(sock.try_clone().map_err(|err| classify_io_error(&err))?);
+        state.sock = Some(sock.closer());
         if !std::mem::replace(&mut state.watched, true) {
             let watch = Arc::clone(self);
             std::thread::spawn(move || {
@@ -386,10 +383,23 @@ struct GateState {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Asked {
     Accepted,
-    /// The server never got it, or refused it.
+    /// The server answered, but not to cancel.
     Refused,
+    /// No server answered.
+    Silent,
     /// It was sent without an answer, so it could still reach the next statement of the session.
     Unconfirmed,
+}
+
+impl Asked {
+    /// What a cancel that failed before it was sent tells about the server.
+    pub(crate) fn unsent(err: &SqlDriverError) -> Self {
+        if err.timed_out || err.fix == Some("unreachable") {
+            Self::Silent
+        } else {
+            Self::Refused
+        }
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -443,43 +453,49 @@ impl StopGate {
     }
 
     /// Cancel hook: `ask` asks the server to cancel. The socket is closed when the server did not
-    /// accept that, or when it does not end the statement for a very long time.
+    /// accept that, when it stops answering, or when it needs a very long time to end the statement.
     fn hook(
         self: &Arc<Self>,
-        sock: TcpStream,
+        sock: SocketCloser,
         mut ask: Box<dyn FnMut() -> Asked + Send>,
     ) -> Box<dyn FnOnce() + Send> {
         let gate = Arc::clone(self);
         Box::new(move || {
             let started = Instant::now();
+            let mut silent = 0;
             let mut state = gate.state();
             state.stopped_at = Some(started);
             while state.reading {
-                // Only a cancel sent early can have missed the statement.
-                if !state.accepted || started.elapsed() < STOP_ANSWER {
-                    state.asking = true;
-                    drop(state);
-                    let asked = ask();
-                    state = gate.state();
-                    state.asking = false;
-                    match asked {
-                        Asked::Accepted => state.accepted = true,
-                        // A statement that ended meanwhile leaves a session in step.
-                        Asked::Refused => state.broken |= state.reading && !state.accepted,
-                        Asked::Unconfirmed => state.broken = true,
+                state.asking = true;
+                drop(state);
+                let asked = ask();
+                state = gate.state();
+                state.asking = false;
+                silent = match asked {
+                    Asked::Silent | Asked::Unconfirmed => silent + 1,
+                    Asked::Accepted | Asked::Refused => 0,
+                };
+                // A statement that ended meanwhile leaves a session in step.
+                let gone =
+                    state.reading && (silent == SILENT_LIMIT || started.elapsed() > STOP_LIMIT);
+                match asked {
+                    Asked::Accepted => state.accepted = true,
+                    Asked::Silent if started.elapsed() < SILENCE => {}
+                    Asked::Refused | Asked::Silent => {
+                        state.broken |= state.reading && !state.accepted;
                     }
-                    gate.changed.notify_all();
+                    Asked::Unconfirmed => state.broken = true,
                 }
-                let late = started.elapsed() > STOP_LIMIT;
-                state.broken |= late;
-                if late || (state.broken && !state.accepted) {
-                    let _ = sock.shutdown(Shutdown::Both);
+                state.broken |= gone;
+                gate.changed.notify_all();
+                if gone || (state.broken && !state.accepted) {
+                    sock.close();
                     return;
                 }
                 let wait = if started.elapsed() < STOP_ANSWER {
                     CANCEL_RETRY
                 } else {
-                    STOP_LIMIT.saturating_sub(started.elapsed()) + CANCEL_RETRY
+                    SLOW_RETRY
                 };
                 state = gate
                     .changed
@@ -499,7 +515,7 @@ pub trait SocketClient: Sized + Send + 'static {
     fn open(config: &SocketConfig, sign_in: &Arc<SignIn>) -> Result<Self, SqlDriverError>;
     fn stream(&self) -> &SocketStream;
     fn set_io_timeout(&mut self, timeout: Option<Duration>) {
-        self.stream().set_timeouts(timeout);
+        self.stream().sock().set_timeout(timeout);
     }
     /// False once the wire can no longer be trusted to be in step.
     fn is_healthy(&self) -> bool;
@@ -511,7 +527,9 @@ pub trait SocketClient: Sized + Send + 'static {
     fn canceller(&self, config: &SocketConfig) -> Box<dyn FnMut() -> Asked + Send>;
     /// For an engine whose cancel travels on the session's own socket.
     fn watch(&mut self, _gate: Option<Arc<StopGate>>) {}
-    /// Takes in what a cancel may still leave behind.
+    /// Reads the answer that a cancel gets on this socket, while the stop is still being watched.
+    fn finish_cancel(&mut self) {}
+    /// Takes in what a cancel may still leave behind, once no more of them are sent.
     fn settle_cancel(&mut self) {}
     /// Why a value of the last reads could not be shown. The reply was still read in step.
     fn take_value_error(&mut self) -> Option<SqlDriverError>;
@@ -561,7 +579,7 @@ struct SlotState<C> {
     busy: bool,
     fingerprint: String,
     client: Option<C>,
-    active_raw: Option<TcpStream>,
+    active_raw: Option<SocketCloser>,
     /// The stop of the run that holds the session.
     gate: Option<Arc<StopGate>>,
     /// The session ended inside the user's transaction and nobody was told yet.
@@ -615,6 +633,8 @@ struct SessionLease<C: SocketClient> {
     /// Read-only sessions hold no transaction of the user.
     read_only: bool,
     broken: bool,
+    /// The statement can be saved in parts, and no transaction was open when it started.
+    in_parts: bool,
 }
 
 impl<C: SocketClient> SessionLease<C> {
@@ -624,12 +644,15 @@ impl<C: SocketClient> SessionLease<C> {
 
     /// Ends a read; an error that cost the session says so, because the outcome is then unknown.
     /// `more` rows stay unread; closing them settles a cancel too.
-    fn end_read(&mut self, failed: Option<&mut SqlDriverError>, more: bool) {
-        if let Some(err) = failed.filter(|err| err.step.is_none())
+    fn end_read(&mut self, mut failed: Option<&mut SqlDriverError>, more: bool) {
+        if let Some(err) = failed.as_mut().filter(|err| err.step.is_none())
             && !self.client().is_healthy()
         {
             err.step = Some("server");
             err.fix = err.fix.or(Some("unknown"));
+        }
+        if !more && self.client().is_healthy() {
+            self.client().finish_cancel();
         }
         match self.gate.leave() {
             Left::Undisturbed => {}
@@ -637,13 +660,20 @@ impl<C: SocketClient> SessionLease<C> {
             Left::Cancelled => {
                 let client = self.client();
                 if client.is_healthy() {
-                    // SQL Server answers its cancel only after it has undone the statement.
-                    client.set_io_timeout(Some(STOP_LIMIT));
+                    client.set_io_timeout(Some(CLOSE_TIMEOUT));
                     client.settle_cancel();
                     client.set_io_timeout(None);
                 }
             }
             Left::Broken => self.broken = true,
+        }
+        if let Some(err) = failed
+            && self.in_parts
+            && self.gate.state().stopped_at.is_some()
+            && err.step.is_none()
+            && !err.explained
+        {
+            *err = stopped_in_parts();
         }
     }
 
@@ -694,6 +724,8 @@ impl<C: SocketClient> Drop for SessionLease<C> {
         state.gate = None;
         if let Some(mut client) = client {
             client.watch(None);
+            // Left by rows that nobody saw.
+            client.take_value_error();
             if client.is_healthy() && !self.broken {
                 state.client = Some(client);
             } else {
@@ -753,6 +785,17 @@ impl<C: SocketClient, R: ServerRows<C>> Drop for SessionRows<C, R> {
     }
 }
 
+fn stopped_in_parts() -> SqlDriverError {
+    SqlDriverError {
+        explained: true,
+        ..SqlDriverError::connect(
+            "server",
+            "unknown",
+            "The statement was stopped partway, so its changes may or may not be saved. Check the data before you run it again.",
+        )
+    }
+}
+
 fn still_ending() -> SqlDriverError {
     SqlDriverError::sql(
         "The server is still ending a statement that was stopped on this connection, so this statement was not run. Run it again when the server has finished.",
@@ -796,7 +839,7 @@ impl<C: SocketClient> SessionPool<C> {
             client.close();
         }
         if let Some(sock) = state.active_raw.take() {
-            let _ = sock.shutdown(Shutdown::Both);
+            sock.close();
         }
     }
 
@@ -891,13 +934,14 @@ impl<C: SocketClient> SessionPool<C> {
             gate: Arc::default(),
             read_only: config.read_only,
             broken: false,
+            in_parts: false,
         };
         if lease.client.is_none() {
             lease.client = Some(sign_in(config, Some(control))?);
         }
-        let raw = lease.client().stream().sock().try_clone();
+        let raw = lease.client().stream().sock().closer();
         let mut state = lease.slot.state();
-        state.active_raw = Some(raw.map_err(|err| classify_io_error(&err))?);
+        state.active_raw = Some(raw);
         state.gate = Some(Arc::clone(&lease.gate));
         drop(state);
         Ok(lease)
@@ -914,9 +958,9 @@ impl<C: SocketClient> SessionPool<C> {
     ) -> Result<HttpQueryResult, SqlDriverError> {
         let mut lease = self.acquire(session_id, config, control)?;
         let gate = Arc::clone(&lease.gate);
+        lease.in_parts = control.saves_in_parts() && !lease.client().in_transaction();
         let client = lease.client();
-        let sock = client.stream().sock().try_clone();
-        let sock = sock.map_err(|err| classify_io_error(&err))?;
+        let sock = client.stream().sock().closer();
         control.set_cancel_hook(gate.hook(sock, client.canceller(config)));
         client.watch(Some(Arc::clone(&gate)));
         control.begin_statement()?;
@@ -969,7 +1013,7 @@ impl<C: SocketClient> SessionPool<C> {
 
 #[cfg(test)]
 mod tests {
-    use std::net::TcpListener;
+    use std::net::{TcpListener, TcpStream};
     use std::thread;
 
     use super::*;
@@ -1218,6 +1262,76 @@ mod tests {
     }
 
     #[test]
+    fn a_stopped_procedure_says_that_a_part_may_be_saved() {
+        const INSERT: &str = "INSERT INTO t VALUES (1)";
+        for (sql, writes, in_transaction, unsure) in [
+            ("CALL p()", true, false, true),
+            ("CALL p()", true, true, false),
+            ("CALL p()", false, false, false),
+            (INSERT, true, false, false),
+        ] {
+            for streamed in [false, true] {
+                let (pool, config, script) = setup(true);
+                script.lock().unwrap().in_transaction = in_transaction;
+                let control = Arc::new(RunControl::new("c"));
+                control.set_writes(writes);
+                control.describe("mysql", sql);
+                let stop = stop_when_it_hangs(&control, &script);
+                let run = pool.run("c", &config, &control, |c| {
+                    if !streamed {
+                        return Err(c.hang());
+                    }
+                    Ok(Started::Rows {
+                        columns: Vec::new(),
+                        rows: OneRow(false),
+                    })
+                });
+                let rows = run.and_then(|answer| answer.rows.collect::<Result<Vec<_>, _>>());
+                stop.join().unwrap();
+                let err = control.failure(rows.unwrap_err());
+                assert_eq!(err.cancelled, !unsure, "{sql} {streamed}");
+                assert_eq!(err.message.contains("may or may not be saved"), unsure);
+            }
+        }
+    }
+
+    #[test]
+    fn a_server_that_goes_away_while_it_undoes_a_statement_frees_the_connection() {
+        for (later, freed) in [
+            (Asked::Silent, true),
+            (Asked::Unconfirmed, true),
+            (Asked::Refused, false),
+        ] {
+            let (pool, config, script) = setup(false);
+            script.lock().unwrap().asked = Some(Asked::Accepted);
+            let control = Arc::new(RunControl::new("c"));
+            let stop = stop_when_it_hangs(&control, &script);
+            thread::scope(|scope| {
+                let run = scope
+                    .spawn(|| pool.run("c", &config, &control, |c| -> Outcome { Err(c.hang()) }));
+                stop.join().unwrap();
+                while script.lock().unwrap().cancels == 0 {
+                    thread::sleep(Duration::from_millis(2));
+                }
+                script.lock().unwrap().asked = Some(later);
+                thread::sleep(STOP_ANSWER + CANCEL_RETRY);
+                let cancels = script.lock().unwrap().cancels;
+                // Well before the limit for a server that is still at work.
+                thread::sleep(Duration::from_secs(1));
+                assert_eq!(run.is_finished(), freed, "{later:?}");
+                // A procedure can go on after a cancel, so they never stop coming.
+                assert!(freed || script.lock().unwrap().cancels > cancels + 2);
+                script.lock().unwrap().undone = true;
+                assert!(run.join().unwrap().is_err());
+            });
+            pool.run("c", &config, &RunControl::new("c"), |_| whole())
+                .unwrap();
+            let connects = script.lock().unwrap().connects;
+            assert_eq!(connects, if freed { 2 } else { 1 }, "{later:?}");
+        }
+    }
+
+    #[test]
     fn a_stop_is_answered_while_the_server_still_undoes_the_statement() {
         for writes in [false, true] {
             let (pool, config, script) = setup(false);
@@ -1255,7 +1369,11 @@ mod tests {
 
     #[test]
     fn a_cancel_that_fails_after_the_read_ended_only_ends_a_session_it_could_still_reach() {
-        for (asked, connects) in [(Asked::Refused, 1), (Asked::Unconfirmed, 2)] {
+        for (asked, connects) in [
+            (Asked::Refused, 1),
+            (Asked::Silent, 1),
+            (Asked::Unconfirmed, 2),
+        ] {
             let (pool, config, script) = setup(true);
             script.lock().unwrap().asked = Some(asked);
             let control = Arc::new(RunControl::new("c"));
@@ -1559,8 +1677,9 @@ mod tests {
     #[test]
     fn a_session_with_an_unexpected_byte_or_a_closed_peer_is_not_reused() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let mut client =
-            SocketStream::Plain(TcpStream::connect(listener.local_addr().unwrap()).unwrap());
+        let mut client = SocketStream::Plain(
+            Socket::new(TcpStream::connect(listener.local_addr().unwrap()).unwrap()).unwrap(),
+        );
         let (mut server, _) = listener.accept().unwrap();
         assert!(client.is_idle_alive(|_| false));
         server.write_all(b"N").unwrap();
