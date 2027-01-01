@@ -100,12 +100,14 @@ release ships yet.
 | `regex` | MIT OR Apache-2.0 |
 | `rfd` | MIT |
 | `rusqlite` | MIT |
+| `russh` | Apache-2.0 |
 | `rustls` | Apache-2.0 OR ISC OR MIT |
 | `rustls-webpki` | ISC |
 | `serde_json` | MIT OR Apache-2.0 |
 | `sha2` | MIT OR Apache-2.0 |
 | `socket2` | MIT OR Apache-2.0 |
 | `tao` | Apache-2.0 |
+| `tokio` | MIT |
 | `ureq` | MIT OR Apache-2.0 |
 | `url` | MIT OR Apache-2.0 |
 | `webpki-roots` | CDLA-Permissive-2.0 |

@@ -8,7 +8,6 @@
 
 use std::collections::VecDeque;
 use std::io::{self, BufReader, Read, Write};
-use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -26,9 +25,9 @@ use crate::sql_http::{
 };
 use crate::sql_http_tls::{self, PinnedTls};
 use crate::sql_socket::{
-    Access, Asked, CLOSE_TIMEOUT, ServerRows, SessionPool, SignIn, SocketClient, SocketConfig,
-    SocketStream, Started, classify_io_error, commit_error, driver_to_edit_err, edit_time_left,
-    parse_host_for_tls, probe_server, sign_in, skip_bytes, wait_while_alive,
+    Access, Asked, CLOSE_TIMEOUT, Route, ServerRows, SessionPool, SignIn, SocketClient,
+    SocketConfig, SocketStream, Started, classify_io_error, commit_error, driver_to_edit_err,
+    edit_time_left, parse_host_for_tls, probe_server, sign_in, skip_bytes, wait_while_alive,
 };
 use crate::sql_tcp::Socket;
 
@@ -99,7 +98,7 @@ impl PgServerError {
 
 pub struct PgClient {
     reader: BufReader<SocketStream>,
-    peer_addr: SocketAddr,
+    route: Route,
     backend_pid: i32,
     backend_secret: i32,
     encrypted: bool,
@@ -123,8 +122,8 @@ impl PgClient {
             None
         };
 
-        let tcp = sign_in.connect(&config.addrs)?;
-        let peer_addr = tcp.peer_addr().map_err(|err| classify_io_error(&err))?;
+        let tcp = sign_in.connect_config(config)?;
+        let route = Route::of(config, &tcp)?;
         let (stream, encrypted) = match pinned_tls {
             None => (SocketStream::Plain(tcp), false),
             Some(tls) => match request_tls(tcp, &tls)? {
@@ -142,7 +141,7 @@ impl PgClient {
 
         let mut client = Self {
             reader: BufReader::new(stream),
-            peer_addr,
+            route,
             backend_pid: 0,
             backend_secret: 0,
             encrypted,
@@ -952,9 +951,9 @@ fn request_tls(
 
 /// Sends PostgreSQL's out-of-band `CancelRequest` over a fresh connection to the same server, with
 /// `tls` when the session is encrypted: whoever sees the key can cancel later statements too.
-fn send_cancel_request(addr: SocketAddr, tls: Option<&PinnedTls>, pid: i32, secret: i32) -> Asked {
+fn send_cancel_request(route: &Route, tls: Option<&PinnedTls>, pid: i32, secret: i32) -> Asked {
     let sign_in = SignIn::new(CANCEL_TIMEOUT);
-    let connected = sign_in.connect(&[addr]).and_then(|tcp| match tls {
+    let connected = sign_in.connect_route(route).and_then(|tcp| match tls {
         None => Ok(SocketStream::Plain(tcp)),
         Some(tls) => request_tls(tcp, tls)?
             .map_err(|_| SqlDriverError::sql("The server declined to encrypt the cancel.")),
@@ -1017,7 +1016,7 @@ impl SocketClient for PgClient {
     }
 
     fn canceller(&self, config: &SocketConfig) -> Box<dyn FnMut() -> Asked + Send> {
-        let (addr, pid, secret) = (self.peer_addr, self.backend_pid, self.backend_secret);
+        let (route, pid, secret) = (self.route.clone(), self.backend_pid, self.backend_secret);
         let tls = self.encrypted.then(|| {
             parse_host_for_tls(&config.host).and_then(|host| PinnedTls::new(&host, &config.ssl))
         });
@@ -1026,7 +1025,7 @@ impl SocketClient for PgClient {
             _ if pid == 0 => Asked::Refused,
             tls => {
                 let tls = tls.as_ref().and_then(|tls| tls.as_ref().ok());
-                send_cancel_request(addr, tls, pid, secret)
+                send_cancel_request(&route, tls, pid, secret)
             }
         })
     }
@@ -1130,12 +1129,12 @@ impl ServerRows<PgClient> for PgPortalRows {
             // The batch has to end by itself. A cancel was not possible, or it would undo the
             // user's transaction, or what a function wrote for the rows already shown.
             client.set_io_timeout(None);
-            let (sock, addr) = (client.stream().sock().closer(), client.peer_addr);
+            let (sock, route) = (client.stream().sock().closer(), client.route.clone());
             wait_while_alive(
                 sock,
                 BATCH_LIMIT,
                 move || {
-                    probe_server(addr, CANCEL_TIMEOUT, |sock| {
+                    probe_server(&route, CANCEL_TIMEOUT, |sock| {
                         sock.write_all(&SSL_REQUEST)
                             .and_then(|()| sock.read_exact(&mut [0]))
                             .map_err(|err| classify_io_error(&err))
@@ -1664,7 +1663,7 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     diff == 0
 }
 
-fn base64_decode(input: &str) -> Option<Vec<u8>> {
+pub(crate) fn base64_decode(input: &str) -> Option<Vec<u8>> {
     let mut out = Vec::with_capacity(input.len() * 3 / 4);
     let mut buf = 0u32;
     let mut bits = 0u8;
@@ -1780,7 +1779,7 @@ fn md5_digest(input: &[u8]) -> [u8; 16] {
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use std::net::{Shutdown, TcpListener, TcpStream};
+    use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::mpsc;
@@ -2299,6 +2298,7 @@ pub(crate) mod tests {
             read_only: false,
             connect_timeout: Duration::from_secs(5),
             allow_private_host: true,
+            tunnel: None,
         }
     }
 

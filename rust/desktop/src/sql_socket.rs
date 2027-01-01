@@ -17,6 +17,7 @@ use url::Host;
 use crate::sql_engine::{RowEditFailure, RunControl, SqlDriverError, SqlEditError};
 use crate::sql_http::{HttpQueryResult, SslConfig};
 use crate::sql_postgres::hex_lower;
+use crate::sql_ssh::SshTunnel;
 use crate::sql_tcp::{Socket, SocketCloser};
 
 const SESSION_WAIT_POLL: Duration = Duration::from_millis(20);
@@ -54,6 +55,31 @@ pub struct SocketConfig {
     pub read_only: bool,
     pub connect_timeout: Duration,
     pub allow_private_host: bool,
+    pub tunnel: Option<Arc<SshTunnel>>,
+}
+
+/// How to reach the server a session runs on again: its address, even if its name now means another
+/// one, or through a tunnel its name, which the bastion looks up each time.
+#[derive(Clone)]
+pub(crate) enum Route {
+    Direct(SocketAddr),
+    Tunnel(Arc<SshTunnel>, String, u16),
+}
+
+impl Route {
+    pub(crate) fn of(config: &SocketConfig, sock: &Socket) -> Result<Self, SqlDriverError> {
+        match &config.tunnel {
+            Some(tunnel) => Ok(Self::Tunnel(
+                Arc::clone(tunnel),
+                config.host.clone(),
+                config.port,
+            )),
+            None => sock
+                .peer_addr()
+                .map(Self::Direct)
+                .map_err(|err| classify_io_error(&err)),
+        }
+    }
 }
 
 impl fmt::Debug for SocketConfig {
@@ -83,6 +109,7 @@ impl SocketConfig {
             "certPath": self.ssl.cert_path,
             "keyPath": self.ssl.key_path,
             "readOnly": self.read_only,
+            "ssh": self.tunnel.as_ref().map(|t| t.identity()),
         });
         hex_lower(&Sha256::digest(fields.to_string().as_bytes()))
     }
@@ -116,17 +143,15 @@ impl SocketStream {
     /// to read, except data that starts with a byte `expected` accepts.
     pub(crate) fn is_idle_alive(&mut self, expected: fn(u8) -> bool) -> bool {
         let alive = match self {
-            Self::Plain(s) => s.without_waiting(|tcp| {
-                let mut first = [0u8; 1];
-                match tcp.peek(&mut first) {
-                    Ok(n) => n == 1 && expected(first[0]),
-                    Err(err) => err.kind() == io::ErrorKind::WouldBlock,
-                }
-            }),
+            Self::Plain(s) => match s.peek_nonblocking() {
+                Ok(Some(first)) => Ok(expected(first)),
+                Ok(None) => Ok(false),
+                Err(err) => Ok(err.kind() == io::ErrorKind::WouldBlock),
+            },
             // Under TLS 1.3 a close alert looks like data, so the records have to be read.
             Self::Tls(s) => {
                 let StreamOwned { conn, sock } = &mut **s;
-                sock.without_waiting(|mut tcp| tls_is_idle(conn, &mut tcp, expected))
+                sock.without_waiting_read(|mut reader| tls_is_idle(conn, &mut reader, expected))
             }
         };
         alive.unwrap_or(false)
@@ -226,6 +251,38 @@ impl SignIn {
         let sock = crate::sql_ops::connect_any(addrs, self.time_left())
             .and_then(Socket::new)
             .map_err(|err| SqlDriverError::connect("tcp", "unreachable", err.to_string()))?;
+        self.watch_socket(sock)
+    }
+
+    /// Connects through the configured SSH tunnel, or directly to the resolved addresses.
+    pub(crate) fn connect_config(
+        self: &Arc<Self>,
+        config: &SocketConfig,
+    ) -> Result<Socket, SqlDriverError> {
+        match &config.tunnel {
+            Some(tunnel) => self.connect_tunnel(tunnel, &config.host, config.port),
+            None => self.connect(&config.addrs),
+        }
+    }
+
+    pub(crate) fn connect_route(self: &Arc<Self>, route: &Route) -> Result<Socket, SqlDriverError> {
+        match route {
+            Route::Direct(addr) => self.connect(&[*addr]),
+            Route::Tunnel(tunnel, host, port) => self.connect_tunnel(tunnel, host, *port),
+        }
+    }
+
+    fn connect_tunnel(
+        self: &Arc<Self>,
+        tunnel: &Arc<SshTunnel>,
+        host: &str,
+        port: u16,
+    ) -> Result<Socket, SqlDriverError> {
+        let stream = tunnel.open_channel(host, port, self.time_left())?;
+        self.watch_socket(Socket::from_tunnel(stream))
+    }
+
+    fn watch_socket(self: &Arc<Self>, sock: Socket) -> Result<Socket, SqlDriverError> {
         sock.set_timeout(Some(self.time_left()));
         let mut state = self.state();
         if state.stopped {
@@ -395,7 +452,7 @@ pub enum Asked {
 impl Asked {
     /// What a cancel that failed before it was sent tells about the server.
     pub(crate) fn unsent(err: &SqlDriverError) -> Self {
-        if err.timed_out || err.fix == Some("unreachable") {
+        if err.timed_out || matches!(err.fix, Some("unreachable" | "ssh-unreachable")) {
             Self::Silent
         } else {
             Self::Refused
@@ -407,12 +464,12 @@ impl Asked {
 /// nothing about a session that is open: a firewall may drop or refuse new connections only, and the
 /// keepalive of the session's own socket ends it when the host is gone.
 pub(crate) fn probe_server(
-    addr: SocketAddr,
+    route: &Route,
     budget: Duration,
     greet: impl FnOnce(&mut Socket) -> Result<(), SqlDriverError>,
 ) -> Asked {
     let sign_in = SignIn::new(budget);
-    let Ok(mut sock) = sign_in.connect(&[addr]) else {
+    let Ok(mut sock) = sign_in.connect_route(route) else {
         return Asked::Accepted;
     };
     match sign_in.finish(greet(&mut sock)) {
@@ -1236,6 +1293,7 @@ mod tests {
             read_only: false,
             connect_timeout: Duration::from_secs(5),
             allow_private_host: true,
+            tunnel: None,
         };
         (SessionPool::default(), config, script)
     }
@@ -1284,6 +1342,29 @@ mod tests {
             let script = script.lock().unwrap();
             assert_eq!(script.connects, if obeys { 1 } else { 2 });
             assert_eq!(script.settled, usize::from(obeys));
+        }
+    }
+
+    #[test]
+    fn a_host_key_learned_meanwhile_keeps_the_session_and_its_transaction() {
+        use crate::sql_ssh::tests::{MockSshAuth, MockSshServer, config as ssh, other_key};
+        let server = MockSshServer::spawn(MockSshAuth::Password("pw".into()));
+        let known = server.known_key();
+        let (pool, mut config, script) = setup(true);
+        for keys in [vec![known.clone()], vec![known, other_key("ssh-rsa")]] {
+            config.tunnel = Some(SshTunnel::connect(&ssh(&[(&server, keys)], None)).unwrap());
+            pool.run("c", &config, &RunControl::new("c"), |_| whole())
+                .unwrap();
+            script.lock().unwrap().in_transaction = true;
+        }
+        assert_eq!(script.lock().unwrap().connects, 1);
+    }
+
+    #[test]
+    fn a_cancel_that_cannot_reach_the_server_is_not_refused_by_it() {
+        for fix in ["unreachable", "ssh-unreachable"] {
+            let err = SqlDriverError::connect("tcp", fix, "no answer");
+            assert_eq!(Asked::unsent(&err), Asked::Silent);
         }
     }
 
@@ -1350,7 +1431,7 @@ mod tests {
     const UNREACHED: &str = "192.0.2.1:1433";
 
     fn probe(addr: SocketAddr) -> Asked {
-        probe_server(addr, Duration::from_millis(100), |sock| {
+        probe_server(&Route::Direct(addr), Duration::from_millis(100), |sock| {
             sock.read_exact(&mut [0])
                 .map_err(|err| classify_io_error(&err))
         })

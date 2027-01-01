@@ -106,7 +106,7 @@ struct InitialHandshake {
 
 pub struct MysqlClient {
     reader: BufReader<SocketStream>,
-    peer_addr: SocketAddr,
+    peer_addr: Option<SocketAddr>,
     connection_id: u32,
     server_version_greeting: String,
     capabilities: u32,
@@ -131,8 +131,8 @@ impl MysqlClient {
             None
         };
 
-        let tcp = sign_in.connect(&config.addrs)?;
-        let peer_addr = tcp.peer_addr().map_err(|err| classify_io_error(&err))?;
+        let tcp = sign_in.connect_config(config)?;
+        let peer_addr = tcp.peer_addr().ok();
         let mut reader = BufReader::new(SocketStream::Plain(tcp));
 
         // 1. Read Initial Handshake v10 packet (seq 0).
@@ -255,10 +255,11 @@ impl MysqlClient {
         }
     }
 
-    /// Reaches the server that runs this session, even if its name now means another one.
+    /// Reaches the server that runs this session, even if its name now means another one. Through a
+    /// tunnel the bastion looks the name up again, so one that rotates may lead to another server.
     fn side_config(&self, config: &SocketConfig) -> SocketConfig {
         SocketConfig {
-            addrs: vec![self.peer_addr],
+            addrs: self.peer_addr.into_iter().collect(),
             database: None,
             read_only: false,
             connect_timeout: KILL_TIMEOUT,
@@ -1969,7 +1970,7 @@ fn compute_auth_response(
 }
 
 /// FIPS 180-4 SHA-1 solely for `mysql_native_password` authentication.
-fn sha1_digest(input: &[u8]) -> [u8; 20] {
+pub(crate) fn sha1_digest(input: &[u8]) -> [u8; 20] {
     let mut msg = input.to_vec();
     let bit_len = (input.len() as u64).wrapping_mul(8);
     msg.push(0x80);
@@ -2436,6 +2437,7 @@ pub(crate) mod tests {
             read_only: false,
             connect_timeout: Duration::from_secs(5),
             allow_private_host: true,
+            tunnel: None,
         }
     }
 

@@ -11,33 +11,63 @@ use std::time::{Duration, Instant};
 
 use socket2::{SockRef, TcpKeepalive};
 
+use crate::sql_ssh::TunnelStream;
+
 const WAKE: Duration = Duration::from_millis(50);
 const WRITE_RETRY: Duration = Duration::from_millis(5);
 /// A network that drops the connection without a word is noticed after about three minutes.
 const KEEPALIVE: (Duration, Duration, u32) = (Duration::from_mins(1), Duration::from_secs(15), 8);
 
+enum SocketBackend {
+    Tcp(TcpStream),
+    Tunnel(TunnelStream),
+}
+
 pub(crate) struct Socket {
-    tcp: TcpStream,
+    backend: SocketBackend,
     closer: SocketCloser,
     read_limit: Cell<Option<Duration>>,
     write_limit: Cell<Option<Duration>>,
 }
 
+#[derive(Clone)]
+enum SocketCloserBackend {
+    Tcp(Arc<(TcpStream, AtomicBool)>),
+    Tunnel(TunnelStream),
+}
+
 /// Ends whatever the socket is doing, from any thread.
 #[derive(Clone)]
-pub(crate) struct SocketCloser(Arc<(TcpStream, AtomicBool)>);
+pub(crate) struct SocketCloser(SocketCloserBackend);
 
 impl SocketCloser {
     pub(crate) fn close(&self) {
-        self.0.1.store(true, Ordering::SeqCst);
-        let _ = self.0.0.shutdown(Shutdown::Both);
+        match &self.0 {
+            SocketCloserBackend::Tcp(inner) => {
+                inner.1.store(true, Ordering::SeqCst);
+                let _ = inner.0.shutdown(Shutdown::Both);
+            }
+            SocketCloserBackend::Tunnel(tunnel) => tunnel.close(),
+        }
     }
 
     fn check(&self) -> io::Result<()> {
-        if self.0.1.load(Ordering::SeqCst) {
+        let closed = match &self.0 {
+            SocketCloserBackend::Tcp(inner) => inner.1.load(Ordering::SeqCst),
+            SocketCloserBackend::Tunnel(tunnel) => tunnel.is_closed(),
+        };
+        if closed {
             return Err(io::ErrorKind::ConnectionAborted.into());
         }
         Ok(())
+    }
+}
+
+struct NonBlockingTunnelRead<'a>(&'a TunnelStream);
+
+impl Read for NonBlockingTunnelRead<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.0.read_nonblocking(buf)
     }
 }
 
@@ -51,19 +81,36 @@ impl Socket {
             .with_retries(retries);
         let _ = SockRef::from(&tcp).set_tcp_keepalive(&keepalive);
         tcp.set_read_timeout(Some(WAKE))?;
-        let closer = SocketCloser(Arc::new((tcp.try_clone()?, AtomicBool::new(false))));
+        let closer = SocketCloser(SocketCloserBackend::Tcp(Arc::new((
+            tcp.try_clone()?,
+            AtomicBool::new(false),
+        ))));
         Ok(Self {
-            tcp,
+            backend: SocketBackend::Tcp(tcp),
             closer,
             read_limit: Cell::new(None),
             write_limit: Cell::new(None),
         })
     }
 
+    pub(crate) fn from_tunnel(tunnel: TunnelStream) -> Self {
+        let closer = SocketCloser(SocketCloserBackend::Tunnel(tunnel.clone()));
+        Self {
+            backend: SocketBackend::Tunnel(tunnel),
+            closer,
+            read_limit: Cell::new(None),
+            write_limit: Cell::new(None),
+        }
+    }
+
     /// The same connection, with the same closer.
     pub(crate) fn try_clone(&self) -> io::Result<Self> {
+        let backend = match &self.backend {
+            SocketBackend::Tcp(tcp) => SocketBackend::Tcp(tcp.try_clone()?),
+            SocketBackend::Tunnel(tunnel) => SocketBackend::Tunnel(tunnel.clone()),
+        };
         Ok(Self {
-            tcp: self.tcp.try_clone()?,
+            backend,
             closer: self.closer.clone(),
             read_limit: self.read_limit.clone(),
             write_limit: self.write_limit.clone(),
@@ -75,7 +122,10 @@ impl Socket {
     }
 
     pub(crate) fn peer_addr(&self) -> io::Result<SocketAddr> {
-        self.tcp.peer_addr()
+        match &self.backend {
+            SocketBackend::Tcp(tcp) => tcp.peer_addr(),
+            SocketBackend::Tunnel(_) => Err(io::ErrorKind::NotConnected.into()),
+        }
     }
 
     /// How long one read or write may wait for the other side.
@@ -86,26 +136,61 @@ impl Socket {
 
     pub(crate) fn set_read_timeout(&self, limit: Option<Duration>) {
         self.read_limit.set(limit);
-        let wake = limit.map_or(WAKE, |t| t.clamp(Duration::from_millis(1), WAKE));
-        let _ = self.tcp.set_read_timeout(Some(wake));
-    }
-
-    /// Calls `look` on the bare socket, whose reads then return at once.
-    pub(crate) fn without_waiting<T>(&self, look: impl FnOnce(&TcpStream) -> T) -> io::Result<T> {
-        self.tcp.set_nonblocking(true)?;
-        let seen = look(&self.tcp);
-        self.tcp.set_nonblocking(false)?;
-        Ok(seen)
-    }
-
-    /// Fails once the socket was closed or the time of this call is over.
-    fn check(&self, started: Instant, limit: Option<Duration>) -> io::Result<()> {
-        self.closer.check()?;
-        if limit.is_some_and(|limit| started.elapsed() >= limit) {
-            return Err(io::ErrorKind::TimedOut.into());
+        if let SocketBackend::Tcp(ref tcp) = self.backend {
+            let wake = limit.map_or(WAKE, |t| t.clamp(Duration::from_millis(1), WAKE));
+            let _ = tcp.set_read_timeout(Some(wake));
         }
-        Ok(())
     }
+
+    /// Non-blocking peek of the first unread byte; `WouldBlock` when idle and alive.
+    pub(crate) fn peek_nonblocking(&self) -> io::Result<Option<u8>> {
+        match &self.backend {
+            SocketBackend::Tcp(tcp) => {
+                tcp.set_nonblocking(true)?;
+                let mut first = [0u8; 1];
+                let seen = match tcp.peek(&mut first) {
+                    Ok(0) => Ok(None),
+                    Ok(_) => Ok(Some(first[0])),
+                    Err(err) => Err(err),
+                };
+                tcp.set_nonblocking(false)?;
+                seen
+            }
+            SocketBackend::Tunnel(tunnel) => tunnel.peek_nonblocking(),
+        }
+    }
+
+    /// Calls `look` with a non-blocking reader over the underlying transport.
+    pub(crate) fn without_waiting_read<T>(
+        &self,
+        look: impl FnOnce(&mut dyn Read) -> T,
+    ) -> io::Result<T> {
+        match &self.backend {
+            SocketBackend::Tcp(tcp) => {
+                tcp.set_nonblocking(true)?;
+                let mut reader = tcp;
+                let seen = look(&mut reader);
+                tcp.set_nonblocking(false)?;
+                Ok(seen)
+            }
+            SocketBackend::Tunnel(tunnel) => {
+                let mut reader = NonBlockingTunnelRead(tunnel);
+                Ok(look(&mut reader))
+            }
+        }
+    }
+}
+
+fn check_deadline(
+    closer: &SocketCloser,
+    started: Instant,
+    limit: Option<Duration>,
+) -> io::Result<()> {
+    closer.check()?;
+    if limit.is_some_and(|limit| started.elapsed() >= limit) {
+        return Err(io::ErrorKind::TimedOut.into());
+    }
+    Ok(())
 }
 
 fn is_wait(err: &io::Error) -> bool {
@@ -120,13 +205,18 @@ impl Read for Socket {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         let started = Instant::now();
         self.closer.check()?;
-        loop {
-            // Only looks, so a wait that ends early cannot lose a byte.
-            match self.tcp.peek(&mut [0]) {
-                Ok(_) => return self.tcp.read(buf),
-                Err(err) if is_wait(&err) => self.check(started, self.read_limit.get())?,
-                Err(err) => return Err(err),
-            }
+        let limit = self.read_limit.get();
+        let closer = &self.closer;
+        match &mut self.backend {
+            SocketBackend::Tcp(tcp) => loop {
+                // Only looks, so a wait that ends early cannot lose a byte.
+                match tcp.peek(&mut [0]) {
+                    Ok(_) => return tcp.read(buf),
+                    Err(err) if is_wait(&err) => check_deadline(closer, started, limit)?,
+                    Err(err) => return Err(err),
+                }
+            },
+            SocketBackend::Tunnel(tunnel) => tunnel.read_with_timeout(buf, limit),
         }
     }
 }
@@ -135,18 +225,29 @@ impl Write for Socket {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         let started = Instant::now();
         self.closer.check()?;
-        // A write that times out may have sent a part without saying so; one that never waits tells.
-        self.without_waiting(|mut tcp| {
-            loop {
-                match tcp.write(buf) {
-                    Err(err) if is_wait(&err) => {
-                        self.check(started, self.write_limit.get())?;
-                        thread::sleep(WRITE_RETRY);
+        let limit = self.write_limit.get();
+        let closer = &self.closer;
+        match &mut self.backend {
+            SocketBackend::Tcp(tcp) => {
+                // A write that times out may have sent a part without saying so; one that never waits tells.
+                tcp.set_nonblocking(true)?;
+                let mut writer = &*tcp;
+                let res = loop {
+                    match writer.write(buf) {
+                        Err(err) if is_wait(&err) => {
+                            if let Err(check_err) = check_deadline(closer, started, limit) {
+                                break Err(check_err);
+                            }
+                            thread::sleep(WRITE_RETRY);
+                        }
+                        written => break written,
                     }
-                    written => return written,
-                }
+                };
+                tcp.set_nonblocking(false)?;
+                res
             }
-        })?
+            SocketBackend::Tunnel(tunnel) => tunnel.write_with_timeout(buf, limit),
+        }
     }
 
     fn flush(&mut self) -> io::Result<()> {
@@ -274,6 +375,9 @@ mod tests {
     #[test]
     fn it_notices_a_network_that_drops_the_connection() {
         let (socket, _peer) = pair();
-        assert!(SockRef::from(&socket.tcp).keepalive().unwrap());
+        match &socket.backend {
+            SocketBackend::Tcp(tcp) => assert!(SockRef::from(tcp).keepalive().unwrap()),
+            SocketBackend::Tunnel(_) => panic!("expected TCP socket"),
+        }
     }
 }

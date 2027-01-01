@@ -9,9 +9,10 @@
 //! the `allowPrivateHost` check performed before connecting.
 
 use std::collections::{HashMap, HashSet};
+use std::fmt;
 use std::io::{self, BufRead, BufReader, Read};
 use std::net::{IpAddr, SocketAddr};
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock, Weak};
 use std::time::{Duration, Instant};
 
 use regex::Regex;
@@ -19,7 +20,10 @@ use rustls::{CertificateError, InvalidMessage};
 use serde_json::{Map, Number, Value, json};
 use ureq::http::Response;
 use ureq::unversioned::resolver::{ResolvedSocketAddrs, Resolver};
-use ureq::unversioned::transport::{Connector, NextTimeout, TcpConnector};
+use ureq::unversioned::transport::{
+    Buffers, ConnectionDetails, Connector, LazyBuffers, NextTimeout, ShutdownHandle, TcpConnector,
+    Transport,
+};
 use ureq::{Body, Timeout};
 use url::Url;
 
@@ -31,6 +35,7 @@ use crate::sql_engine::{
     is_write_sql_statement_on, sqlite_column_type,
 };
 use crate::sql_http_tls::PinnedTls;
+use crate::sql_ssh::{SshTunnel, TunnelStream};
 
 pub const MAX_HTTP_SQL_RESPONSE_BYTES: usize = 64 * 1024 * 1024;
 const EDIT_LOCK_WAIT_S: u64 = 10;
@@ -67,11 +72,14 @@ impl Default for SslConfig {
     }
 }
 
-/// Requests to one validated origin and its resolved addresses. Clones share the connections.
+/// Requests to one validated origin and its resolved addresses (or SSH tunnel). Clones share the connections.
 #[derive(Clone)]
 pub struct PinnedHttpTransport {
     base: Url,
+    host: String,
+    port: u16,
     addrs: Vec<SocketAddr>,
+    tunnel: Option<Arc<SshTunnel>>,
     tls: Option<PinnedTls>,
     agent: ureq::Agent,
     /// When everything sent through here has to be answered, however many requests it takes.
@@ -101,6 +109,151 @@ impl Resolver for PinnedAddrResolver {
     }
 }
 
+#[derive(Debug, Clone)]
+struct TunnelDummyResolver;
+
+impl Resolver for TunnelDummyResolver {
+    fn resolve(
+        &self,
+        _uri: &ureq::http::Uri,
+        _config: &ureq::config::Config,
+        _timeout: NextTimeout,
+    ) -> Result<ResolvedSocketAddrs, ureq::Error> {
+        let mut out = self.empty();
+        out.push(SocketAddr::from(([127, 0, 0, 1], 1)));
+        Ok(out)
+    }
+}
+
+struct TunnelShutdown(TunnelStream);
+
+impl ShutdownHandle for TunnelShutdown {
+    fn shutdown(&self) {
+        self.0.close();
+    }
+}
+
+struct TunnelTransport {
+    stream: Arc<TunnelShutdown>,
+    buffers: LazyBuffers,
+}
+
+impl fmt::Debug for TunnelTransport {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("TunnelTransport").finish_non_exhaustive()
+    }
+}
+
+impl Transport for TunnelTransport {
+    fn buffers(&mut self) -> &mut dyn Buffers {
+        &mut self.buffers
+    }
+
+    fn transmit_output(&mut self, amount: usize, timeout: NextTimeout) -> Result<(), ureq::Error> {
+        let limit = timeout.not_zero().map(|d| *d);
+        let mut written = 0usize;
+        let data = &self.buffers.output()[..amount];
+        while written < data.len() {
+            match self.stream.0.write_with_timeout(&data[written..], limit) {
+                Ok(0) => {
+                    return Err(ureq::Error::Io(io::Error::new(
+                        io::ErrorKind::WriteZero,
+                        "SSH tunnel write returned 0 bytes",
+                    )));
+                }
+                Ok(n) => written += n,
+                Err(e) if e.kind() == io::ErrorKind::TimedOut => {
+                    return Err(ureq::Error::Timeout(timeout.reason));
+                }
+                Err(e) => return Err(ureq::Error::Io(e)),
+            }
+        }
+        Ok(())
+    }
+
+    fn await_input(&mut self, timeout: NextTimeout) -> Result<bool, ureq::Error> {
+        let limit = timeout.not_zero().map(|d| *d);
+        match self
+            .stream
+            .0
+            .read_with_timeout(self.buffers.input_append_buf(), limit)
+        {
+            Ok(n) => {
+                self.buffers.input_appended(n);
+                Ok(n > 0)
+            }
+            Err(e) if e.kind() == io::ErrorKind::TimedOut => {
+                Err(ureq::Error::Timeout(timeout.reason))
+            }
+            Err(e) => Err(ureq::Error::Io(e)),
+        }
+    }
+
+    fn is_open(&mut self) -> bool {
+        if self.stream.0.is_closed() {
+            return false;
+        }
+        match self.stream.0.peek_nonblocking() {
+            Ok(Some(_)) => true,
+            Ok(None) => false,
+            Err(e) => e.kind() == io::ErrorKind::WouldBlock,
+        }
+    }
+}
+
+#[derive(Clone)]
+struct TunnelConnector {
+    tunnel: Arc<SshTunnel>,
+    host: String,
+    port: u16,
+}
+
+impl fmt::Debug for TunnelConnector {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("TunnelConnector")
+            .field("host", &self.host)
+            .field("port", &self.port)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Connector<()> for TunnelConnector {
+    type Out = TunnelTransport;
+
+    fn connect(
+        &self,
+        details: &ConnectionDetails,
+        _chained: Option<()>,
+    ) -> Result<Option<Self::Out>, ureq::Error> {
+        let budget = details
+            .timeout
+            .not_zero()
+            .map(|d| *d)
+            .unwrap_or(CONNECT_TIMEOUT);
+        let stream = self
+            .tunnel
+            .open_channel(&self.host, self.port, budget)
+            .map_err(|err| {
+                if err.timed_out {
+                    ureq::Error::Timeout(Timeout::Connect)
+                } else {
+                    ureq::Error::Io(io::Error::new(
+                        io::ErrorKind::ConnectionRefused,
+                        err.message,
+                    ))
+                }
+            })?;
+        let buffers = LazyBuffers::new(
+            details.config.input_buffer_size(),
+            details.config.output_buffer_size(),
+        );
+        let stream = Arc::new(TunnelShutdown(stream));
+        let handle = Arc::downgrade(&stream) as Weak<dyn ShutdownHandle>;
+        (details.register_shutdown)(handle)?;
+        Ok(Some(TunnelTransport { stream, buffers }))
+    }
+}
+
 impl PinnedHttpTransport {
     pub fn new(
         host: &str,
@@ -110,8 +263,20 @@ impl PinnedHttpTransport {
         ssl: &SslConfig,
         budget: Duration,
     ) -> Result<Self, SqlDriverError> {
+        Self::new_with_tunnel(host, port, addrs, secure, ssl, budget, None)
+    }
+
+    pub fn new_with_tunnel(
+        host: &str,
+        port: u16,
+        addrs: Vec<SocketAddr>,
+        secure: bool,
+        ssl: &SslConfig,
+        budget: Duration,
+        tunnel: Option<Arc<SshTunnel>>,
+    ) -> Result<Self, SqlDriverError> {
         let no_address = || SqlDriverError::connect("resolve", "dns", "No address to connect to.");
-        if host.is_empty() || addrs.is_empty() {
+        if host.is_empty() || (tunnel.is_none() && addrs.is_empty()) {
             return Err(no_address());
         }
         let scheme = if secure { "https" } else { "http" };
@@ -119,10 +284,14 @@ impl PinnedHttpTransport {
             .map_err(|_| no_address())?;
         let name = base.host().ok_or_else(no_address)?.to_owned();
         let tls = secure.then(|| PinnedTls::new(&name, ssl)).transpose()?;
+        let agent = pinned_agent(host, port, &addrs, tunnel.as_ref(), tls.as_ref());
         Ok(Self {
-            agent: pinned_agent(&addrs, tls.as_ref()),
+            agent,
             base,
+            host: host.to_string(),
+            port,
             addrs,
+            tunnel,
             tls,
             deadline: Instant::now() + budget,
         })
@@ -131,7 +300,13 @@ impl PinnedHttpTransport {
     /// The same endpoint on connections of its own, which `abort` on this one leaves alone.
     fn separate(&self, budget: Duration) -> Self {
         Self {
-            agent: pinned_agent(&self.addrs, self.tls.as_ref()),
+            agent: pinned_agent(
+                &self.host,
+                self.port,
+                &self.addrs,
+                self.tunnel.as_ref(),
+                self.tls.as_ref(),
+            ),
             deadline: Instant::now() + budget,
             ..self.clone()
         }
@@ -251,13 +426,31 @@ impl PinnedHttpTransport {
     }
 }
 
-fn pinned_agent(addrs: &[SocketAddr], tls: Option<&PinnedTls>) -> ureq::Agent {
+fn pinned_agent(
+    host: &str,
+    port: u16,
+    addrs: &[SocketAddr],
+    tunnel: Option<&Arc<SshTunnel>>,
+    tls: Option<&PinnedTls>,
+) -> ureq::Agent {
     let config = ureq::Agent::config_builder()
         .proxy(None)
         .timeout_connect(Some(CONNECT_TIMEOUT))
         .max_redirects(0)
         .http_status_as_error(false)
         .build();
+    if let Some(tunnel) = tunnel {
+        let connector = TunnelConnector {
+            tunnel: Arc::clone(tunnel),
+            host: host.to_string(),
+            port,
+        };
+        let resolver = TunnelDummyResolver;
+        return match tls {
+            Some(tls) => ureq::Agent::with_parts(config, connector.chain(tls.clone()), resolver),
+            None => ureq::Agent::with_parts(config, connector, resolver),
+        };
+    }
     let resolver = PinnedAddrResolver {
         addrs: addrs.to_vec(),
     };
@@ -1991,6 +2184,24 @@ impl ClickHouseClient {
         read_only: bool,
         budget: Duration,
     ) -> Result<Self, SqlDriverError> {
+        Self::connect_with_tunnel(
+            host, port, addrs, ssl, user, password, database, read_only, budget, None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn connect_with_tunnel(
+        host: &str,
+        port: u16,
+        addrs: Vec<SocketAddr>,
+        ssl: &SslConfig,
+        user: Option<&str>,
+        password: Option<&str>,
+        database: Option<&str>,
+        read_only: bool,
+        budget: Duration,
+        tunnel: Option<Arc<SshTunnel>>,
+    ) -> Result<Self, SqlDriverError> {
         let user_str = user.filter(|u| !u.is_empty()).unwrap_or("default");
         let pw_str = password.unwrap_or("");
         let auth_header = format!(
@@ -2001,7 +2212,15 @@ impl ClickHouseClient {
         let open = |secure: bool| -> Result<Self, SqlDriverError> {
             let left = deadline.saturating_duration_since(Instant::now());
             let client = Self {
-                transport: PinnedHttpTransport::new(host, port, addrs.clone(), secure, ssl, left)?,
+                transport: PinnedHttpTransport::new_with_tunnel(
+                    host,
+                    port,
+                    addrs.clone(),
+                    secure,
+                    ssl,
+                    left,
+                    tunnel.clone(),
+                )?,
                 auth_header: auth_header.clone(),
                 database: database.filter(|d| !d.is_empty()).map(str::to_string),
                 read_only,
