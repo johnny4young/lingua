@@ -30,7 +30,7 @@ use crate::sql_engine::{
     SqliteAccess, SqliteDriver, build_row_edit_statements, closed_sql_result, edit_guard,
     failed_sql_run, is_socket_sql_engine, is_valid_run_id, is_write_sql_statement_on,
     parse_introspect_request, parse_row_edit_changes, parse_run_options, row_edit_problem,
-    row_edit_table_from_detail, run_guard, strip_generic_sql_code,
+    row_edit_table_from_detail, run_guard, sql_code_readings,
 };
 use crate::sql_http::{
     ClickHouseClient, D1Client, HttpQueryResult, LibsqlClient, NeonClient, PinnedHttpTransport,
@@ -304,6 +304,7 @@ impl SqlService {
     // ---------------------------------------------------------- sql-local
 
     fn sql_local_mount_project(&self, args: &[Value]) -> Value {
+        let page = self.sql_local.page();
         let Some(root_id) = args
             .first()
             .and_then(Value::as_str)
@@ -321,17 +322,19 @@ impl SqlService {
             return json!({ "ok": false, "reason": "blocked" });
         }
         self.sql_local
-            .mount_folder(Some(root_id.to_string()), resolved.absolute_path)
+            .mount_folder(page, Some(root_id.to_string()), resolved.absolute_path)
     }
 
     fn sql_local_pick_folder(&self) -> Value {
+        // Read first, because the page can be reloaded while the dialog is open.
+        let page = self.sql_local.page();
         let Some(chosen) = self.dialogs.pick_directory() else {
             return json!({ "ok": false, "reason": "canceled" });
         };
         if self.sandbox.is_blocked_lexical_or_real(&chosen) || is_broad_mount_root(&chosen) {
             return json!({ "ok": false, "reason": "blocked" });
         }
-        self.sql_local.mount_folder(None, chosen)
+        self.sql_local.mount_folder(page, None, chosen)
     }
 
     // ------------------------------------------------------------- sql-db
@@ -4895,19 +4898,22 @@ fn validate_remote_subquery(sql: &str, engine: &str) -> Option<String> {
         Regex::new(r"(?i)\bfor\s+(?:no\s+key\s+|key\s+)?(?:update|share)\b|\block\s+in\s+share\s+mode\b|\b(?:updlock|xlock|tablockx|holdlock)\b")
             .expect("locking read regex")
     });
-    let code = strip_generic_sql_code(trimmed).0;
-    let lead = code
-        .trim_start_matches(|c: char| c == '(' || c.is_whitespace())
-        .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
-        .next()
-        .unwrap_or("")
-        .to_ascii_lowercase();
-    if !matches!(lead.as_str(), "select" | "with" | "values" | "table") {
+    let reads = |code: &String| {
+        let lead = code
+            .trim_start_matches(|c: char| c == '(' || c.is_whitespace())
+            .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+            .next()
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        matches!(lead.as_str(), "select" | "with" | "values" | "table")
+    };
+    let Some(readings) = sql_code_readings(engine, trimmed).filter(|all| all.iter().all(reads))
+    else {
         return Some(
             "remote(connection, query) only allows read-only SELECT or WITH queries.".to_string(),
         );
-    }
-    if LOCKING_RE.is_match(&code) {
+    };
+    if readings.iter().any(|code| LOCKING_RE.is_match(code)) {
         return Some("remote(connection, query) does not allow locking reads.".to_string());
     }
     None
@@ -8638,5 +8644,23 @@ Match host other
         assert!(problem("SELECT 1 /*! FOR UPDATE */").is_some());
         let conns = [json!({ "id": "a", "name": "Producción" })];
         assert!(resolve_connection_by_target(&conns, "PRODUCCIÓN").is_ok());
+    }
+
+    #[test]
+    fn remote_subqueries_are_read_the_way_their_server_reads_them() {
+        let refused = |engine: &str, sql: &str| validate_remote_subquery(sql, engine).is_some();
+        assert!(refused(
+            "sqlserver",
+            "SELECT [it's] FROM t WITH (UPDLOCK, HOLDLOCK)"
+        ));
+        assert!(refused("mysql", "SELECT 'a\\' FROM t FOR UPDATE -- '"));
+        assert!(refused("postgres", "SELECT 'open FOR UPDATE"));
+        assert!(!refused(
+            "sqlserver",
+            "SELECT [updlock], 'for update' FROM t"
+        ));
+        assert!(!refused("mysql", "# note\nSELECT `for update` FROM t"));
+        assert!(!refused("clickhouse", "SELECT 1 # for update"));
+        assert!(!refused("sqlite", "SELECT [for update] FROM t"));
     }
 }

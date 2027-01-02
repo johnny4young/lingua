@@ -231,12 +231,24 @@ struct LocalEngine {
     conn_ids: HashSet<String>,
 }
 
+impl LocalEngine {
+    fn close(self) {
+        let folders = [self.files_dir.clone(), self.temp_dir.clone()];
+        drop(self);
+        for folder in folders {
+            let _ = fs::remove_dir_all(folder);
+        }
+    }
+}
+
 struct SqlLocalInner {
     engine: Option<LocalEngine>,
     connections: HashMap<String, Arc<LocalConnHandle>>,
     /// stream_id -> connection_id
     streams: HashMap<String, String>,
     mounted: Option<MountedFolderState>,
+    /// Counts page loads, so work that a gone page started is not handed to the next one.
+    page: u64,
 }
 
 pub struct SqlLocalService {
@@ -267,6 +279,7 @@ impl SqlLocalService {
                 connections: HashMap::new(),
                 streams: HashMap::new(),
                 mounted: None,
+                page: 0,
             }),
             lifecycle_lock: Mutex::new(()),
             disposed: AtomicBool::new(false),
@@ -296,7 +309,12 @@ impl SqlLocalService {
         }
     }
 
-    pub fn mount_folder(&self, root_id: Option<String>, path: PathBuf) -> Value {
+    pub fn page(&self) -> u64 {
+        self.inner.lock().expect("sql-local mutex").page
+    }
+
+    /// Mounts the folder for `page`, the page that was loaded when the person asked for it.
+    pub fn mount_folder(&self, page: u64, root_id: Option<String>, path: PathBuf) -> Value {
         let real_path = fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
         let name = path
             .file_name()
@@ -307,8 +325,15 @@ impl SqlLocalService {
             return json!({ "ok": false, "reason": "invalid" });
         }
         let _life = self.lifecycle_lock.lock().expect("sql-local lifecycle");
+        if self.page() != page {
+            return json!({ "ok": false, "reason": "canceled" });
+        }
         self.close_active_engine(CLOSE_WAIT);
-        self.inner.lock().expect("sql-local mutex").mounted = Some(MountedFolderState {
+        let mut guard = self.inner.lock().expect("sql-local mutex");
+        if guard.page != page {
+            return json!({ "ok": false, "reason": "canceled" });
+        }
+        guard.mounted = Some(MountedFolderState {
             root_id,
             name: name.clone(),
             path,
@@ -354,7 +379,11 @@ impl SqlLocalService {
     }
 
     pub fn release_page(&self) {
-        self.inner.lock().expect("sql-local mutex").mounted = None;
+        {
+            let mut guard = self.inner.lock().expect("sql-local mutex");
+            guard.page += 1;
+            guard.mounted = None;
+        }
         // Runs in the page-load handler, so it waits for no statement and no open in progress.
         self.close_active_engine(Duration::ZERO);
     }
@@ -374,13 +403,14 @@ impl SqlLocalService {
         finish_within(limit, move || {
             connections.iter().for_each(|connection| connection.stop());
             if let Some(engine) = engine {
-                let folders = [engine.files_dir.clone(), engine.temp_dir.clone()];
-                drop(engine);
-                for folder in folders {
-                    let _ = fs::remove_dir_all(folder);
-                }
+                engine.close();
             }
         });
+    }
+
+    /// True when the page that asked is no longer there to use the answer.
+    fn is_gone(&self, page: u64) -> bool {
+        self.disposed.load(Ordering::SeqCst) || self.page() != page
     }
 
     /// True once no engine of this process has the database file open.
@@ -420,8 +450,25 @@ impl SqlLocalService {
         if self.disposed.load(Ordering::SeqCst) {
             return err_reply(ENGINE_GONE_MESSAGE, Some("engine-gone"));
         }
-        let _life = self.lifecycle_lock.lock().expect("sql-local lifecycle");
-        self.close_active_engine(CLOSE_WAIT);
+        let page = self.page();
+        let _life = loop {
+            let life = self.lifecycle_lock.lock().expect("sql-local lifecycle");
+            if self.is_gone(page) {
+                return err_reply(ENGINE_GONE_MESSAGE, Some("engine-gone"));
+            }
+            self.close_active_engine(CLOSE_WAIT);
+            if !persist || self.database_is_free(CLOSE_WAIT) {
+                break life;
+            }
+            drop(life);
+            // A stopped statement still holds the file. Opening in memory instead would hide the
+            // saved tables and lose the new ones.
+            while !self.database_is_free(Duration::from_millis(200)) {
+                if self.is_gone(page) {
+                    return err_reply(ENGINE_GONE_MESSAGE, Some("engine-gone"));
+                }
+            }
+        };
 
         let engine_id = generate_uuid_v4();
         let run_dir = match self.run_dir() {
@@ -450,8 +497,7 @@ impl SqlLocalService {
         let mut storage_mode = "memory";
         let base_conn = if persist {
             let db_file = self.db_path();
-            if self.database_is_free(CLOSE_WAIT)
-                && let Ok(cfg) = build_cfg().and_then(|c| c.access_mode(AccessMode::ReadWrite))
+            if let Ok(cfg) = build_cfg().and_then(|c| c.access_mode(AccessMode::ReadWrite))
                 && let Ok(conn) = Connection::open_with_flags(&db_file, cfg)
             {
                 storage_mode = "opfs";
@@ -524,7 +570,7 @@ impl SqlLocalService {
         if storage_mode == "opfs" {
             *self.persistent_open.lock().expect("sql-local mutex") = Arc::downgrade(&database);
         }
-        self.inner.lock().expect("sql-local mutex").engine = Some(LocalEngine {
+        let engine = LocalEngine {
             id: engine_id.clone(),
             base_conn,
             database,
@@ -535,7 +581,20 @@ impl SqlLocalService {
             mounted,
             files: HashMap::new(),
             conn_ids: HashSet::new(),
-        });
+        };
+        let unwanted = {
+            let mut guard = self.inner.lock().expect("sql-local mutex");
+            if guard.page == page {
+                guard.engine = Some(engine);
+                None
+            } else {
+                Some(engine)
+            }
+        };
+        if let Some(unwanted) = unwanted {
+            unwanted.close();
+            return err_reply(ENGINE_GONE_MESSAGE, Some("engine-gone"));
+        }
 
         ok_reply(json!({
             "engineId": engine_id,
@@ -1337,7 +1396,7 @@ mod tests {
 
         let sandbox = Arc::new(FsSandbox::new(&user_data));
         let svc = SqlLocalService::new(&user_data, sandbox);
-        let mounted = svc.mount_folder(None, mount_dir.clone());
+        let mounted = svc.mount_folder(0, None, mount_dir.clone());
         assert_eq!(mounted["ok"], true, "{mounted}");
 
         let opened = svc.open(false);
@@ -1440,11 +1499,7 @@ mod tests {
         svc.terminate(&engine_id, true);
         let reopened = svc.open(false);
         assert_eq!(reopened["ok"], true, "{reopened}");
-        assert!(
-            started.elapsed().as_millis() < 1_500,
-            "{:?}",
-            started.elapsed()
-        );
+        assert!(started.elapsed() < CLOSE_WAIT, "{:?}", started.elapsed());
         svc.stop_all();
         let _ = fs::remove_dir_all(&root);
     }
@@ -1480,6 +1535,62 @@ mod tests {
         fs::set_permissions(&folder, fs::Permissions::from_mode(0o700)).unwrap();
         assert_eq!(refused["ok"], false, "{refused}");
         assert_eq!(svc.clear_database()["ok"], true);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn reopening_the_saved_database_waits_for_a_statement_left_behind() {
+        let (root, svc, engine_id, conn_id) = open_service("sqllocal-reopen", true);
+        assert_eq!(
+            svc.query(&conn_id, "CREATE TABLE kept AS SELECT 7 AS n")["ok"],
+            true
+        );
+        // Stands for a statement that ignores its interrupt.
+        let held = Arc::clone(&svc.inner.lock().unwrap().engine.as_ref().unwrap().database);
+        svc.terminate(&engine_id, true);
+        let reopened = thread::scope(|scope| {
+            let opening = scope.spawn(|| svc.open(true));
+            thread::sleep(CLOSE_WAIT + Duration::from_secs(1));
+            drop(held);
+            opening.join().unwrap()
+        });
+        assert_eq!(reopened["value"]["storageMode"], "opfs", "{reopened}");
+        let conn_id = svc.connect(reopened["value"]["engineId"].as_str().unwrap());
+        let kept = svc.query(conn_id["value"].as_str().unwrap(), "SELECT n FROM kept");
+        assert_eq!(kept["value"]["rows"][0]["n"], 7, "{kept}");
+
+        // Quitting does not wait for it.
+        let held = Arc::clone(&svc.inner.lock().unwrap().engine.as_ref().unwrap().database);
+        svc.terminate(reopened["value"]["engineId"].as_str().unwrap(), true);
+        thread::scope(|scope| {
+            let opening = scope.spawn(|| svc.open(true));
+            thread::sleep(Duration::from_millis(200));
+            svc.stop_all();
+            assert_eq!(opening.join().unwrap()["error"]["code"], "engine-gone");
+        });
+        drop(held);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_reload_discards_what_the_old_page_was_still_opening() {
+        let (root, svc, _, _) = open_service("sqllocal-reload", false);
+        let folder = root.join("data");
+        fs::create_dir_all(&folder).unwrap();
+        let busy = svc.lifecycle_lock.lock().unwrap();
+        thread::scope(|scope| {
+            let mounting = scope.spawn(|| svc.mount_folder(0, None, folder.clone()));
+            let opening = scope.spawn(|| svc.open(false));
+            thread::sleep(Duration::from_millis(300));
+            svc.release_page();
+            drop(busy);
+            assert_eq!(mounting.join().unwrap()["ok"], false);
+            assert_eq!(opening.join().unwrap()["ok"], false);
+        });
+        assert_eq!(svc.mounted_folder(), Value::Null);
+        assert!(svc.inner.lock().unwrap().engine.is_none());
+        assert_eq!(svc.open(false)["ok"], true);
+        svc.stop_all();
         let _ = fs::remove_dir_all(&root);
     }
 }

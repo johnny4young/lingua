@@ -1047,32 +1047,33 @@ impl<'conn> ResultStatement<'conn> {
         })
     }
 
-    /// None when the statement cannot be a subquery, such as INSERT ... RETURNING.
+    /// None for anything but a plain query: a statement that fails here would abort the open
+    /// transaction, and one that writes must run once.
     fn prepare_as_text(
         conn: &'conn Connection,
         sql: &str,
         lossy: &[Option<&'static str>],
     ) -> Option<Statement<'conn>> {
-        // The cast gives each column a readable type; the names stay the query's own.
-        let schema = conn
-            .prepare(&format!(
-                "SELECT COLUMNS(*)::VARCHAR FROM (\n{sql}\n) LIMIT 0"
-            ))
+        if !is_plain_query(sql) {
+            return None;
+        }
+        let titles: Vec<String> = conn
+            .prepare(&format!("DESCRIBE {sql}"))
             .ok()?
-            .stream_arrow([])
+            .query_map([], |row| row.get(0))
             .ok()?
-            .get_schema();
-        if schema.fields().len() != lossy.len() {
+            .collect::<Result<_, _>>()
+            .ok()?;
+        if titles.len() != lossy.len() {
             return None;
         }
         let names: Vec<String> = (0..lossy.len()).map(|i| format!("c{i}")).collect();
-        let cells: Vec<String> = schema
-            .fields()
+        let cells: Vec<String> = titles
             .iter()
             .zip(lossy)
             .zip(&names)
-            .map(|((field, lossy), name)| {
-                let title = field.name().replace('"', "\"\"");
+            .map(|((title, lossy), name)| {
+                let title = title.replace('"', "\"\"");
                 match lossy {
                     Some(_) => format!("CAST({name} AS VARCHAR) AS \"{title}\""),
                     None => format!("{name} AS \"{title}\""),
@@ -1097,6 +1098,31 @@ impl<'conn> ResultStatement<'conn> {
         }
         Ok((columns, stream))
     }
+}
+
+/// The first word of a statement, in upper case.
+pub fn leading_word(sql: &str) -> Option<String> {
+    tokenize_sql(sql)
+        .into_iter()
+        .find(|tok| matches!(tok.kind, TokKind::Word))
+        .map(|tok| tok.value)
+}
+
+/// True for a query that DuckDB also accepts, and runs the same, as a subquery.
+fn is_plain_query(sql: &str) -> bool {
+    const LEADS: &[&str] = &["SELECT", "WITH", "FROM", "VALUES", "TABLE"];
+    const OTHERS: &[&str] = &["INSERT", "UPDATE", "DELETE", "MERGE"];
+    let words: Vec<String> = tokenize_sql(sql)
+        .into_iter()
+        .filter(|tok| matches!(tok.kind, TokKind::Word))
+        .map(|tok| tok.value)
+        .collect();
+    words
+        .first()
+        .is_some_and(|lead| LEADS.contains(&lead.as_str()))
+        && !words
+            .iter()
+            .any(|word| OTHERS.contains(&word.as_str()) || word.contains("PIVOT"))
 }
 
 /// True when DuckDB answers `sql` with a row count or a success flag instead of rows.

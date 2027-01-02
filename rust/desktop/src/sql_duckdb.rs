@@ -24,7 +24,8 @@ use crate::fs_permissions::user_home_dir;
 use crate::ipc::generate_uuid_v4;
 use crate::sql_duckdb_common::{
     ResultStatement, StreamPull, batch_row_to_json_untruncated, duckdb_literal, duckdb_path_str,
-    finish_within, returns_no_rows, scrub_duckdb_error, serve_rows, split_sql_statements,
+    finish_within, leading_word, returns_no_rows, scrub_duckdb_error, serve_rows,
+    split_sql_statements,
 };
 use crate::sql_engine::{
     MAX_INTROSPECT_COLUMNS, MAX_INTROSPECT_OBJECTS, RowEditFailure, RowEditStatement, RunControl,
@@ -37,15 +38,20 @@ const EXCLUDED_SCHEMAS: &str = "schema_name NOT IN ('information_schema', 'pg_ca
 const CLOSED_MESSAGE: &str = "The DuckDB connection is closed.";
 const BUSY_MESSAGE: &str =
     "This database file is busy with another statement. Try again when it ends.";
-const OTHER_MODE_MESSAGE: &str = "Another connection has this database file open in the other access mode, with an open transaction, temporary tables or a changed schema. Finish that work, then run this again.";
+const OTHER_MODE_MESSAGE: &str = "Another connection has this database file open in the other access mode, with an open transaction, a changed schema, or temporary tables, variables or other session objects. Finish that work, then run this again.";
 const PREEMPTED_MESSAGE: &str =
     "This result was closed by another operation on the same DuckDB connection.";
 
-/// What the next statement on a connection depends on.
+/// What the next statement on a connection depends on. This query is one of the prepared statements.
 const NAME_CONTEXT_SQL: &str = "SELECT current_database() AS db, current_schema() AS schema, \
     current_setting('search_path') AS path, \
     EXISTS (SELECT 1 FROM duckdb_tables() WHERE temporary) \
-    OR EXISTS (SELECT 1 FROM duckdb_views() WHERE temporary AND NOT internal) AS temp";
+    OR EXISTS (SELECT 1 FROM duckdb_views() WHERE temporary AND NOT internal) \
+    OR EXISTS (SELECT 1 FROM duckdb_sequences() WHERE temporary) \
+    OR EXISTS (SELECT 1 FROM duckdb_functions() WHERE database_name = 'temp' AND NOT internal) \
+    OR EXISTS (SELECT 1 FROM duckdb_types() WHERE database_name = 'temp' AND NOT internal) \
+    OR EXISTS (SELECT 1 FROM duckdb_variables()) \
+    OR (SELECT count(*) FROM duckdb_prepared_statements()) > 1 AS temp";
 const POLL: Duration = Duration::from_millis(20);
 /// How long work that no run can cancel waits for the file to be free.
 const FILE_WAIT: Duration = Duration::from_secs(if cfg!(test) { 3 } else { 30 });
@@ -81,13 +87,13 @@ impl Drop for LockedDuckdb {
 
 /// Spilled rows are as private as the database, and the temp folder can be shared.
 fn create_private_dir(path: &Path) -> std::io::Result<()> {
-    let mut builder = fs::DirBuilder::new();
     #[cfg(unix)]
     {
         use std::os::unix::fs::DirBuilderExt;
-        builder.mode(0o700);
+        fs::DirBuilder::new().mode(0o700).create(path)
     }
-    builder.create(path)
+    #[cfg(not(unix))]
+    fs::create_dir(path)
 }
 
 fn open_locked_file(file_path: &Path, read_only: bool) -> Result<LockedDuckdb, SqlDriverError> {
@@ -218,7 +224,7 @@ impl OpenSession {
 #[derive(Default)]
 struct SessionState {
     in_transaction: bool,
-    has_temp_or_schema: bool,
+    has_objects_or_schema: bool,
     name_context: Option<Value>,
 }
 
@@ -233,14 +239,14 @@ struct FileSession {
     stream: Mutex<Option<mpsc::Sender<StreamPull>>>,
 }
 
-enum Answer {
+enum Outcome {
     Rows { columns: Vec<Value>, read_all: bool },
     Done { affected: Option<u64> },
 }
 
-struct ScriptFailure {
-    message: String,
-    /// Earlier statements of the script may be committed.
+struct Answer {
+    result: Result<Outcome, String>,
+    /// Earlier statements of the script are committed, so a stop leaves them behind.
     saved_some: bool,
 }
 
@@ -269,14 +275,28 @@ impl FileSession {
 
     fn holds_work(&self) -> bool {
         let state = self.state();
-        state.in_transaction || state.has_temp_or_schema
+        state.in_transaction || state.has_objects_or_schema
     }
 
     /// Closes the open result once the page being read is delivered. None while a statement runs.
     fn try_lock(&self) -> Option<MutexGuard<'_, Option<OpenSession>>> {
-        if let Some(stream) = self.stream.lock().expect("duckdb stream mutex").take() {
+        self.close_result(|| true);
+        self.try_open()
+    }
+
+    /// Asks under the stream's lock, so a caller that leaves cannot close a later run's result.
+    fn close_result(&self, still_wanted: impl Fn() -> bool) -> bool {
+        let mut stream = self.stream.lock().expect("duckdb stream mutex");
+        if !still_wanted() {
+            return false;
+        }
+        if let Some(stream) = stream.take() {
             let _ = stream.send(StreamPull::Close);
         }
+        true
+    }
+
+    fn try_open(&self) -> Option<MutexGuard<'_, Option<OpenSession>>> {
         match self.open.try_lock() {
             Ok(guard) => Some(guard),
             Err(TryLockError::WouldBlock) => None,
@@ -307,7 +327,7 @@ impl FileSession {
         state.in_transaction = in_transaction;
         // An aborted transaction answers nothing; what was known before it still holds.
         if let Some(context) = context {
-            state.has_temp_or_schema = context["temp"] == true || context["schema"] != "main";
+            state.has_objects_or_schema = context["temp"] == true || context["schema"] != "main";
             state.name_context = Some(context);
         }
     }
@@ -325,9 +345,14 @@ impl FileSession {
         let (pull_tx, pull_rx) = mpsc::channel();
         let session = Arc::clone(self);
         let closer = pull_tx.clone();
+        let waiting = Arc::new(());
+        let caller = Arc::downgrade(&waiting);
         thread::spawn(move || {
             let guard = loop {
-                if let Some(guard) = session.try_lock() {
+                if !session.close_result(|| caller.strong_count() > 0) {
+                    return;
+                }
+                if let Some(guard) = session.try_open() {
                     break guard;
                 }
                 thread::sleep(POLL);
@@ -353,6 +378,8 @@ impl FileSession {
             }
         }
 
+        drop(waiting);
+
         let started = Instant::now();
         let lease = CancelLease::arm(control, &self.interrupt);
         if writes {
@@ -361,25 +388,15 @@ impl FileSession {
             control.check()?;
         }
         let _ = go_tx.send(lease);
-        let answer: Result<Answer, ScriptFailure> = answer_rx
+        let answer = answer_rx
             .recv()
             .map_err(|_| SqlDriverError::sql(CLOSED_MESSAGE))?;
-        let (columns, affected_rows, streamed) = match answer {
-            Ok(Answer::Rows { columns, read_all }) => (columns, None, read_all || !writes),
-            Ok(Answer::Done { affected }) => (Vec::new(), affected, false),
-            Err(failure) => {
-                return Err(match control.check() {
-                    Err(stopped) if failure.saved_some => SqlDriverError {
-                        message: format!(
-                            "{}. Statements before it in this script may already be saved.",
-                            stopped.message
-                        ),
-                        explained: true,
-                        ..stopped
-                    },
-                    _ => SqlDriverError::sql(failure.message),
-                });
-            }
+        if answer.saved_some {
+            control.note_saved();
+        }
+        let (columns, affected_rows, streamed) = match answer.result.map_err(SqlDriverError::sql)? {
+            Outcome::Rows { columns, read_all } => (columns, None, read_all || !writes),
+            Outcome::Done { affected } => (Vec::new(), affected, false),
         };
         let done = columns.is_empty();
         Ok(Some(HttpQueryResult {
@@ -400,15 +417,19 @@ impl FileSession {
         conn: &Connection,
         script: &Script,
         lease: CancelLease,
-        answer_tx: &mpsc::Sender<Result<Answer, ScriptFailure>>,
+        answer_tx: &mpsc::Sender<Answer>,
         closer: mpsc::Sender<StreamPull>,
         pull_rx: &mpsc::Receiver<StreamPull>,
     ) {
         let statements = split_sql_statements(&script.sql);
         let Some((last, earlier)) = statements.split_last() else {
-            let _ = answer_tx.send(Ok(Answer::Done { affected: None }));
+            let _ = answer_tx.send(Answer {
+                result: Ok(Outcome::Done { affected: None }),
+                saved_some: false,
+            });
             return;
         };
+        let started_in_transaction = self.state().in_transaction;
         let mut ran = 0usize;
         let outcome = (|| {
             for statement in earlier {
@@ -432,10 +453,11 @@ impl FileSession {
             if !read_all {
                 *self.stream.lock().expect("duckdb stream mutex") = Some(closer);
             }
-            if answer_tx
-                .send(Ok(Answer::Rows { columns, read_all }))
-                .is_ok()
-            {
+            let answer = Answer {
+                result: Ok(Outcome::Rows { columns, read_all }),
+                saved_some: commits_work(earlier, started_in_transaction),
+            };
+            if answer_tx.send(answer).is_ok() {
                 serve_rows(conn, stream, pull_rx, &|e| scrub_err(&e));
             }
             Ok(None)
@@ -445,24 +467,34 @@ impl FileSession {
         if script.writes {
             self.note_state(conn);
         }
-        match outcome {
-            Ok(Some(affected)) => {
-                let _ = answer_tx.send(Ok(Answer::Done { affected }));
-            }
-            Ok(None) => {}
-            Err(err) => {
-                let err: duckdb::Error = err;
-                let saved_some = !self.state().in_transaction
-                    && earlier[..ran]
-                        .iter()
-                        .any(|statement| is_write_sql_statement_on("duckdb", statement));
-                let _ = answer_tx.send(Err(ScriptFailure {
-                    message: scrub_err(&err),
-                    saved_some,
-                }));
-            }
-        }
+        let result = match outcome {
+            Ok(None) => return,
+            Ok(Some(affected)) => Ok(Outcome::Done { affected }),
+            Err(err) => Err(scrub_err(&err)),
+        };
+        let _ = answer_tx.send(Answer {
+            result,
+            saved_some: commits_work(&earlier[..ran], started_in_transaction),
+        });
     }
+}
+
+/// True when running `statements` leaves work committed, whatever the session does next.
+fn commits_work(statements: &[&str], mut in_transaction: bool) -> bool {
+    statements
+        .iter()
+        .any(|statement| match leading_word(statement).as_deref() {
+            Some("BEGIN" | "START") => {
+                in_transaction = true;
+                false
+            }
+            Some("ROLLBACK" | "ABORT") => {
+                in_transaction = false;
+                false
+            }
+            Some("COMMIT" | "END") => true,
+            _ => !in_transaction && is_write_sql_statement_on("duckdb", statement),
+        })
 }
 
 fn first_count(batch: &RecordBatch) -> Option<u64> {
@@ -1684,6 +1716,18 @@ mod tests {
         .collect()
     }
 
+    /// Waits until another session sees this many rows, and for the next statement to start.
+    fn wait_for_saved_rows(pool: &DuckdbFilePool, path: &Path, rows: i64) {
+        let count = "SELECT count(*)::INTEGER AS n FROM t";
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while run_as(pool, "watcher", path, false, count).unwrap()[0]["n"] != rows
+            && Instant::now() < deadline
+        {
+            thread::sleep(POLL);
+        }
+        thread::sleep(Duration::from_millis(500));
+    }
+
     #[test]
     fn a_connection_in_the_other_mode_never_ends_an_open_transaction() {
         let (root, db_path) = seeded_db("duckdb-modes", "CREATE TABLE t AS SELECT 1 AS n;");
@@ -1803,14 +1847,15 @@ mod tests {
         let script = "INSERT INTO t VALUES (2); INSERT INTO t SELECT count(*) FROM range(30000000) a(i), range(1000) b(j) WHERE (i * j) % 7 = 3";
         rows_of(&pool, &db_path, "SELECT n FROM t");
         let control = RunControl::new("c1");
+        control.set_writes(true);
         let stopped = thread::scope(|scope| {
             let running = scope.spawn(|| {
                 pool.run_query("c1", &db_path, false, script, false, &control)
                     .map(|_| ())
             });
-            thread::sleep(Duration::from_millis(1_000));
+            wait_for_saved_rows(&pool, &db_path, 2);
             control.cancel();
-            running.join().unwrap().unwrap_err()
+            control.failure(running.join().unwrap().unwrap_err())
         });
         assert!(control.was_sent(), "the run manager would not wait");
         assert!(stopped.cancelled);
@@ -1949,6 +1994,133 @@ mod tests {
             .as_array()
             .unwrap();
         assert_eq!(columns.len(), 1, "{columns:?}");
+        pool.stop_all();
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_stop_tells_about_statements_already_saved_wherever_the_script_is() {
+        let (root, db_path) = seeded_db("duckdb-saved", "CREATE TABLE t AS SELECT 1 AS n;");
+        let pool = DuckdbFilePool::default();
+        let slow =
+            "SELECT count(*) FROM range(30000000) a(i), range(1000) b(j) WHERE (i * j) % 7 = 3";
+        // Read to the end, as the run manager does for its first page.
+        let stop = |script: &str, rows: i64| {
+            let control = RunControl::new("c1");
+            control.set_writes(true);
+            thread::scope(|scope| {
+                let running = scope.spawn(|| {
+                    pool.run_query("c1", &db_path, false, script, false, &control)?
+                        .rows
+                        .collect::<Result<Vec<_>, _>>()
+                });
+                wait_for_saved_rows(&pool, &db_path, rows);
+                control.cancel();
+                control.failure(running.join().unwrap().unwrap_err())
+            })
+        };
+        for (script, rows, saved) in [
+            (format!("INSERT INTO t VALUES (2); {slow}"), 2, true),
+            (
+                format!("INSERT INTO t VALUES (3); BEGIN; INSERT INTO t {slow}"),
+                3,
+                true,
+            ),
+            (format!("BEGIN; INSERT INTO t VALUES (4); {slow}"), 3, false),
+        ] {
+            let _ = run_as(&pool, "c1", &db_path, false, "ROLLBACK");
+            let stopped = stop(&script, rows);
+            assert!(stopped.cancelled, "{script}: {}", stopped.message);
+            assert_eq!(
+                stopped.message.contains("may already be saved"),
+                saved,
+                "{script}: {}",
+                stopped.message
+            );
+        }
+        pool.stop_all();
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_run_that_gave_up_waiting_closes_no_later_result() {
+        let (root, db_path) = seeded_db("duckdb-gave-up", "CREATE TABLE t AS SELECT 1 AS n;");
+        let pool = DuckdbFilePool::default();
+        run_as(&pool, "c1", &db_path, false, "SELECT n FROM t").unwrap();
+        let session = Arc::clone(&pool.sessions.lock().unwrap()["c1"]);
+        let busy = session.open.lock().unwrap();
+        let control = RunControl::new("c1");
+        control.cancel();
+        let waiting = session.run(
+            Script {
+                sql: "SELECT 1".into(),
+                writes: false,
+                read_all: false,
+            },
+            &control,
+        );
+        assert!(waiting.is_err_and(|e| e.cancelled));
+
+        let (later, closed) = mpsc::channel();
+        *session.stream.lock().unwrap() = Some(later);
+        assert!(
+            closed.recv_timeout(Duration::from_millis(500)).is_err(),
+            "the abandoned run closed it"
+        );
+        drop(busy);
+        pool.stop_all();
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_column_read_as_text_never_ends_the_open_transaction() {
+        let (root, db_path) = seeded_db(
+            "duckdb-text-tx",
+            "CREATE TABLE t (n INTEGER, flags BIT); CREATE SEQUENCE ids;",
+        );
+        let pool = DuckdbFilePool::default();
+        let run = |sql: &str| {
+            run_as(&pool, "c1", &db_path, false, sql)
+                .unwrap_or_else(|e| panic!("{sql}: {}", e.message))
+        };
+        run("BEGIN");
+        run("INSERT INTO t VALUES (1, '01'::BIT)");
+        run("INSERT INTO t VALUES (2, '0101'::BIT) RETURNING flags");
+        run("WITH d AS (INSERT INTO t VALUES (3, '11'::BIT) RETURNING flags) SELECT * FROM d");
+        assert_eq!(
+            run("SELECT nextval('ids')::INTEGER AS id, '0101'::BIT AS b"),
+            [json!({ "id": 1, "b": "0101" })]
+        );
+        assert_eq!(
+            run("FROM t ORDER BY n LIMIT 1"),
+            [json!({ "n": 1, "flags": "01" })]
+        );
+        assert_eq!(run("SELECT count(*)::INTEGER AS n FROM t")[0]["n"], 3);
+        run("COMMIT");
+        pool.stop_all();
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_connection_in_the_other_mode_never_drops_session_objects() {
+        let (root, db_path) = seeded_db("duckdb-objects", "CREATE TABLE t AS SELECT 1 AS n;");
+        let pool = DuckdbFilePool::default();
+        for (create, remove) in [
+            ("SET VARIABLE cutoff = 10", "RESET VARIABLE cutoff"),
+            ("CREATE TEMP MACRO f(x) AS x + 1", "DROP MACRO f"),
+            ("CREATE TEMP SEQUENCE ids", "DROP SEQUENCE ids"),
+            ("PREPARE p AS SELECT 1", "DEALLOCATE p"),
+        ] {
+            run_as(&pool, "rw", &db_path, false, create).unwrap();
+            let other = run_as(&pool, "ro", &db_path, true, "SELECT n FROM t");
+            assert!(
+                other.is_err_and(|e| e.message.contains("session objects")),
+                "{create}"
+            );
+            run_as(&pool, "rw", &db_path, false, remove).unwrap();
+            run_as(&pool, "ro", &db_path, true, "SELECT n FROM t")
+                .unwrap_or_else(|e| panic!("{remove}: {}", e.message));
+        }
         pool.stop_all();
         let _ = fs::remove_dir_all(&root);
     }

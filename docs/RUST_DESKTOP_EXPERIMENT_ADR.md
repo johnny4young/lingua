@@ -190,7 +190,8 @@ migration.
     `lock_configuration=true` before any user SQL runs. Registered files and
     spill live in a folder per process (`sql-local/runs/`), because several
     instances can share the data folder; a forced restart leaves a statement
-    that ignores cancel to end in the background.
+    that ignores cancel to end in the background, and opening the saved
+    database again waits for it.
   - File `.duckdb` connections: `sql-db:test`, streaming `sql-db:execute`/
     `fetch`/`cancel`, temporary read-write lifts for confirmed writes on
     read-only connections, `EXPLAIN (FORMAT JSON)` write estimates,
@@ -201,8 +202,9 @@ migration.
     use one of their own, so they leave the editor's transaction and open
     result alone. A file is open once, in one access mode: a lift closes the
     results still open on it, and a connection that needs the other mode is
-    refused while a session holds a transaction, temporary tables or a changed
-    schema. Electron opens the file twice instead.
+    refused while a session holds a transaction, a changed schema or temporary
+    objects, variables or prepared statements. Electron opens the file twice
+    instead.
   - Cross-source `remote(...)` staging (`sql-db:stage-remote`): executes
     forced read-only subqueries against any saved/ad-hoc connection (including
     SSH-tunneled servers) and streams NDJSON directly into the Local DuckDB
