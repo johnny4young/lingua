@@ -161,7 +161,7 @@ const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
     labelKey: 'editor.searchIncludeGitIgnored.label',
     descriptionKey: 'editor.searchIncludeGitIgnored.hint',
     targetId: 'editor-search-include-gitignored',
-    keywords: ['search', 'gitignore', 'ignored', 'files', 'buscar', 'ignorados', 'archivos'],
+    keywords: ['search', 'replace', 'gitignore', 'ignored', 'files', 'buscar', 'reemplazar', 'ignorados', 'archivos'],
   },
   {
     id: 'smart-paste',

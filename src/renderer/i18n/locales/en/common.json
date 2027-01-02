@@ -309,7 +309,7 @@
   "editor.formatOnSave.webUnavailable": "Formatting {{name}} is desktop-only — saved the original content.",
   "editor.formatOnSave.unknownError": "Format-on-save failed for {{name}} — saved the original content.",
   "editor.searchIncludeGitIgnored.label": "Include Git-ignored files",
-  "editor.searchIncludeGitIgnored.hint": "Also scan files ignored by .gitignore during project-wide text search.",
+  "editor.searchIncludeGitIgnored.hint": "Also scan files ignored by .gitignore during project-wide text search and replace.",
   "editor.vimMode.label": "Vim mode",
   "editor.vimMode.hint": "Macros work with qa…q and @a.",
   "editor.vimMode.statusBar.normal": "-- NORMAL --",

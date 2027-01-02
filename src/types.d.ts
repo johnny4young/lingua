@@ -254,6 +254,11 @@ interface FsReplaceResult {
   regexTimedOut?: boolean;
 }
 
+interface FsReplaceResponse {
+  results: FsReplaceResult[];
+  filesCapped?: boolean;
+}
+
 type FsApplyReplaceReason =
   | 'no-matches'
   | 'file-changed'
@@ -785,7 +790,7 @@ interface LinguaAPI {
       query: string,
       replacement: string,
       options?: FsReplaceOptions
-    ) => Promise<FsReplaceResult[]>;
+    ) => Promise<FsReplaceResponse>;
     /**
      * Atomically apply the substitution to a
      * single file. Writes to a tmpfile in the same directory then

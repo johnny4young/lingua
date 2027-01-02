@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useProjectReplaceStore } from '@/stores/projectReplaceStore';
+import { useSettingsStore } from '@/stores/settingsStore';
 import i18next from 'i18next';
 
 const mockReplaceInFiles = vi.fn();
@@ -43,6 +44,7 @@ describe('projectReplaceStore', () => {
   beforeEach(() => {
     mockReplaceInFiles.mockReset();
     mockApplyReplaceInFile.mockReset();
+    useSettingsStore.setState({ searchIncludeGitIgnored: false });
     useProjectReplaceStore.setState({
       query: '',
       replacement: '',
@@ -52,6 +54,7 @@ describe('projectReplaceStore', () => {
       status: 'idle',
       results: [],
       totalMatches: 0,
+      filesCapped: false,
       error: null,
       requestId: 0,
       applying: new Set<string>(),
@@ -118,7 +121,7 @@ describe('projectReplaceStore', () => {
     });
     mockReplaceInFiles
       .mockImplementationOnce(() => slowPromise)
-      .mockResolvedValueOnce([previewResult('fast.ts', 1)]);
+      .mockResolvedValueOnce({ results: [previewResult('fast.ts', 1)], filesCapped: false });
 
     useProjectReplaceStore.getState().setQuery('foo');
     const slow = useProjectReplaceStore.getState().preview('root');
@@ -126,11 +129,12 @@ describe('projectReplaceStore', () => {
     useProjectReplaceStore.getState().setQuery('bar');
     await useProjectReplaceStore.getState().preview('root');
 
-    resolveSlow([previewResult('slow.ts', 5)]);
+    resolveSlow({ results: [previewResult('slow.ts', 5)], filesCapped: true });
     await slow;
 
     const state = useProjectReplaceStore.getState();
     expect(state.results.map((r) => r.relativePath)).toEqual(['fast.ts']);
+    expect(state.filesCapped).toBe(false);
   });
 
   it('captures errors via i18n-mapped messages', async () => {
@@ -278,5 +282,93 @@ describe('projectReplaceStore', () => {
     const state = useProjectReplaceStore.getState();
     expect(state.status).toBe('ready');
     expect(state.results).toEqual([]);
+  });
+
+  it('forwards includeGitIgnored from settingsStore and tracks filesCapped lifecycle', async () => {
+    useSettingsStore.setState({ searchIncludeGitIgnored: true });
+    mockReplaceInFiles.mockResolvedValueOnce({
+      results: [previewResult('ignored/a.ts', 1)],
+      filesCapped: true,
+    });
+
+    useProjectReplaceStore.getState().setQuery('oldName');
+    await useProjectReplaceStore.getState().preview('root');
+
+    expect(mockReplaceInFiles).toHaveBeenCalledWith(
+      'root',
+      '',
+      'oldName',
+      '',
+      { regex: false, caseSensitive: false, includeGitIgnored: true }
+    );
+    expect(useProjectReplaceStore.getState().filesCapped).toBe(true);
+    expect(useProjectReplaceStore.getState().results.map((r) => r.relativePath)).toEqual([
+      'ignored/a.ts',
+    ]);
+
+    // Subsequent uncapped preview clears filesCapped.
+    useSettingsStore.setState({ searchIncludeGitIgnored: false });
+    mockReplaceInFiles.mockResolvedValueOnce({
+      results: [previewResult('src/a.ts', 1)],
+      filesCapped: false,
+    });
+    await useProjectReplaceStore.getState().preview('root');
+
+    expect(mockReplaceInFiles).toHaveBeenLastCalledWith(
+      'root',
+      '',
+      'oldName',
+      '',
+      { regex: false, caseSensitive: false }
+    );
+    expect(useProjectReplaceStore.getState().filesCapped).toBe(false);
+
+    // Clear resets filesCapped after a capped preview.
+    mockReplaceInFiles.mockResolvedValueOnce({ results: [], filesCapped: true });
+    await useProjectReplaceStore.getState().preview('root');
+    expect(useProjectReplaceStore.getState().filesCapped).toBe(true);
+    useProjectReplaceStore.getState().clear();
+    expect(useProjectReplaceStore.getState().filesCapped).toBe(false);
+  });
+
+  it('resets filesCapped on empty query, invalid regex, and bridge error', async () => {
+    mockReplaceInFiles.mockResolvedValueOnce({
+      results: [previewResult('a.ts', 1)],
+      filesCapped: true,
+    });
+    useProjectReplaceStore.getState().setQuery('oldName');
+    await useProjectReplaceStore.getState().preview('root');
+    expect(useProjectReplaceStore.getState().filesCapped).toBe(true);
+
+    // Empty query resets filesCapped
+    useProjectReplaceStore.getState().setQuery('');
+    await useProjectReplaceStore.getState().preview('root');
+    expect(useProjectReplaceStore.getState().filesCapped).toBe(false);
+
+    // Invalid regex resets filesCapped
+    mockReplaceInFiles.mockResolvedValueOnce({
+      results: [previewResult('a.ts', 1)],
+      filesCapped: true,
+    });
+    useProjectReplaceStore.getState().setQuery('oldName');
+    await useProjectReplaceStore.getState().preview('root');
+    expect(useProjectReplaceStore.getState().filesCapped).toBe(true);
+    useProjectReplaceStore.getState().setRegex(true);
+    useProjectReplaceStore.getState().setQuery('(unbalanced');
+    await useProjectReplaceStore.getState().preview('root');
+    expect(useProjectReplaceStore.getState().filesCapped).toBe(false);
+
+    // Error resets filesCapped
+    useProjectReplaceStore.getState().setRegex(false);
+    mockReplaceInFiles.mockResolvedValueOnce({
+      results: [previewResult('a.ts', 1)],
+      filesCapped: true,
+    });
+    useProjectReplaceStore.getState().setQuery('oldName');
+    await useProjectReplaceStore.getState().preview('root');
+    expect(useProjectReplaceStore.getState().filesCapped).toBe(true);
+    mockReplaceInFiles.mockRejectedValueOnce(new Error('disk failure'));
+    await useProjectReplaceStore.getState().preview('root');
+    expect(useProjectReplaceStore.getState().filesCapped).toBe(false);
   });
 });

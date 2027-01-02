@@ -522,7 +522,7 @@ interface IpcInvokeContract {
       replacement: string,
       options?: FsReplaceOptions,
     ];
-    result: FsReplaceResult[];
+    result: FsReplaceResponse;
   };
   'fs:applyReplaceInFile': {
     args: [

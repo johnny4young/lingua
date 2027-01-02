@@ -3,7 +3,6 @@ import path from 'node:path';
 import {
   chmod,
   readFile,
-  readdir,
   rename as renameFs,
   stat as statAsync,
   unlink,
@@ -12,14 +11,12 @@ import {
 import { validatedHandle } from '../typedHandle';
 import { asRelativePath, type RootId } from '../../../shared/fs/brandedIds';
 import { fsArgs } from './fsArgs';
+import { coercePositiveLimit, isRecord, resolveOrThrow } from './fsShared';
 import {
-  coercePositiveLimit,
-  isRecord,
-  joinRelative,
-  resolveOrThrow,
-  shouldHide,
-} from './fsShared';
-import { searchProjectText } from './projectTextSearch';
+  collectSearchFiles,
+  comparePathSegments,
+  searchProjectText,
+} from './projectTextSearch';
 import {
   createRegexWorker,
   regexHardTimeoutMs,
@@ -55,47 +52,6 @@ export function registerSearchReplaceHandlers(): void {
     } catch {
       return null;
     }
-  }
-
-  async function walkProject(
-    rootAbsolutePath: string,
-    rootRelativePath: string,
-    onFile: (
-      absolutePath: string,
-      relativePath: string
-    ) => Promise<boolean | void>,
-    maxFilesScanned: number
-  ): Promise<void> {
-    let filesScanned = 0;
-    async function walk(
-      dirPath: string,
-      currentRelative: string
-    ): Promise<boolean> {
-      if (filesScanned >= maxFilesScanned) return false;
-      let entries;
-      try {
-        entries = await readdir(dirPath, { withFileTypes: true });
-      } catch {
-        return true;
-      }
-      for (const entry of entries) {
-        if (filesScanned >= maxFilesScanned) return false;
-        if (shouldHide(entry.name)) continue;
-        const entryPath = path.join(dirPath, entry.name);
-        const entryRelative = joinRelative(currentRelative, entry.name);
-        if (entry.isDirectory()) {
-          const cont = await walk(entryPath, entryRelative);
-          if (!cont) return false;
-          continue;
-        }
-        if (!entry.isFile()) continue;
-        filesScanned += 1;
-        const cont = await onFile(entryPath, entryRelative);
-        if (cont === false) return false;
-      }
-      return true;
-    }
-    await walk(rootAbsolutePath, rootRelativePath);
   }
 
   validatedHandle(
@@ -179,21 +135,24 @@ export function registerSearchReplaceHandlers(): void {
       query: string,
       replacement: string,
       options: FsReplaceOptions = {}
-    ): Promise<FsReplaceResult[]> => {
+    ): Promise<FsReplaceResponse> => {
       const { absolutePath } = await resolveOrThrow(
         rootId,
         relativePath,
         'read'
       );
       if (typeof query !== 'string' || typeof replacement !== 'string') {
-        return [];
+        return { results: [], filesCapped: false };
       }
-      if (!query || query.length === 0) return [];
+      if (!query || query.length === 0) {
+        return { results: [], filesCapped: false };
+      }
 
       const safeOptions = isRecord(options) ? options : {};
       const regexMode = safeOptions.regex === true;
+      const includeGitIgnored = safeOptions.includeGitIgnored === true;
       const re = buildSearchRegex(query, safeOptions);
-      if (!re) return [];
+      if (!re) return { results: [], filesCapped: false };
 
       const maxMatchesPerFile = coercePositiveLimit(
         safeOptions.maxMatchesPerFile,
@@ -221,6 +180,16 @@ export function registerSearchReplaceHandlers(): void {
         250
       );
 
+      const { files, filesCapped } = await collectSearchFiles({
+        searchRootAbsolutePath: absolutePath,
+        rootRelativePath: relativePath,
+        maxFilesScanned,
+        includeGitIgnored,
+      });
+      if (files.length === 0) {
+        return { results: [], filesCapped };
+      }
+
       const results: FsReplaceResult[] = [];
       let totalMatches = 0;
 
@@ -235,25 +204,23 @@ export function registerSearchReplaceHandlers(): void {
       // Each hard timeout costs up to 2 s, so a pattern that keeps stalling ends the scan.
       const MAX_REGEX_TIMEOUTS = 3;
       let regexTimeouts = 0;
-      await walkProject(
-        absolutePath,
-        relativePath,
-        async (filePath, fileRelativePath) => {
-          if (totalMatches >= maxTotalMatches) return false;
+      try {
+        for (const { absolutePath: filePath, relativePath: fileRelativePath } of files) {
+          if (totalMatches >= maxTotalMatches) break;
           let info;
           try {
             info = await statAsync(filePath);
           } catch {
-            return true;
+            continue;
           }
-          if (!info.isFile() || info.size > maxFileSize) return true;
+          if (!info.isFile() || info.size > maxFileSize) continue;
           let content: string;
           try {
             content = await readFile(filePath, 'utf8');
           } catch {
-            return true;
+            continue;
           }
-          if (looksBinary(content)) return true;
+          if (looksBinary(content)) continue;
 
           const fileMatches: FsReplaceMatch[] = [];
           const lines = content.split(/\r?\n/);
@@ -299,7 +266,8 @@ export function registerSearchReplaceHandlers(): void {
                 regexTimedOut: true,
               });
               regexTimeouts += 1;
-              return regexTimeouts < MAX_REGEX_TIMEOUTS;
+              if (regexTimeouts >= MAX_REGEX_TIMEOUTS) break;
+              continue;
             }
           } else {
             rawMatches = [];
@@ -358,12 +326,15 @@ export function registerSearchReplaceHandlers(): void {
               regexTimedOut: true,
             });
           }
-          return totalMatches < maxTotalMatches;
-        },
-        maxFilesScanned
-      ).finally(() => regexWorker?.dispose());
+        }
+      } finally {
+        regexWorker?.dispose();
+      }
 
-      return results;
+      results.sort((left, right) =>
+        comparePathSegments(left.relativePath, right.relativePath)
+      );
+      return { results, filesCapped };
     }
   );
 
