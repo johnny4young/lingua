@@ -7,11 +7,12 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::io::{Read, Write};
+use std::io::{ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, mpsc};
+use std::sync::{Arc, Mutex, OnceLock, Weak, mpsc};
 use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
 
 use duckdb::{AccessMode, Config, Connection, InterruptHandle};
 use serde_json::{Value, json};
@@ -21,10 +22,11 @@ use crate::fs_permissions::{
     FsSandbox, no_follow, normalize_lexical_path, user_home_dir, without_macos_temp_firmlink,
 };
 use crate::ipc::generate_uuid_v4;
+use crate::secrets_ops::lock_across_instances;
 use crate::sql_duckdb_common::{
-    StreamPull, batch_row_to_json, columns_from_schema, duckdb_literal, duckdb_memory_limit_mib,
-    duckdb_path_str, is_sql_local_file_name, is_sql_local_id, prepare_mounted_local_sql,
-    run_prefix_statements, scrub_duckdb_error, serve_stream,
+    ResultStatement, StreamPull, batch_row_to_json, duckdb_literal, duckdb_path_str, finish_within,
+    is_sql_local_file_name, is_sql_local_id, prepare_mounted_local_sql, run_prefix_statements,
+    scrub_duckdb_error, serve_stream,
 };
 use crate::sql_engine::{MAX_RESULT_PREVIEW_BYTES, MAX_RESULT_ROWS};
 use crate::sql_postgres::base64_decode;
@@ -37,6 +39,8 @@ const SQL_LOCAL_MAX_READ_BYTES: usize = 1024 * 1024 * 1024;
 const ENGINE_FILE_BYTES: usize = 1024 * 1024 * 1024;
 const MAX_MOUNTED_SCAN_ENTRIES: usize = 50_000;
 const ENGINE_GONE_MESSAGE: &str = "The Local SQL engine stopped.";
+/// How long a close waits for a statement that ignores its interrupt.
+const CLOSE_WAIT: Duration = Duration::from_secs(3);
 const RESULT_CLOSED_MESSAGE: &str = "The SQL result was closed.";
 
 static DUCKDB_VERSION: OnceLock<String> = OnceLock::new();
@@ -89,14 +93,17 @@ struct ActiveStreamHandle {
 }
 
 impl LocalConnHandle {
-    fn spawn(engine_id: String, conn: Connection, strip_dirs: Vec<String>) -> Arc<Self> {
+    fn spawn(engine: &LocalEngine, conn: Connection) -> Arc<Self> {
         let interrupt = conn.interrupt_handle();
         let (cmd_tx, cmd_rx) = mpsc::channel::<WorkerCmd>();
+        let strip_dirs = engine.strip_dirs.clone();
+        let database = Arc::clone(&engine.database);
         let worker = thread::spawn(move || {
             connection_worker_loop(conn, cmd_rx, &strip_dirs);
+            drop(database);
         });
         Arc::new(Self {
-            engine_id,
+            engine_id: engine.id.clone(),
             cmd_tx,
             interrupt,
             active_stream: Mutex::new(None),
@@ -118,12 +125,17 @@ impl LocalConnHandle {
         }
     }
 
-    fn close_and_join(&self) {
+    /// Ends what the worker runs and waits for it, however long that takes.
+    fn stop(&self) {
         self.detach_stream();
-        self.interrupt.interrupt();
         let _ = self.cmd_tx.send(WorkerCmd::Close);
-        if let Some(handle) = self.worker.lock().expect("local worker mutex").take() {
-            let _ = handle.join();
+        if let Some(worker) = self.worker.lock().expect("local worker mutex").take() {
+            // Repeated, because DuckDB forgets an interrupt that lands between two statements.
+            while !worker.is_finished() {
+                self.interrupt.interrupt();
+                thread::sleep(Duration::from_millis(10));
+            }
+            let _ = worker.join();
         }
     }
 }
@@ -164,17 +176,15 @@ fn run_local_query(conn: &Connection, sql: &str) -> Result<Value, duckdb::Error>
         }));
     };
 
-    let mut stmt = conn.prepare(last)?;
-    let mut stream = stmt.stream_arrow([])?;
-    let schema = stream.get_schema();
-    let columns = columns_from_schema(&schema);
+    let mut stmt = ResultStatement::prepare(conn, last)?;
+    let (columns, stream) = stmt.open()?;
 
     let mut rows: Vec<Value> = Vec::new();
     let mut approx_bytes = 0usize;
     let mut row_count = 0usize;
     let mut full = false;
 
-    for batch_res in stream.by_ref() {
+    for batch_res in stream {
         let batch = batch_res?;
         let n = batch.num_rows();
         row_count += n;
@@ -209,7 +219,9 @@ fn run_local_query(conn: &Connection, sql: &str) -> Result<Value, duckdb::Error>
 
 struct LocalEngine {
     id: String,
+    /// Dropped before `database`, which tells when the file is closed.
     base_conn: Connection,
+    database: Arc<()>,
     persistent: bool,
     files_dir: PathBuf,
     temp_dir: PathBuf,
@@ -230,6 +242,10 @@ struct SqlLocalInner {
 pub struct SqlLocalService {
     root_dir: PathBuf,
     sandbox: Arc<FsSandbox>,
+    /// This process's folder under `runs`, with the lock that keeps another instance from sweeping it.
+    run_dir: OnceLock<(PathBuf, fs::File)>,
+    /// Alive while an engine that holds the database file, even a stopped one, is still closing.
+    persistent_open: Mutex<Weak<()>>,
     inner: Mutex<SqlLocalInner>,
     lifecycle_lock: Mutex<()>,
     disposed: AtomicBool,
@@ -238,12 +254,14 @@ pub struct SqlLocalService {
 impl SqlLocalService {
     pub fn new(user_data_dir: &Path, sandbox: Arc<FsSandbox>) -> Self {
         let root_dir = user_data_dir.join("sql-local");
-        // Sweep leftover per-run files and spill dirs from prior runs.
-        let _ = fs::remove_dir_all(root_dir.join("files"));
-        let _ = fs::remove_dir_all(root_dir.join("tmp"));
+        if root_dir.join("runs").is_dir() {
+            let _ = sweep_finished_runs(&root_dir);
+        }
         Self {
             root_dir,
             sandbox,
+            run_dir: OnceLock::new(),
+            persistent_open: Mutex::new(Weak::new()),
             inner: Mutex::new(SqlLocalInner {
                 engine: None,
                 connections: HashMap::new(),
@@ -289,7 +307,7 @@ impl SqlLocalService {
             return json!({ "ok": false, "reason": "invalid" });
         }
         let _life = self.lifecycle_lock.lock().expect("sql-local lifecycle");
-        self.close_active_engine_locked();
+        self.close_active_engine(CLOSE_WAIT);
         self.inner.lock().expect("sql-local mutex").mounted = Some(MountedFolderState {
             root_id,
             name: name.clone(),
@@ -309,7 +327,7 @@ impl SqlLocalService {
             .take()
             .is_some();
         if had {
-            self.close_active_engine_locked();
+            self.close_active_engine(CLOSE_WAIT);
         }
         json!({ "ok": true })
     }
@@ -325,41 +343,68 @@ impl SqlLocalService {
             .is_some_and(|m| m.root_id.as_deref() == Some(root_id));
         if should_clear {
             self.inner.lock().expect("sql-local mutex").mounted = None;
-            self.close_active_engine_locked();
+            self.close_active_engine(CLOSE_WAIT);
         }
     }
 
     pub fn stop_all(&self) {
         self.disposed.store(true, Ordering::SeqCst);
         let _life = self.lifecycle_lock.lock().expect("sql-local lifecycle");
-        self.close_active_engine_locked();
+        self.close_active_engine(CLOSE_WAIT);
     }
 
     pub fn release_page(&self) {
-        let _life = self.lifecycle_lock.lock().expect("sql-local lifecycle");
         self.inner.lock().expect("sql-local mutex").mounted = None;
-        self.close_active_engine_locked();
+        // Runs in the page-load handler, so it waits for no statement and no open in progress.
+        self.close_active_engine(Duration::ZERO);
     }
 
-    fn close_active_engine_locked(&self) {
-        let (conns, old_engine) = {
+    /// Detaches the engine at once and closes it in the background, waiting at most `limit`.
+    fn close_active_engine(&self, limit: Duration) {
+        let (connections, engine) = {
             let mut guard = self.inner.lock().expect("sql-local mutex");
-            let conns: Vec<Arc<LocalConnHandle>> =
+            let connections: Vec<Arc<LocalConnHandle>> =
                 guard.connections.drain().map(|(_, c)| c).collect();
             guard.streams.clear();
-            let old = guard.engine.take();
-            (conns, old)
+            (connections, guard.engine.take())
         };
-        for conn in conns {
-            conn.close_and_join();
+        if engine.is_none() && connections.is_empty() {
+            return;
         }
-        if let Some(engine) = old_engine {
-            let files_dir = engine.files_dir.clone();
-            let temp_dir = engine.temp_dir.clone();
-            drop(engine);
-            let _ = fs::remove_dir_all(&files_dir);
-            let _ = fs::remove_dir_all(&temp_dir);
+        finish_within(limit, move || {
+            connections.iter().for_each(|connection| connection.stop());
+            if let Some(engine) = engine {
+                let folders = [engine.files_dir.clone(), engine.temp_dir.clone()];
+                drop(engine);
+                for folder in folders {
+                    let _ = fs::remove_dir_all(folder);
+                }
+            }
+        });
+    }
+
+    /// True once no engine of this process has the database file open.
+    fn database_is_free(&self, limit: Duration) -> bool {
+        let deadline = Instant::now() + limit;
+        loop {
+            let open = self.persistent_open.lock().expect("sql-local mutex");
+            if open.strong_count() == 0 {
+                return true;
+            }
+            drop(open);
+            if Instant::now() >= deadline {
+                return false;
+            }
+            thread::sleep(Duration::from_millis(10));
         }
+    }
+
+    fn run_dir(&self) -> Result<PathBuf, String> {
+        if let Some((dir, _)) = self.run_dir.get() {
+            return Ok(dir.clone());
+        }
+        let claimed = claim_run_dir(&self.root_dir)?;
+        Ok(self.run_dir.get_or_init(|| claimed).0.clone())
     }
 
     pub fn owns_engine(&self, engine_id: &str) -> bool {
@@ -376,11 +421,15 @@ impl SqlLocalService {
             return err_reply(ENGINE_GONE_MESSAGE, Some("engine-gone"));
         }
         let _life = self.lifecycle_lock.lock().expect("sql-local lifecycle");
-        self.close_active_engine_locked();
+        self.close_active_engine(CLOSE_WAIT);
 
         let engine_id = generate_uuid_v4();
-        let files_dir = self.root_dir.join("files").join(&engine_id);
-        let temp_dir = self.root_dir.join("tmp").join(&engine_id);
+        let run_dir = match self.run_dir() {
+            Ok(dir) => dir,
+            Err(message) => return err_reply(&message, None),
+        };
+        let files_dir = run_dir.join("files").join(&engine_id);
+        let temp_dir = run_dir.join("tmp").join(&engine_id);
         if let Err(e) = fs::create_dir_all(&files_dir).and_then(|()| fs::create_dir_all(&temp_dir))
         {
             return err_reply(&e.to_string(), None);
@@ -388,21 +437,20 @@ impl SqlLocalService {
         let real_files_dir = fs::canonicalize(&files_dir).unwrap_or_else(|_| files_dir.clone());
         let mounted = self.inner.lock().expect("sql-local mutex").mounted.clone();
 
-        let mem_limit = format!("{}MiB", duckdb_memory_limit_mib(2));
         let temp_dir_str = duckdb_path_str(&temp_dir);
         let build_cfg = || -> Result<Config, duckdb::Error> {
             Config::default()
                 .enable_autoload_extension(false)?
                 .with("allow_persistent_secrets", "false")?
                 .with("temp_directory", &temp_dir_str)?
-                .max_memory(&mem_limit)?
+                .max_memory("50%")?
                 .with("max_temp_directory_size", "16GiB")
         };
 
         let mut storage_mode = "memory";
         let base_conn = if persist {
             let db_file = self.db_path();
-            if fs::create_dir_all(&self.root_dir).is_ok()
+            if self.database_is_free(CLOSE_WAIT)
                 && let Ok(cfg) = build_cfg().and_then(|c| c.access_mode(AccessMode::ReadWrite))
                 && let Ok(conn) = Connection::open_with_flags(&db_file, cfg)
             {
@@ -472,9 +520,14 @@ impl SqlLocalService {
             .unwrap_or(Value::Null);
         let files_dir_str = duckdb_path_str(&files_dir);
 
+        let database = Arc::new(());
+        if storage_mode == "opfs" {
+            *self.persistent_open.lock().expect("sql-local mutex") = Arc::downgrade(&database);
+        }
         self.inner.lock().expect("sql-local mutex").engine = Some(LocalEngine {
             id: engine_id.clone(),
             base_conn,
+            database,
             persistent: storage_mode == "opfs",
             files_dir,
             temp_dir,
@@ -512,7 +565,7 @@ impl SqlLocalService {
             Err(e) => return err_reply(&e.to_string(), None),
         };
         let conn_id = generate_uuid_v4();
-        let handle = LocalConnHandle::spawn(engine.id.clone(), cloned, engine.strip_dirs.clone());
+        let handle = LocalConnHandle::spawn(engine, cloned);
         engine.conn_ids.insert(conn_id.clone());
         guard.connections.insert(conn_id.clone(), handle);
         ok_reply(Value::String(conn_id))
@@ -524,7 +577,7 @@ impl SqlLocalService {
         sql: &str,
     ) -> Result<(Arc<LocalConnHandle>, String), Value> {
         let (handle, mounted, files_dir) = {
-            let mut guard = self.inner.lock().expect("sql-local mutex");
+            let guard = self.inner.lock().expect("sql-local mutex");
             let Some(handle) = guard.connections.get(connection_id).cloned() else {
                 let has_engine = guard.engine.is_some();
                 return Err(if has_engine {
@@ -533,9 +586,6 @@ impl SqlLocalService {
                     err_reply(ENGINE_GONE_MESSAGE, Some("engine-gone"))
                 });
             };
-            if let Some(old_stream) = handle.detach_stream() {
-                guard.streams.remove(&old_stream);
-            }
             let Some(ref engine) = guard.engine else {
                 return Err(err_reply(ENGINE_GONE_MESSAGE, Some("engine-gone")));
             };
@@ -682,6 +732,34 @@ impl SqlLocalService {
         Ok(())
     }
 
+    /// Ends the connection's result and queues the command in one step, so a later command always
+    /// finds the result of the one before it, even while that is still opening.
+    fn send_command(
+        &self,
+        connection_id: &str,
+        handle: &LocalConnHandle,
+        command: WorkerCmd,
+        stream: Option<ActiveStreamHandle>,
+    ) -> Result<(), Value> {
+        let mut guard = self.inner.lock().expect("sql-local mutex");
+        if let Some(replaced) = handle.detach_stream() {
+            guard.streams.remove(&replaced);
+        }
+        if stream.is_some() && guard.streams.len() >= SQL_LOCAL_MAX_STREAMS {
+            return Err(err_reply("Too many open SQL results.", None));
+        }
+        if !guard.connections.contains_key(connection_id) || handle.cmd_tx.send(command).is_err() {
+            return Err(err_reply("The SQL connection is closed.", None));
+        }
+        if let Some(stream) = stream {
+            guard
+                .streams
+                .insert(stream.stream_id.clone(), connection_id.to_string());
+            *handle.active_stream.lock().expect("local stream mutex") = Some(stream);
+        }
+        Ok(())
+    }
+
     pub fn query(&self, connection_id: &str, sql: &str) -> Value {
         if !is_sql_local_id(connection_id) {
             return err_reply("The SQL connection is closed.", None);
@@ -691,15 +769,12 @@ impl SqlLocalService {
             Err(e) => return e,
         };
         let (reply_tx, reply_rx) = mpsc::channel();
-        if handle
-            .cmd_tx
-            .send(WorkerCmd::Query {
-                sql: prepared_sql,
-                reply: reply_tx,
-            })
-            .is_err()
-        {
-            return err_reply("The SQL connection is closed.", None);
+        let command = WorkerCmd::Query {
+            sql: prepared_sql,
+            reply: reply_tx,
+        };
+        if let Err(refused) = self.send_command(connection_id, &handle, command, None) {
+            return refused;
         }
         match reply_rx.recv() {
             Ok(Ok(val)) => ok_reply(val),
@@ -712,51 +787,42 @@ impl SqlLocalService {
         if !is_sql_local_id(connection_id) {
             return err_reply("The SQL connection is closed.", None);
         }
-        {
-            let guard = self.inner.lock().expect("sql-local mutex");
-            if guard.streams.len() >= SQL_LOCAL_MAX_STREAMS {
-                return err_reply("Too many open SQL results.", None);
-            }
-        }
         let (handle, prepared_sql) = match self.prepare_sql_for_connection(connection_id, sql) {
             Ok(v) => v,
             Err(e) => return e,
         };
+        let stream_id = generate_uuid_v4();
         let (open_tx, open_rx) = mpsc::channel();
         let (pull_tx, pull_rx) = mpsc::channel();
-        if handle
-            .cmd_tx
-            .send(WorkerCmd::Stream {
-                sql: prepared_sql,
-                open_reply: open_tx,
-                pull_rx,
-            })
-            .is_err()
-        {
-            return err_reply("The SQL connection is closed.", None);
+        let command = WorkerCmd::Stream {
+            sql: prepared_sql,
+            open_reply: open_tx,
+            pull_rx,
+        };
+        let stream = ActiveStreamHandle {
+            stream_id: stream_id.clone(),
+            pull_tx,
+        };
+        if let Err(refused) = self.send_command(connection_id, &handle, command, Some(stream)) {
+            return refused;
         }
-        match open_rx.recv() {
-            Ok(Ok(columns)) => {
-                let stream_id = generate_uuid_v4();
-                let mut guard = self.inner.lock().expect("sql-local mutex");
-                if !guard.connections.contains_key(connection_id) {
-                    let _ = pull_tx.send(StreamPull::Close);
-                    return err_reply(RESULT_CLOSED_MESSAGE, None);
-                }
-                *handle.active_stream.lock().expect("local stream mutex") =
-                    Some(ActiveStreamHandle {
-                        stream_id: stream_id.clone(),
-                        pull_tx,
-                    });
-                guard
-                    .streams
-                    .insert(stream_id.clone(), connection_id.to_string());
-                ok_reply(json!({
-                    "streamId": stream_id,
-                    "columns": columns,
-                }))
+        let opened = open_rx.recv();
+        let replaced = !self
+            .inner
+            .lock()
+            .expect("sql-local mutex")
+            .streams
+            .contains_key(&stream_id);
+        match opened {
+            Ok(Ok(_)) if replaced => err_reply(RESULT_CLOSED_MESSAGE, None),
+            Ok(Ok(columns)) => ok_reply(json!({
+                "streamId": stream_id,
+                "columns": columns,
+            })),
+            Ok(Err(msg)) => {
+                self.cleanup_stream(&stream_id);
+                err_reply(&msg, None)
             }
-            Ok(Err(msg)) => err_reply(&msg, None),
             Err(_) => err_reply(ENGINE_GONE_MESSAGE, Some("engine-gone")),
         }
     }
@@ -848,7 +914,7 @@ impl SqlLocalService {
             conn
         };
         if let Some(conn) = removed {
-            conn.close_and_join();
+            finish_within(CLOSE_WAIT, move || conn.stop());
         }
         ok_reply(Value::Null)
     }
@@ -976,7 +1042,7 @@ impl SqlLocalService {
         }
     }
 
-    pub fn terminate(&self, engine_id: &str, _force: bool) -> Value {
+    pub fn terminate(&self, engine_id: &str, force: bool) -> Value {
         let _life = self.lifecycle_lock.lock().expect("sql-local lifecycle");
         let matches = self
             .inner
@@ -986,7 +1052,7 @@ impl SqlLocalService {
             .as_ref()
             .is_some_and(|e| e.id == engine_id);
         if matches {
-            self.close_active_engine_locked();
+            self.close_active_engine(if force { Duration::ZERO } else { CLOSE_WAIT });
         }
         ok_reply(Value::Null)
     }
@@ -1000,11 +1066,16 @@ impl SqlLocalService {
             .engine
             .as_ref()
             .is_some_and(|e| e.persistent);
-        if in_use {
+        if in_use || !self.database_is_free(CLOSE_WAIT) {
             return err_reply("The SQL database is in use.", None);
         }
-        let _ = fs::remove_file(self.db_path());
-        let _ = fs::remove_file(self.wal_path());
+        for path in [self.db_path(), self.wal_path()] {
+            if let Err(err) = fs::remove_file(path)
+                && err.kind() != ErrorKind::NotFound
+            {
+                return err_reply(&err.to_string(), None);
+            }
+        }
         ok_reply(Value::Null)
     }
 
@@ -1025,6 +1096,32 @@ impl SqlLocalService {
             ok_reply(Value::Null)
         }
     }
+}
+
+/// Claims a folder no other app instance sweeps while this process holds its lock.
+fn claim_run_dir(root_dir: &Path) -> Result<(PathBuf, fs::File), String> {
+    let runs = root_dir.join("runs");
+    fs::create_dir_all(&runs).map_err(|e| e.to_string())?;
+    let _sweep = lock_across_instances(&root_dir.join("runs.lock"))?;
+    let dir = runs.join(generate_uuid_v4());
+    fs::create_dir(&dir).map_err(|e| e.to_string())?;
+    let owner = fs::File::create(dir.join("owner.lock")).map_err(|e| e.to_string())?;
+    owner.lock().map_err(|e| e.to_string())?;
+    Ok((dir, owner))
+}
+
+/// Removes the registered files and spill of runs whose process is gone.
+fn sweep_finished_runs(root_dir: &Path) -> Result<(), String> {
+    let _sweep = lock_across_instances(&root_dir.join("runs.lock"))?;
+    let runs = fs::read_dir(root_dir.join("runs")).map_err(|e| e.to_string())?;
+    for run in runs.flatten() {
+        let owned = fs::File::open(run.path().join("owner.lock"))
+            .is_ok_and(|owner| matches!(owner.try_lock(), Err(fs::TryLockError::WouldBlock)));
+        if !owned {
+            let _ = fs::remove_dir_all(run.path());
+        }
+    }
+    Ok(())
 }
 
 fn ok_reply(value: Value) -> Value {
@@ -1264,6 +1361,125 @@ mod tests {
         assert_eq!(bad["ok"], false, "{bad}");
 
         svc.stop_all();
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    fn open_service(label: &str, persist: bool) -> (PathBuf, SqlLocalService, String, String) {
+        let root = std::env::temp_dir().join(format!("lingua-{label}-{}", generate_uuid_v4()));
+        fs::create_dir_all(&root).unwrap();
+        let svc = SqlLocalService::new(&root, Arc::new(FsSandbox::new(&root)));
+        let opened = svc.open(persist);
+        let engine_id = opened["value"]["engineId"].as_str().unwrap().to_string();
+        let conn_id = svc.connect(&engine_id)["value"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        (root, svc, engine_id, conn_id)
+    }
+
+    #[test]
+    fn a_statement_sent_while_a_result_opens_replaces_it() {
+        let (root, svc, _, conn_id) = open_service("sqllocal-replace", false);
+        let svc = Arc::new(svc);
+        let first = {
+            let (svc, conn_id) = (Arc::clone(&svc), conn_id.clone());
+            thread::spawn(move || {
+                svc.stream(&conn_id, "CREATE TABLE slow AS SELECT count(*) AS n FROM range(20000) a(i), range(1000) b(j) WHERE (i * j) % 7 = 3; SELECT n FROM slow")
+            })
+        };
+        thread::sleep(std::time::Duration::from_millis(100));
+        let (done_tx, done_rx) = mpsc::channel();
+        {
+            let svc = Arc::clone(&svc);
+            thread::spawn(move || done_tx.send(svc.query(&conn_id, "SELECT 1 AS n")));
+        }
+        let second = done_rx
+            .recv_timeout(std::time::Duration::from_secs(20))
+            .expect("the second statement waits for the first result to be read");
+        assert_eq!(second["value"]["rows"][0]["n"], 1, "{second}");
+        let _ = first.join();
+        svc.stop_all();
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn replacing_a_result_stops_the_work_still_computing_it() {
+        let (root, svc, _, conn_id) = open_service("sqllocal-unread", false);
+        let svc = Arc::new(svc);
+        let opened = svc.stream(
+            &conn_id,
+            "SELECT count(*) AS n FROM range(1000000) a(i), range(1000) b(j) WHERE (i * j) % 7 = 3",
+        );
+        assert_eq!(opened["ok"], true, "{opened}");
+        thread::sleep(Duration::from_millis(500));
+        let (done_tx, done_rx) = mpsc::channel();
+        {
+            let svc = Arc::clone(&svc);
+            thread::spawn(move || done_tx.send(svc.query(&conn_id, "SELECT 1 AS n")));
+        }
+        let next = done_rx
+            .recv_timeout(Duration::from_secs(20))
+            .expect("the next statement waits for the unread result to be computed");
+        assert_eq!(next["value"]["rows"][0]["n"], 1, "{next}");
+        svc.stop_all();
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_forced_restart_does_not_wait_for_a_statement_that_ignores_cancel() {
+        let (root, svc, engine_id, conn_id) = open_service("sqllocal-force", false);
+        let svc = Arc::new(svc);
+        {
+            let svc = Arc::clone(&svc);
+            thread::spawn(move || {
+                svc.query(&conn_id, "SELECT len(list_sort(range(3000000))) AS n")
+            });
+        }
+        thread::sleep(std::time::Duration::from_millis(500));
+        let started = std::time::Instant::now();
+        svc.terminate(&engine_id, true);
+        let reopened = svc.open(false);
+        assert_eq!(reopened["ok"], true, "{reopened}");
+        assert!(
+            started.elapsed().as_millis() < 1_500,
+            "{:?}",
+            started.elapsed()
+        );
+        svc.stop_all();
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_second_instance_keeps_the_files_of_the_first() {
+        let (root, svc, engine_id, _) = open_service("sqllocal-instances", false);
+        svc.register_raw_file(&engine_id, "lingua_import_a.csv", b"k\n1\n")
+            .unwrap();
+        let second = SqlLocalService::new(&root, Arc::new(FsSandbox::new(&root)));
+        assert_eq!(svc.read_file(&engine_id, "lingua_import_a.csv")["ok"], true);
+        drop(second);
+        // A process that ended without closing its engine leaves its folder to the next start.
+        let run_files = |root: &Path| {
+            fs::read_dir(root.join("sql-local").join("runs")).map_or(0, |runs| runs.count())
+        };
+        assert_eq!(run_files(&root), 1);
+        drop(svc);
+        SqlLocalService::new(&root, Arc::new(FsSandbox::new(&root)));
+        assert_eq!(run_files(&root), 0);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn clearing_the_database_reports_a_file_it_cannot_delete() {
+        use std::os::unix::fs::PermissionsExt;
+        let (root, svc, engine_id, _) = open_service("sqllocal-clear", true);
+        svc.terminate(&engine_id, false);
+        let folder = root.join("sql-local");
+        fs::set_permissions(&folder, fs::Permissions::from_mode(0o500)).unwrap();
+        let refused = svc.clear_database();
+        fs::set_permissions(&folder, fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(refused["ok"], false, "{refused}");
+        assert_eq!(svc.clear_database()["ok"], true);
         let _ = fs::remove_dir_all(&root);
     }
 }

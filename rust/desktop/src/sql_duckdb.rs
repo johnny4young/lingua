@@ -11,19 +11,20 @@
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard, Weak, mpsc};
+use std::sync::{Arc, Mutex, MutexGuard, TryLockError, Weak, mpsc};
 use std::thread;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
+use duckdb::arrow::array::{Array, Int64Array};
+use duckdb::arrow::record_batch::RecordBatch;
 use duckdb::{AccessMode, Config, Connection, InterruptHandle, params_from_iter};
 use serde_json::{Value, json};
 
 use crate::fs_permissions::user_home_dir;
 use crate::ipc::generate_uuid_v4;
 use crate::sql_duckdb_common::{
-    StreamPull, batch_row_to_json, batch_row_to_json_untruncated, columns_from_schema,
-    duckdb_literal, duckdb_memory_limit_mib, duckdb_path_str, scrub_duckdb_error, serve_stream,
-    split_sql_statements,
+    ResultStatement, StreamPull, batch_row_to_json_untruncated, duckdb_literal, duckdb_path_str,
+    finish_within, returns_no_rows, scrub_duckdb_error, serve_rows, split_sql_statements,
 };
 use crate::sql_engine::{
     MAX_INTROSPECT_COLUMNS, MAX_INTROSPECT_OBJECTS, RowEditFailure, RowEditStatement, RunControl,
@@ -34,12 +35,28 @@ use crate::sql_http::HttpQueryResult;
 const EXCLUDED_DATABASES: &str = "database_name NOT IN ('system', 'temp')";
 const EXCLUDED_SCHEMAS: &str = "schema_name NOT IN ('information_schema', 'pg_catalog')";
 const CLOSED_MESSAGE: &str = "The DuckDB connection is closed.";
+const BUSY_MESSAGE: &str =
+    "This database file is busy with another statement. Try again when it ends.";
+const OTHER_MODE_MESSAGE: &str = "Another connection has this database file open in the other access mode, with an open transaction, temporary tables or a changed schema. Finish that work, then run this again.";
 const PREEMPTED_MESSAGE: &str =
     "This result was closed by another operation on the same DuckDB connection.";
+
+/// What the next statement on a connection depends on.
+const NAME_CONTEXT_SQL: &str = "SELECT current_database() AS db, current_schema() AS schema, \
+    current_setting('search_path') AS path, \
+    EXISTS (SELECT 1 FROM duckdb_tables() WHERE temporary) \
+    OR EXISTS (SELECT 1 FROM duckdb_views() WHERE temporary AND NOT internal) AS temp";
+const POLL: Duration = Duration::from_millis(20);
+/// How long work that no run can cancel waits for the file to be free.
+const FILE_WAIT: Duration = Duration::from_secs(if cfg!(test) { 3 } else { 30 });
+/// How long closing a connection waits for a statement that ignores its interrupt.
+const CLOSE_WAIT: Duration = Duration::from_secs(3);
 
 struct LockedDuckdb {
     conn: Mutex<Option<Connection>>,
     temp_dir: PathBuf,
+    /// Dropped last, so a `Weak` to it expires only when the file is closed.
+    alive: Arc<()>,
 }
 
 impl LockedDuckdb {
@@ -62,6 +79,17 @@ impl Drop for LockedDuckdb {
     }
 }
 
+/// Spilled rows are as private as the database, and the temp folder can be shared.
+fn create_private_dir(path: &Path) -> std::io::Result<()> {
+    let mut builder = fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.create(path)
+}
+
 fn open_locked_file(file_path: &Path, read_only: bool) -> Result<LockedDuckdb, SqlDriverError> {
     if !file_path.exists() {
         return Err(SqlDriverError::file(
@@ -70,16 +98,15 @@ fn open_locked_file(file_path: &Path, read_only: bool) -> Result<LockedDuckdb, S
         ));
     }
     let temp_dir = std::env::temp_dir().join(format!("lingua-duckdb-file-{}", generate_uuid_v4()));
-    fs::create_dir_all(&temp_dir)
+    create_private_dir(&temp_dir)
         .map_err(|e| SqlDriverError::file(e.to_string(), "file-unreadable"))?;
 
-    let mem_limit = format!("{}MiB", duckdb_memory_limit_mib(4));
     let temp_dir_str = duckdb_path_str(&temp_dir);
     let mut cfg = Config::default()
         .enable_autoload_extension(false)
         .and_then(|c| c.with("allow_persistent_secrets", "false"))
         .and_then(|c| c.with("temp_directory", &temp_dir_str))
-        .and_then(|c| c.max_memory(&mem_limit))
+        .and_then(|c| c.max_memory("25%"))
         .and_then(|c| c.with("max_temp_directory_size", "8GiB"))
         .map_err(|e| {
             let _ = fs::remove_dir_all(&temp_dir);
@@ -147,6 +174,7 @@ fn open_locked_file(file_path: &Path, read_only: bool) -> Result<LockedDuckdb, S
     Ok(LockedDuckdb {
         conn: Mutex::new(Some(conn)),
         temp_dir,
+        alive: Arc::new(()),
     })
 }
 
@@ -177,94 +205,269 @@ struct OpenSession {
     _db: Arc<LockedDuckdb>,
 }
 
+impl OpenSession {
+    fn new(db: Arc<LockedDuckdb>) -> Result<Self, SqlDriverError> {
+        Ok(Self {
+            conn: db.clone_conn()?,
+            _db: db,
+        })
+    }
+}
+
+/// What closing a session would lose, as of its last statement that could change it.
+#[derive(Default)]
+struct SessionState {
+    in_transaction: bool,
+    has_temp_or_schema: bool,
+    name_context: Option<Value>,
+}
+
 /// One saved connection's session. Every statement runs on its own connection, so reads see its
 /// transaction, temporary tables and search path.
 struct FileSession {
     path: PathBuf,
-    read_only: bool,
-    db: Weak<LockedDuckdb>,
     interrupt: Arc<InterruptHandle>,
-    open: Arc<Mutex<Option<OpenSession>>>,
+    open: Mutex<Option<OpenSession>>,
+    state: Mutex<SessionState>,
     /// The result still being read, which holds `open` until it ends.
     stream: Mutex<Option<mpsc::Sender<StreamPull>>>,
 }
 
+enum Answer {
+    Rows { columns: Vec<Value>, read_all: bool },
+    Done { affected: Option<u64> },
+}
+
+struct ScriptFailure {
+    message: String,
+    /// Earlier statements of the script may be committed.
+    saved_some: bool,
+}
+
+struct Script {
+    sql: String,
+    writes: bool,
+    /// Reads every row at once, so the connection is free when the run answers.
+    read_all: bool,
+}
+
 impl FileSession {
-    fn new(path: &Path, read_only: bool, db: Arc<LockedDuckdb>) -> Result<Self, SqlDriverError> {
-        let conn = db.clone_conn()?;
+    fn new(path: &Path, db: Arc<LockedDuckdb>) -> Result<Self, SqlDriverError> {
+        let open = OpenSession::new(db)?;
         Ok(Self {
             path: path.to_path_buf(),
-            read_only,
-            db: Arc::downgrade(&db),
-            interrupt: conn.interrupt_handle(),
-            open: Arc::new(Mutex::new(Some(OpenSession { conn, _db: db }))),
+            interrupt: open.conn.interrupt_handle(),
+            open: Mutex::new(Some(open)),
+            state: Mutex::default(),
             stream: Mutex::new(None),
         })
     }
 
-    /// Closes the open result once the page being read is delivered, then takes the connection.
-    fn lock(&self) -> MutexGuard<'_, Option<OpenSession>> {
+    fn state(&self) -> MutexGuard<'_, SessionState> {
+        self.state.lock().expect("duckdb state mutex")
+    }
+
+    fn holds_work(&self) -> bool {
+        let state = self.state();
+        state.in_transaction || state.has_temp_or_schema
+    }
+
+    /// Closes the open result once the page being read is delivered. None while a statement runs.
+    fn try_lock(&self) -> Option<MutexGuard<'_, Option<OpenSession>>> {
         if let Some(stream) = self.stream.lock().expect("duckdb stream mutex").take() {
             let _ = stream.send(StreamPull::Close);
         }
-        self.open.lock().expect("duckdb session mutex")
-    }
-
-    fn with_conn<T>(
-        &self,
-        work: impl FnOnce(&Connection) -> Result<T, SqlDriverError>,
-    ) -> Result<T, SqlDriverError> {
-        match self.lock().as_ref() {
-            Some(open) => work(&open.conn),
-            None => Err(SqlDriverError::sql(CLOSED_MESSAGE)),
+        match self.open.try_lock() {
+            Ok(guard) => Some(guard),
+            Err(TryLockError::WouldBlock) => None,
+            Err(TryLockError::Poisoned(poisoned)) => Some(poisoned.into_inner()),
         }
     }
 
-    fn close(&self) {
-        self.lock().take();
-    }
-
+    /// Ends what the session runs and closes it, however long that takes.
     fn stop(&self) {
-        self.interrupt.interrupt();
-        self.close();
+        loop {
+            self.interrupt.interrupt();
+            if let Some(mut open) = self.try_lock() {
+                open.take();
+                return;
+            }
+            thread::sleep(POLL);
+        }
     }
 
-    fn stream(&self, sql: &str, control: &RunControl) -> Result<HttpQueryResult, SqlDriverError> {
-        let started = Instant::now();
-        // Frees the connection; the caller's file lock keeps anyone else from taking it.
-        drop(self.lock());
-        let lease = CancelLease::arm(control, &self.interrupt);
-        control.check()?;
+    fn note_state(&self, conn: &Connection) {
+        // Each autocommitted statement gets a new id; an aborted transaction gets an error.
+        let transaction = || query_objects(conn, "SELECT txid_current() AS id", &[]).ok();
+        let in_transaction = transaction().is_none_or(|id| transaction() == Some(id));
+        let context = query_objects(conn, NAME_CONTEXT_SQL, &[])
+            .ok()
+            .and_then(|rows| rows.into_iter().next());
+        let mut state = self.state();
+        state.in_transaction = in_transaction;
+        // An aborted transaction answers nothing; what was known before it still holds.
+        if let Some(context) = context {
+            state.has_temp_or_schema = context["temp"] == true || context["schema"] != "main";
+            state.name_context = Some(context);
+        }
+    }
 
-        let (open_tx, open_rx) = mpsc::channel();
+    /// Runs the script on the session's connection. None when the session was closed first.
+    fn run(
+        self: &Arc<Self>,
+        script: Script,
+        control: &RunControl,
+    ) -> Result<Option<HttpQueryResult>, SqlDriverError> {
+        let writes = script.writes;
+        let (ready_tx, ready_rx) = mpsc::channel();
+        let (go_tx, go_rx) = mpsc::channel();
+        let (answer_tx, answer_rx) = mpsc::channel();
         let (pull_tx, pull_rx) = mpsc::channel();
-        *self.stream.lock().expect("duckdb stream mutex") = Some(pull_tx.clone());
-        let open = Arc::clone(&self.open);
-        let sql = sql.to_string();
+        let session = Arc::clone(self);
+        let closer = pull_tx.clone();
         thread::spawn(move || {
-            let guard = open.lock().expect("duckdb session mutex");
-            // Declared after the guard, so a late cancel is disarmed before the next run starts.
-            let _lease = lease;
-            if let Some(session) = guard.as_ref() {
-                serve_stream(&session.conn, &sql, open_tx, pull_rx, &|e| scrub_err(&e));
+            let guard = loop {
+                if let Some(guard) = session.try_lock() {
+                    break guard;
+                }
+                thread::sleep(POLL);
+            };
+            if ready_tx.send(guard.is_some()).is_err() {
+                return;
+            }
+            // Nothing arrives when the run was stopped while it waited.
+            if let Some(open) = guard.as_ref()
+                && let Ok(lease) = go_rx.recv()
+            {
+                session.execute(&open.conn, &script, lease, &answer_tx, closer, &pull_rx);
             }
         });
-        let columns = open_rx
+        loop {
+            match ready_rx.recv_timeout(POLL) {
+                Ok(true) => break,
+                Ok(false) => return Ok(None),
+                Err(mpsc::RecvTimeoutError::Timeout) => control.check()?,
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    return Err(SqlDriverError::sql(CLOSED_MESSAGE));
+                }
+            }
+        }
+
+        let started = Instant::now();
+        let lease = CancelLease::arm(control, &self.interrupt);
+        if writes {
+            control.begin_statement()?;
+        } else {
+            control.check()?;
+        }
+        let _ = go_tx.send(lease);
+        let answer: Result<Answer, ScriptFailure> = answer_rx
             .recv()
-            .map_err(|_| SqlDriverError::sql(CLOSED_MESSAGE))?
-            .map_err(SqlDriverError::sql)?;
-        Ok(HttpQueryResult {
+            .map_err(|_| SqlDriverError::sql(CLOSED_MESSAGE))?;
+        let (columns, affected_rows, streamed) = match answer {
+            Ok(Answer::Rows { columns, read_all }) => (columns, None, read_all || !writes),
+            Ok(Answer::Done { affected }) => (Vec::new(), affected, false),
+            Err(failure) => {
+                return Err(match control.check() {
+                    Err(stopped) if failure.saved_some => SqlDriverError {
+                        message: format!(
+                            "{}. Statements before it in this script may already be saved.",
+                            stopped.message
+                        ),
+                        explained: true,
+                        ..stopped
+                    },
+                    _ => SqlDriverError::sql(failure.message),
+                });
+            }
+        };
+        let done = columns.is_empty();
+        Ok(Some(HttpQueryResult {
             columns,
             rows: Box::new(FileRows {
                 pull: pull_tx,
                 page: Vec::new().into_iter(),
-                done: false,
+                done,
             }),
-            affected_rows: None,
+            affected_rows,
             execute_ms: started.elapsed().as_secs_f64() * 1000.0,
-            streamed: true,
-        })
+            streamed,
+        }))
     }
+
+    fn execute(
+        &self,
+        conn: &Connection,
+        script: &Script,
+        lease: CancelLease,
+        answer_tx: &mpsc::Sender<Result<Answer, ScriptFailure>>,
+        closer: mpsc::Sender<StreamPull>,
+        pull_rx: &mpsc::Receiver<StreamPull>,
+    ) {
+        let statements = split_sql_statements(&script.sql);
+        let Some((last, earlier)) = statements.split_last() else {
+            let _ = answer_tx.send(Ok(Answer::Done { affected: None }));
+            return;
+        };
+        let mut ran = 0usize;
+        let outcome = (|| {
+            for statement in earlier {
+                conn.execute_batch(statement)?;
+                ran += 1;
+            }
+            if ran > 0 {
+                self.note_state(conn);
+            }
+            let mut statement = ResultStatement::prepare(conn, last)?;
+            let (columns, stream) = statement.open()?;
+            if script.writes && returns_no_rows(last, &columns) {
+                let mut affected = None;
+                for batch in stream {
+                    affected = first_count(&batch?).or(affected);
+                }
+                return Ok(Some(affected));
+            }
+            let read_all =
+                script.read_all || (script.writes && is_write_sql_statement_on("duckdb", last));
+            if !read_all {
+                *self.stream.lock().expect("duckdb stream mutex") = Some(closer);
+            }
+            if answer_tx
+                .send(Ok(Answer::Rows { columns, read_all }))
+                .is_ok()
+            {
+                serve_rows(conn, stream, pull_rx, &|e| scrub_err(&e));
+            }
+            Ok(None)
+        })();
+        // A late cancel would interrupt the checks below, then the next run.
+        drop(lease);
+        if script.writes {
+            self.note_state(conn);
+        }
+        match outcome {
+            Ok(Some(affected)) => {
+                let _ = answer_tx.send(Ok(Answer::Done { affected }));
+            }
+            Ok(None) => {}
+            Err(err) => {
+                let err: duckdb::Error = err;
+                let saved_some = !self.state().in_transaction
+                    && earlier[..ran]
+                        .iter()
+                        .any(|statement| is_write_sql_statement_on("duckdb", statement));
+                let _ = answer_tx.send(Err(ScriptFailure {
+                    message: scrub_err(&err),
+                    saved_some,
+                }));
+            }
+        }
+    }
+}
+
+fn first_count(batch: &RecordBatch) -> Option<u64> {
+    let counts = batch.column(0).as_any().downcast_ref::<Int64Array>()?;
+    u64::try_from(counts.iter().next()??).ok()
 }
 
 /// Lets a cancel interrupt the connection only while its own run is using it.
@@ -274,9 +477,14 @@ impl CancelLease {
     fn arm(control: &RunControl, interrupt: &Arc<InterruptHandle>) -> Self {
         let target = Arc::new(Mutex::new(Some(Arc::clone(interrupt))));
         let armed = Arc::clone(&target);
+        // Repeated, because DuckDB forgets an interrupt that lands between two statements.
         control.set_cancel_hook(Box::new(move || {
-            if let Some(handle) = armed.lock().expect("duckdb cancel mutex").as_ref() {
-                handle.interrupt();
+            loop {
+                match armed.lock().expect("duckdb cancel mutex").as_ref() {
+                    Some(handle) => handle.interrupt(),
+                    None => break,
+                }
+                thread::sleep(POLL);
             }
         }));
         Self(target)
@@ -335,95 +543,200 @@ fn canonical_file_key(path: &Path) -> PathBuf {
     PathBuf::from(duckdb_path_str(&resolved))
 }
 
+/// The one open instance of a file.
+struct Instance {
+    read_only: bool,
+    db: Weak<LockedDuckdb>,
+    alive: Weak<()>,
+}
+
+/// What a caller needs of the file's instance.
+#[derive(Clone, Copy)]
+enum Need {
+    /// Either mode serves; the flag is the mode to open when the file is closed.
+    Any(bool),
+    Mode(bool),
+    /// A confirmed write on a read-only connection, which closes the read-only sessions.
+    Lift,
+}
+
+impl Need {
+    fn read_only(self) -> bool {
+        match self {
+            Self::Any(read_only) | Self::Mode(read_only) => read_only,
+            Self::Lift => false,
+        }
+    }
+
+    fn fits(self, read_only: bool) -> bool {
+        matches!(self, Self::Any(_)) || self.read_only() == read_only
+    }
+}
+
 /// The `.duckdb` sessions, one per saved connection.
 ///
-/// Sessions on the same file in the same access mode share one `LockedDuckdb`, matching DuckDB's
-/// single-instance-per-file rule on Windows. Every operation holds its file's lock, so a
-/// read-write lift can close the file's sessions before it opens the file again.
+/// A file has one instance at a time, in one access mode, because DuckDB does not support a
+/// second one on the same file. Sessions share it, and a file's lock is held only to open it or
+/// to change its mode, so statements on one file run side by side.
 #[derive(Default)]
 pub struct DuckdbFilePool {
     sessions: Mutex<HashMap<String, Arc<FileSession>>>,
-    file_locks: Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>,
+    files: Mutex<HashMap<PathBuf, Arc<Mutex<Option<Instance>>>>>,
 }
 
+type StillWanted<'a> = &'a dyn Fn() -> Result<(), SqlDriverError>;
+
 impl DuckdbFilePool {
-    fn file_lock(&self, real: &Path) -> Arc<Mutex<()>> {
-        let mut map = self.file_locks.lock().expect("duckdb file locks mutex");
-        Arc::clone(map.entry(real.to_path_buf()).or_default())
+    fn sessions(&self) -> MutexGuard<'_, HashMap<String, Arc<FileSession>>> {
+        self.sessions.lock().expect("duckdb sessions mutex")
     }
 
-    fn take_sessions(&self, matches: impl Fn(&str, &FileSession) -> bool) -> Vec<Arc<FileSession>> {
-        let mut map = self.sessions.lock().expect("duckdb sessions mutex");
-        map.extract_if(|id, session| matches(id, session))
-            .map(|(_, session)| session)
-            .collect()
+    /// Hands the file's instance to `take` while no one can change its mode.
+    fn with_db<T>(
+        &self,
+        real: &Path,
+        need: Need,
+        still_wanted: StillWanted<'_>,
+        take: impl FnOnce(Arc<LockedDuckdb>) -> Result<T, SqlDriverError>,
+    ) -> Result<T, SqlDriverError> {
+        let file = {
+            let mut files = self.files.lock().expect("duckdb files mutex");
+            Arc::clone(files.entry(real.to_path_buf()).or_default())
+        };
+        loop {
+            let mut instance = file.lock().expect("duckdb file mutex");
+            if let Some(current) = instance.as_ref() {
+                if let Some(db) = current.db.upgrade() {
+                    if need.fits(current.read_only) {
+                        return take(db);
+                    }
+                    drop(db);
+                    self.close_idle_sessions(real, matches!(need, Need::Lift))?;
+                }
+                if current.alive.strong_count() > 0 {
+                    drop(instance);
+                    still_wanted()?;
+                    thread::sleep(POLL);
+                    continue;
+                }
+            }
+            let db = Arc::new(open_locked_file(real, need.read_only())?);
+            *instance = Some(Instance {
+                read_only: need.read_only(),
+                db: Arc::downgrade(&db),
+                alive: Arc::downgrade(&db.alive),
+            });
+            return take(db);
+        }
     }
 
-    fn find_shared_db(&self, real: &Path, read_only: Option<bool>) -> Option<Arc<LockedDuckdb>> {
-        let map = self.sessions.lock().expect("duckdb sessions mutex");
-        map.values()
-            .filter(|s| s.path == real && read_only.is_none_or(|ro| s.read_only == ro))
-            .find_map(|s| s.db.upgrade())
+    /// Closes the file's sessions that run nothing. Refuses when one holds work that closing it
+    /// would lose, unless the caller is a lift: a read-only session has nothing to save.
+    fn close_idle_sessions(&self, real: &Path, lift: bool) -> Result<(), SqlDriverError> {
+        let open: Vec<(String, Arc<FileSession>)> = self
+            .sessions()
+            .iter()
+            .filter(|(_, session)| session.path == real)
+            .map(|(id, session)| (id.clone(), Arc::clone(session)))
+            .collect();
+        let refused = || Err(SqlDriverError::sql(OTHER_MODE_MESSAGE));
+        if !lift && open.iter().any(|(_, session)| session.holds_work()) {
+            return refused();
+        }
+        for (id, session) in open {
+            let Some(mut guard) = session.try_lock() else {
+                continue;
+            };
+            if !lift && session.holds_work() {
+                return refused();
+            }
+            guard.take();
+            let mut sessions = self.sessions();
+            if sessions.get(&id).is_some_and(|s| Arc::ptr_eq(s, &session)) {
+                sessions.remove(&id);
+            }
+        }
+        Ok(())
     }
 
-    /// The connection's session on `real`. The caller holds that file's lock.
     fn session(
         &self,
         conn_id: &str,
         real: &Path,
         read_only: bool,
+        still_wanted: StillWanted<'_>,
     ) -> Result<Arc<FileSession>, SqlDriverError> {
-        for stale in self.take_sessions(|id, s| {
-            (id == conn_id && s.path != real) || (s.path == real && s.read_only != read_only)
-        }) {
-            stale.close();
-        }
-        if let Some(session) = self
-            .sessions
-            .lock()
-            .expect("duckdb sessions mutex")
-            .get(conn_id)
-        {
-            return Ok(Arc::clone(session));
-        }
-        let db = match self.find_shared_db(real, Some(read_only)) {
-            Some(shared) => shared,
-            None => Arc::new(open_locked_file(real, read_only)?),
-        };
-        let session = Arc::new(FileSession::new(real, read_only, db)?);
-        self.sessions
-            .lock()
-            .expect("duckdb sessions mutex")
-            .insert(conn_id.to_string(), Arc::clone(&session));
-        Ok(session)
+        self.with_db(real, Need::Mode(read_only), still_wanted, |db| {
+            let mut sessions = self.sessions();
+            if let Some(session) = sessions.get(conn_id)
+                && session.path == real
+            {
+                return Ok(Arc::clone(session));
+            }
+            let session = Arc::new(FileSession::new(real, db)?);
+            if let Some(moved) = sessions.insert(conn_id.to_string(), Arc::clone(&session)) {
+                thread::spawn(move || moved.stop());
+            }
+            Ok(session)
+        })
     }
 
-    pub fn drop_connection(&self, conn_id: &str) {
-        for session in self.take_sessions(|id, _| id == conn_id) {
-            session.stop();
+    /// A connection of its own, so the editor keeps its transaction and open result.
+    fn beside_editor(
+        &self,
+        conn_id: &str,
+        real: &Path,
+        need: Need,
+        still_wanted: StillWanted<'_>,
+    ) -> Result<OpenSession, SqlDriverError> {
+        self.with_db(real, need, still_wanted, |db| {
+            let mut sessions = self.sessions();
+            // Keeps the file open between catalog reads.
+            if !sessions.values().any(|session| session.path == real) {
+                let session = FileSession::new(real, Arc::clone(&db))?;
+                sessions.insert(conn_id.to_string(), Arc::new(session));
+            }
+            OpenSession::new(db)
+        })
+    }
+
+    fn stop_sessions(&self, matches: impl Fn(&str) -> bool) {
+        let stopped: Vec<Arc<FileSession>> = self
+            .sessions()
+            .extract_if(|id, _| matches(id))
+            .map(|(_, session)| session)
+            .collect();
+        if !stopped.is_empty() {
+            finish_within(CLOSE_WAIT, move || {
+                stopped.iter().for_each(|session| session.stop());
+            });
         }
+    }
+
+    /// Ends the connection's sessions, with the one that `remote(...)` reads through.
+    pub fn drop_connection(&self, conn_id: &str) {
+        let cross_source = format!("{conn_id}#xro");
+        self.stop_sessions(|id| id == conn_id || id == cross_source);
     }
 
     pub fn stop_all(&self) {
-        for session in self.take_sessions(|_, _| true) {
-            session.stop();
-        }
+        self.stop_sessions(|_| true);
     }
 
     pub fn test_file(&self, path: &Path, read_only: bool) -> Result<String, SqlDriverError> {
+        let need = if read_only {
+            Need::Any(true)
+        } else {
+            Need::Mode(false)
+        };
         let real = canonical_file_key(path);
-        let flock = self.file_lock(&real);
-        let _fg = flock.lock().expect("duckdb file lock");
-        // A read-only check can use an instance in either mode.
-        let wanted = if read_only { None } else { Some(false) };
-        if let Some(existing) = self.find_shared_db(&real, wanted) {
-            return query_version(&existing.clone_conn()?);
-        }
-        for session in self.take_sessions(|_, s| s.path == real) {
-            session.close();
-        }
-        let opened = open_locked_file(&real, read_only)?;
-        query_version(&opened.clone_conn()?)
+        let open = self.with_db(
+            &real,
+            need,
+            &within(Instant::now() + FILE_WAIT),
+            OpenSession::new,
+        )?;
+        query_version(&open.conn)
     }
 
     pub fn run_query(
@@ -436,29 +749,26 @@ impl DuckdbFilePool {
         control: &RunControl,
     ) -> Result<HttpQueryResult, SqlDriverError> {
         let real = canonical_file_key(path);
-        let flock = self.file_lock(&real);
-        let _fg = flock.lock().expect("duckdb file lock");
-        control.check()?;
-
-        // Confirmed one-shot write on a read-only connection: close the file, run RW, release.
-        if read_only && host_read_write {
-            for session in self.take_sessions(|_, s| s.path == real) {
-                session.close();
+        let lift = read_only && host_read_write;
+        let still_wanted = || control.check();
+        loop {
+            control.check()?;
+            let session = if lift {
+                self.with_db(&real, Need::Lift, &still_wanted, |db| {
+                    Ok(Arc::new(FileSession::new(&real, db)?))
+                })?
+            } else {
+                self.session(conn_id, &real, read_only, &still_wanted)?
+            };
+            let script = Script {
+                sql: sql.to_string(),
+                writes: is_write_sql_statement_on("duckdb", sql),
+                read_all: lift,
+            };
+            if let Some(result) = session.run(script, control)? {
+                return Ok(result);
             }
-            let opened = open_locked_file(&real, false)?;
-            let conn = opened.clone_conn()?;
-            let _lease = CancelLease::arm(control, &conn.interrupt_handle());
-            return execute_duckdb_buffered(&conn, sql, control);
         }
-
-        let session = self.session(conn_id, &real, read_only)?;
-        if is_write_sql_statement_on("duckdb", sql) {
-            return session.with_conn(|conn| {
-                let _lease = CancelLease::arm(control, &session.interrupt);
-                execute_duckdb_buffered(conn, sql, control)
-            });
-        }
-        session.stream(sql, control)
     }
 
     pub fn estimate_rows(
@@ -469,14 +779,25 @@ impl DuckdbFilePool {
         sql: &str,
     ) -> Result<Option<u64>, SqlDriverError> {
         let real = canonical_file_key(path);
-        let flock = self.file_lock(&real);
-        let _fg = flock.lock().expect("duckdb file lock");
-        self.session(conn_id, &real, read_only)?.with_conn(|conn| {
-            let plan = query_objects(conn, &format!("EXPLAIN (FORMAT JSON) {sql}"), &[]);
-            Ok(plan
-                .ok()
-                .and_then(|rows| duckdb_explain_row_estimate(&rows)))
-        })
+        // DuckDB plans no write on a read-only instance.
+        let need = if read_only {
+            Need::Any(true)
+        } else {
+            Need::Mode(false)
+        };
+        let open = self.beside_editor(conn_id, &real, need, &within(Instant::now() + FILE_WAIT))?;
+        let editor = self.sessions().get(conn_id).cloned();
+        let editor_context = editor.and_then(|session| session.state().name_context.clone());
+        // The same name can be another table for the editor; no estimate beats a wrong one.
+        if let Some(context) = editor_context
+            && query_objects(&open.conn, NAME_CONTEXT_SQL, &[])?.first() != Some(&context)
+        {
+            return Ok(None);
+        }
+        let plan = query_objects(&open.conn, &format!("EXPLAIN (FORMAT JSON) {sql}"), &[]);
+        Ok(plan
+            .ok()
+            .and_then(|rows| duckdb_explain_row_estimate(&rows)))
     }
 
     pub fn introspect(
@@ -487,10 +808,13 @@ impl DuckdbFilePool {
         req: &SqlIntrospectRequest,
     ) -> Result<Value, SqlDriverError> {
         let real = canonical_file_key(path);
-        let flock = self.file_lock(&real);
-        let _fg = flock.lock().expect("duckdb file lock");
-        self.session(conn_id, &real, read_only)?
-            .with_conn(|conn| introspect_duckdb(conn, req))
+        let open = self.beside_editor(
+            conn_id,
+            &real,
+            Need::Any(read_only),
+            &within(Instant::now() + FILE_WAIT),
+        )?;
+        introspect_duckdb(&open.conn, req)
     }
 
     pub fn apply_edits(
@@ -501,19 +825,24 @@ impl DuckdbFilePool {
         deadline: Instant,
     ) -> Result<usize, SqlEditError> {
         let real = canonical_file_key(path);
-        let flock = self.file_lock(&real);
-        let _fg = flock.lock().expect("duckdb file lock");
-        let failed = |e: SqlDriverError| SqlEditError {
-            message: e.message,
-            fix: e.fix,
-            edit: None,
-        };
-        let session = self.session(conn_id, &real, false).map_err(failed)?;
-        let guard = session.lock();
-        let Some(open) = guard.as_ref() else {
-            return Err(failed(SqlDriverError::sql(CLOSED_MESSAGE)));
-        };
+        let open = self
+            .beside_editor(conn_id, &real, Need::Mode(false), &within(deadline))
+            .map_err(|e| SqlEditError {
+                message: e.message,
+                fix: e.fix,
+                edit: None,
+            })?;
         apply_duckdb_edits(&open.conn, stmts, deadline)
+    }
+}
+
+fn within(deadline: Instant) -> impl Fn() -> Result<(), SqlDriverError> {
+    move || {
+        if Instant::now() < deadline {
+            Ok(())
+        } else {
+            Err(SqlDriverError::sql(BUSY_MESSAGE))
+        }
     }
 }
 
@@ -523,92 +852,6 @@ fn query_version(conn: &Connection) -> Result<String, SqlDriverError> {
         .map_err(|e| SqlDriverError::sql(scrub_err(&e)))?;
     let trimmed = raw.trim().trim_start_matches(['v', 'V']);
     Ok(format!("DuckDB {trimmed}"))
-}
-
-fn execute_duckdb_buffered(
-    conn: &Connection,
-    sql: &str,
-    control: &RunControl,
-) -> Result<HttpQueryResult, SqlDriverError> {
-    let started = Instant::now();
-    let stmts = split_sql_statements(sql);
-    if stmts.is_empty() {
-        return Ok(HttpQueryResult {
-            columns: Vec::new(),
-            rows: Box::new(std::iter::empty()),
-            affected_rows: None,
-            execute_ms: started.elapsed().as_secs_f64() * 1000.0,
-            streamed: false,
-        });
-    }
-    for stmt in &stmts[..stmts.len() - 1] {
-        control.check()?;
-        conn.execute_batch(stmt)
-            .map_err(|e| map_duckdb_run_err(&e, control))?;
-    }
-    let last = stmts[stmts.len() - 1];
-    control.check()?;
-
-    if is_dml_without_returning(last) {
-        let mut stmt = conn
-            .prepare(last)
-            .map_err(|e| map_duckdb_run_err(&e, control))?;
-        let changed = stmt
-            .execute([])
-            .map_err(|e| map_duckdb_run_err(&e, control))?;
-        return Ok(HttpQueryResult {
-            columns: Vec::new(),
-            rows: Box::new(std::iter::empty()),
-            affected_rows: Some(changed as u64),
-            execute_ms: started.elapsed().as_secs_f64() * 1000.0,
-            streamed: false,
-        });
-    }
-
-    let mut stmt = conn
-        .prepare(last)
-        .map_err(|e| map_duckdb_run_err(&e, control))?;
-    let mut stream = stmt
-        .stream_arrow([])
-        .map_err(|e| map_duckdb_run_err(&e, control))?;
-    let columns = columns_from_schema(&stream.get_schema());
-    let mut all_rows: Vec<Result<Value, SqlDriverError>> = Vec::new();
-    for batch_res in stream.by_ref() {
-        control.check()?;
-        let batch = batch_res.map_err(|e| map_duckdb_run_err(&e, control))?;
-        for r in 0..batch.num_rows() {
-            all_rows.push(Ok(batch_row_to_json(&batch, r)));
-        }
-    }
-    Ok(HttpQueryResult {
-        columns,
-        rows: Box::new(all_rows.into_iter()),
-        affected_rows: None,
-        execute_ms: started.elapsed().as_secs_f64() * 1000.0,
-        streamed: false,
-    })
-}
-
-fn map_duckdb_run_err(err: &duckdb::Error, control: &RunControl) -> SqlDriverError {
-    if control.check().is_err() {
-        return SqlDriverError::cancelled("Query cancelled");
-    }
-    let msg = scrub_err(err);
-    if msg.to_ascii_lowercase().contains("interrupt") {
-        SqlDriverError::cancelled("Query cancelled")
-    } else {
-        SqlDriverError::sql(msg)
-    }
-}
-
-fn is_dml_without_returning(sql: &str) -> bool {
-    let trimmed = sql.trim();
-    let upper = trimmed.to_ascii_uppercase();
-    let starts_dml = upper.starts_with("INSERT")
-        || upper.starts_with("UPDATE")
-        || upper.starts_with("DELETE")
-        || upper.starts_with("MERGE");
-    starts_dml && !upper.contains("RETURNING")
 }
 
 fn query_objects(
@@ -734,14 +977,41 @@ fn value_to_string_array(v: Option<&Value>) -> Vec<String> {
             if body.is_empty() {
                 return Vec::new();
             }
-            return body
-                .split(',')
-                .map(|part| part.trim().trim_matches(['\'', '"']).to_string())
-                .filter(|s| !s.is_empty())
-                .collect();
+            return split_list_text(body);
         }
     }
     Vec::new()
+}
+
+/// Splits the text of a DuckDB list at the commas outside quotes, parentheses and brackets.
+fn split_list_text(body: &str) -> Vec<String> {
+    let mut parts = vec![String::new()];
+    let mut depth = 0usize;
+    let mut quote = None;
+    for ch in body.chars() {
+        match (quote, ch) {
+            (None, ',') if depth == 0 => {
+                parts.push(String::new());
+                continue;
+            }
+            (None, '\'' | '"') => quote = Some(ch),
+            (None, '(' | '[') => depth += 1,
+            (None, ')' | ']') => depth = depth.saturating_sub(1),
+            // A doubled quote closes and reopens, which leaves the state the same.
+            (Some(open), _) if ch == open => quote = None,
+            _ => {}
+        }
+        parts.last_mut().expect("list part").push(ch);
+    }
+    parts
+        .iter()
+        .map(|part| {
+            let part = part.trim();
+            let part = part.strip_prefix(['\'', '"']).unwrap_or(part);
+            part.strip_suffix(['\'', '"']).unwrap_or(part).to_string()
+        })
+        .filter(|part| !part.is_empty())
+        .collect()
 }
 
 fn introspect_duckdb(
@@ -1111,7 +1381,6 @@ fn apply_duckdb_edits(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Duration;
 
     #[test]
     fn file_duckdb_tests_queries_estimates_introspects_edits_and_locks_external_access() {
@@ -1392,6 +1661,294 @@ mod tests {
             1
         );
 
+        pool.stop_all();
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    fn run_as(
+        pool: &DuckdbFilePool,
+        conn_id: &str,
+        path: &Path,
+        read_only: bool,
+        sql: &str,
+    ) -> Result<Vec<Value>, SqlDriverError> {
+        pool.run_query(
+            conn_id,
+            path,
+            read_only,
+            sql,
+            false,
+            &RunControl::new(conn_id),
+        )?
+        .rows
+        .collect()
+    }
+
+    #[test]
+    fn a_connection_in_the_other_mode_never_ends_an_open_transaction() {
+        let (root, db_path) = seeded_db("duckdb-modes", "CREATE TABLE t AS SELECT 1 AS n;");
+        let pool = DuckdbFilePool::default();
+        let count = "SELECT count(*)::INTEGER AS n FROM t";
+        run_as(&pool, "rw", &db_path, false, "BEGIN").unwrap();
+        run_as(&pool, "rw", &db_path, false, "INSERT INTO t VALUES (2)").unwrap();
+
+        let schemas = pool
+            .introspect("ro", &db_path, true, &SqlIntrospectRequest::Schemas)
+            .unwrap();
+        assert_eq!(schemas["schemas"][0]["name"], "main");
+        pool.test_file(&db_path, true).unwrap();
+        let refused = run_as(&pool, "ro", &db_path, true, count).unwrap_err();
+        assert!(
+            refused.message.contains("open transaction"),
+            "{}",
+            refused.message
+        );
+        assert_eq!(
+            run_as(&pool, "rw", &db_path, false, count).unwrap()[0]["n"],
+            2
+        );
+
+        run_as(&pool, "rw", &db_path, false, "COMMIT").unwrap();
+        assert_eq!(
+            run_as(&pool, "ro", &db_path, true, count).unwrap()[0]["n"],
+            2
+        );
+
+        pool.stop_all();
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn catalog_reads_estimates_and_edits_leave_the_editor_session_alone() {
+        let (root, db_path) = seeded_db(
+            "duckdb-beside",
+            "CREATE TABLE t (id INTEGER PRIMARY KEY, label VARCHAR); INSERT INTO t VALUES (1, 'a');",
+        );
+        let pool = DuckdbFilePool::default();
+        run_as(&pool, "c1", &db_path, false, "BEGIN").unwrap();
+        let mut open = pool
+            .run_query(
+                "c1",
+                &db_path,
+                false,
+                "SELECT i FROM range(500000) r(i)",
+                false,
+                &RunControl::new("c1"),
+            )
+            .unwrap();
+        assert!(open.rows.next().unwrap().is_ok());
+
+        pool.introspect("c1", &db_path, false, &SqlIntrospectRequest::Schemas)
+            .unwrap();
+        pool.estimate_rows("c1", &db_path, false, "DELETE FROM t")
+            .unwrap();
+        let applied = pool.apply_edits(
+            "c1",
+            &db_path,
+            &[RowEditStatement {
+                sql: "UPDATE \"main\".\"t\" SET \"label\" = ? WHERE \"id\" = ?".into(),
+                params: vec![Some("b".into()), Some("1".into())],
+            }],
+            Instant::now() + Duration::from_secs(10),
+        );
+        assert_eq!(applied.map_err(|e| e.message).unwrap(), 1);
+
+        let rest = open.rows.collect::<Result<Vec<_>, _>>();
+        assert_eq!(rest.map_err(|e| e.message).unwrap().len(), 499_999);
+        run_as(&pool, "c1", &db_path, false, "ROLLBACK").unwrap();
+
+        pool.stop_all();
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_slow_statement_does_not_hold_up_the_rest_of_the_file() {
+        let (root, db_path) = seeded_db("duckdb-slow", "CREATE TABLE t AS SELECT 1 AS n;");
+        let slow = "INSERT INTO t SELECT count(*) FROM range(30000000) a(i), range(1000) b(j) WHERE (i * j) % 7 = 3";
+        let pool = DuckdbFilePool::default();
+        for id in ["slow", "c1"] {
+            run_as(&pool, id, &db_path, false, "SELECT n FROM t").unwrap();
+        }
+        let control = RunControl::new("slow");
+        thread::scope(|scope| {
+            let running = scope.spawn(|| {
+                pool.run_query("slow", &db_path, false, slow, false, &control)?
+                    .rows
+                    .collect::<Result<Vec<_>, _>>()
+            });
+            thread::sleep(Duration::from_millis(300));
+            let (ended, limit) = mpsc::channel::<()>();
+            let control = &control;
+            scope.spawn(move || {
+                let _ = limit.recv_timeout(Duration::from_secs(15));
+                control.cancel();
+            });
+            pool.introspect("c1", &db_path, false, &SqlIntrospectRequest::Schemas)
+                .unwrap();
+            run_as(&pool, "c1", &db_path, false, "SELECT n FROM t").unwrap();
+            if running.is_finished() {
+                panic!("the others waited for the statement: {:?}", running.join());
+            }
+            drop(ended);
+            assert!(running.join().unwrap().is_err());
+        });
+        pool.stop_all();
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_stopped_write_waits_for_its_outcome_and_tells_what_may_be_saved() {
+        let (root, db_path) = seeded_db("duckdb-stop", "CREATE TABLE t AS SELECT 1 AS n;");
+        let pool = DuckdbFilePool::default();
+        let script = "INSERT INTO t VALUES (2); INSERT INTO t SELECT count(*) FROM range(30000000) a(i), range(1000) b(j) WHERE (i * j) % 7 = 3";
+        rows_of(&pool, &db_path, "SELECT n FROM t");
+        let control = RunControl::new("c1");
+        let stopped = thread::scope(|scope| {
+            let running = scope.spawn(|| {
+                pool.run_query("c1", &db_path, false, script, false, &control)
+                    .map(|_| ())
+            });
+            thread::sleep(Duration::from_millis(1_000));
+            control.cancel();
+            running.join().unwrap().unwrap_err()
+        });
+        assert!(control.was_sent(), "the run manager would not wait");
+        assert!(stopped.cancelled);
+        assert!(
+            stopped.message.contains("may already be saved"),
+            "{}",
+            stopped.message
+        );
+        let count = "SELECT count(*)::INTEGER AS n FROM t";
+        assert_eq!(rows_of(&pool, &db_path, count)[0]["n"], 2);
+        pool.stop_all();
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn writes_report_affected_rows_however_they_are_written() {
+        let (root, db_path) = seeded_db(
+            "duckdb-affected",
+            "CREATE TABLE t AS SELECT 1 AS n, '' AS s;",
+        );
+        let pool = DuckdbFilePool::default();
+        let run = |sql: &str| {
+            let result = pool
+                .run_query("c1", &db_path, false, sql, false, &RunControl::new("c1"))
+                .unwrap_or_else(|e| panic!("{sql}: {}", e.message));
+            let rows: Vec<Value> = result.rows.map(Result::unwrap).collect();
+            (result.columns.len(), rows.len(), result.affected_rows)
+        };
+        assert_eq!(
+            run("-- note\nUPDATE t SET s = 'returning'"),
+            (0, 0, Some(1))
+        );
+        assert_eq!(
+            run("WITH r AS (SELECT 2 AS n) INSERT INTO t SELECT n, 'x' FROM r"),
+            (0, 0, Some(1))
+        );
+        assert_eq!(
+            run("INSERT INTO t VALUES (3, 'y') RETURNING n"),
+            (1, 1, None)
+        );
+        assert_eq!(run("CREATE TABLE u (a INTEGER)"), (0, 0, None));
+        assert_eq!(run("SELECT count(*) AS \"Count\" FROM t"), (1, 1, None));
+        pool.stop_all();
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_script_that_ends_in_a_query_is_read_page_by_page() {
+        let (root, db_path) = seeded_db("duckdb-script", "CREATE SCHEMA sales;");
+        let pool = DuckdbFilePool::default();
+        let mut result = pool
+            .run_query(
+                "c1",
+                &db_path,
+                false,
+                "USE sales; SELECT i FROM range(3000000) r(i)",
+                false,
+                &RunControl::new("c1"),
+            )
+            .unwrap();
+        assert!(result.rows.next().unwrap().is_ok());
+        // Only an unread result still holds the session's connection.
+        let session = Arc::clone(&pool.sessions.lock().unwrap()["c1"]);
+        assert!(
+            session.open.try_lock().is_err(),
+            "every row was read at once"
+        );
+        pool.stop_all();
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn dropping_a_connection_closes_its_cross_source_session() {
+        let (root, db_path) = seeded_db("duckdb-drop", "CREATE TABLE t AS SELECT 1 AS n;");
+        let pool = DuckdbFilePool::default();
+        for id in ["c1", "c1#xro", "c10"] {
+            run_as(&pool, id, &db_path, false, "SELECT n FROM t").unwrap();
+        }
+        pool.drop_connection("c1");
+        let left: Vec<String> = pool.sessions.lock().unwrap().keys().cloned().collect();
+        assert_eq!(left, ["c10"]);
+        pool.stop_all();
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_spill_folder_is_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let (root, db_path) = seeded_db("duckdb-spill", "CREATE TABLE t AS SELECT 1 AS n;");
+        let opened = open_locked_file(&db_path, true).unwrap();
+        let mode = fs::metadata(&opened.temp_dir).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o700);
+        drop(opened);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn values_arrow_would_damage_and_index_expressions_keep_their_text() {
+        let (root, db_path) = seeded_db(
+            "duckdb-text",
+            "CREATE TABLE t (a INTEGER, b INTEGER); CREATE INDEX ix ON t (coalesce(a, b));",
+        );
+        let pool = DuckdbFilePool::default();
+        let rows = rows_of(
+            &pool,
+            &db_path,
+            "SELECT '12:00:00+02'::TIMETZ AS \"at\", '0101'::BIT AS b, 5 AS n,
+             123456789012345678901234567890123456789012::BIGNUM AS big,
+             340282366920938463463374607431768211455::UHUGEINT AS huge -- last",
+        );
+        assert_eq!(
+            rows[0],
+            json!({
+                "at": "12:00:00+02",
+                "b": "0101",
+                "n": 5,
+                "big": "123456789012345678901234567890123456789012",
+                "huge": "340282366920938463463374607431768211455",
+            })
+        );
+        let detail = pool
+            .introspect(
+                "c1",
+                &db_path,
+                false,
+                &SqlIntrospectRequest::Detail {
+                    schema: "main".into(),
+                    name: "t".into(),
+                    kind: "table".into(),
+                    signature: None,
+                },
+            )
+            .unwrap();
+        let columns = detail["detail"]["indexes"][0]["columns"]
+            .as_array()
+            .unwrap();
+        assert_eq!(columns.len(), 1, "{columns:?}");
         pool.stop_all();
         let _ = fs::remove_dir_all(&root);
     }

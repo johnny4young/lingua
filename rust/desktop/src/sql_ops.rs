@@ -30,7 +30,7 @@ use crate::sql_engine::{
     SqliteAccess, SqliteDriver, build_row_edit_statements, closed_sql_result, edit_guard,
     failed_sql_run, is_socket_sql_engine, is_valid_run_id, is_write_sql_statement_on,
     parse_introspect_request, parse_row_edit_changes, parse_run_options, row_edit_problem,
-    row_edit_table_from_detail, run_guard,
+    row_edit_table_from_detail, run_guard, strip_generic_sql_code,
 };
 use crate::sql_http::{
     ClickHouseClient, D1Client, HttpQueryResult, LibsqlClient, NeonClient, PinnedHttpTransport,
@@ -4838,9 +4838,9 @@ fn resolve_connection_by_target(conns: &[Value], target: &str) -> Result<Value, 
     if let Some(found) = conns.iter().find(|c| c["id"].as_str() == Some(trimmed)) {
         return Ok(found.clone());
     }
-    let lower = trimmed.to_ascii_lowercase();
+    let lower = trimmed.to_lowercase();
     let same_case = |name: &str| name == trimmed;
-    let any_case = |name: &str| name.to_ascii_lowercase() == lower;
+    let any_case = |name: &str| name.to_lowercase() == lower;
     for named in [&same_case as &dyn Fn(&str) -> bool, &any_case] {
         let found: Vec<&Value> = conns
             .iter()
@@ -4877,6 +4877,12 @@ fn validate_remote_subquery(sql: &str, engine: &str) -> Option<String> {
     if trimmed.is_empty() {
         return Some("remote(connection, query) requires a non-empty SQL subquery.".to_string());
     }
+    if trimmed.contains("/*!") || trimmed.contains("/*M!") {
+        return Some(
+            "remote(connection, query) is read-only; executable block comments are not allowed."
+                .to_string(),
+        );
+    }
     if crate::sql_duckdb_common::split_sql_statements(trimmed).len() != 1 {
         return Some(
             "remote(connection, query) only supports a single read-only query.".to_string(),
@@ -4889,7 +4895,19 @@ fn validate_remote_subquery(sql: &str, engine: &str) -> Option<String> {
         Regex::new(r"(?i)\bfor\s+(?:no\s+key\s+|key\s+)?(?:update|share)\b|\block\s+in\s+share\s+mode\b|\b(?:updlock|xlock|tablockx|holdlock)\b")
             .expect("locking read regex")
     });
-    if LOCKING_RE.is_match(trimmed) {
+    let code = strip_generic_sql_code(trimmed).0;
+    let lead = code
+        .trim_start_matches(|c: char| c == '(' || c.is_whitespace())
+        .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if !matches!(lead.as_str(), "select" | "with" | "values" | "table") {
+        return Some(
+            "remote(connection, query) only allows read-only SELECT or WITH queries.".to_string(),
+        );
+    }
+    if LOCKING_RE.is_match(&code) {
         return Some("remote(connection, query) does not allow locking reads.".to_string());
     }
     None
@@ -8605,5 +8623,20 @@ Match host other
         assert_eq!(id_of("OPS").unwrap(), "c");
         assert!(id_of("SALES").unwrap_err().contains("Sales (a), sales (b)"));
         assert!(id_of("other").unwrap_err().contains("Unknown connection"));
+    }
+
+    #[test]
+    fn remote_subqueries_are_judged_by_their_code_only() {
+        let problem = |sql: &str| validate_remote_subquery(sql, "postgres");
+        assert_eq!(
+            problem("SELECT id FROM t WHERE s = 'waiting for update'"),
+            None
+        );
+        assert_eq!(problem("(SELECT 1) -- for share"), None);
+        assert!(problem("SELECT id FROM t FOR UPDATE").is_some());
+        assert!(problem("SHOW TABLES").is_some());
+        assert!(problem("SELECT 1 /*! FOR UPDATE */").is_some());
+        let conns = [json!({ "id": "a", "name": "Producción" })];
+        assert!(resolve_connection_by_target(&conns, "PRODUCCIÓN").is_ok());
     }
 }

@@ -5,8 +5,9 @@
 use std::collections::HashSet;
 use std::path::Path;
 use std::sync::{LazyLock, mpsc};
+use std::thread;
+use std::time::Duration;
 
-use duckdb::Connection;
 use duckdb::arrow::array::{
     Array, ArrayRef, BinaryArray, BinaryViewArray, BooleanArray, Date32Array, Date64Array,
     Decimal128Array, Decimal256Array, DictionaryArray, FixedSizeBinaryArray, FixedSizeListArray,
@@ -22,6 +23,8 @@ use duckdb::arrow::datatypes::{
     DataType, IntervalUnit, SchemaRef, TimeUnit, UInt8Type, UInt16Type, UInt32Type,
 };
 use duckdb::arrow::record_batch::RecordBatch;
+use duckdb::core::LogicalTypeId;
+use duckdb::{ArrowStream, Connection, Statement};
 use regex::Regex;
 use serde_json::{Map, Number, Value, json};
 
@@ -78,41 +81,6 @@ pub fn duckdb_path_str(path: &Path) -> String {
         return rest.to_string();
     }
     raw.into_owned()
-}
-
-pub fn duckdb_memory_limit_mib(fraction_denom: u64) -> u64 {
-    let total_bytes = detect_total_memory_bytes().unwrap_or(4 * 1024 * 1024 * 1024);
-    let mib = total_bytes / fraction_denom.max(1) / (1024 * 1024);
-    mib.max(512)
-}
-
-fn detect_total_memory_bytes() -> Option<u64> {
-    #[cfg(target_os = "macos")]
-    {
-        let out = std::process::Command::new("sysctl")
-            .args(["-n", "hw.memsize"])
-            .output()
-            .ok()?;
-        String::from_utf8_lossy(&out.stdout)
-            .trim()
-            .parse::<u64>()
-            .ok()
-    }
-    #[cfg(target_os = "linux")]
-    {
-        let raw = std::fs::read_to_string("/proc/meminfo").ok()?;
-        for line in raw.lines() {
-            if let Some(rest) = line.strip_prefix("MemTotal:") {
-                let kib = rest.split_whitespace().next()?.parse::<u64>().ok()?;
-                return Some(kib.saturating_mul(1024));
-            }
-        }
-        None
-    }
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-    {
-        None
-    }
 }
 
 /// Strips DuckDB wrapper prefixes, private files dirs, and home dir from error strings.
@@ -1011,6 +979,16 @@ pub fn split_sql_statements(sql: &str) -> Vec<&str> {
     out
 }
 
+/// Runs `work` on its own thread and waits for it at most `limit`; it goes on in the background.
+pub fn finish_within(limit: Duration, work: impl FnOnce() + Send + 'static) {
+    let (done_tx, done_rx) = mpsc::channel();
+    thread::spawn(move || {
+        work();
+        let _ = done_tx.send(());
+    });
+    let _ = done_rx.recv_timeout(limit);
+}
+
 // ------------------------------------------------ Result streaming
 
 pub enum StreamPull {
@@ -1032,6 +1010,134 @@ pub fn run_prefix_statements<'a>(
     Ok(Some(stmts[stmts.len() - 1]))
 }
 
+/// The Arrow name `src/main/sqlLocal/cells.ts` gives a column whose Arrow export loses the value.
+fn lossy_type_name(stmt: &Statement<'_>, column: usize) -> Option<&'static str> {
+    match stmt.column_logical_type(column).try_id().ok()? {
+        LogicalTypeId::TimeTZ => Some("Time64<MICROSECOND>"),
+        LogicalTypeId::Bit | LogicalTypeId::Bignum => Some("Binary"),
+        LogicalTypeId::UHugeint => Some("FixedSizeBinary[16]"),
+        LogicalTypeId::Variant => Some("VARIANT"),
+        _ => None,
+    }
+}
+
+/// A prepared statement that reads the columns Arrow would damage as DuckDB's own text.
+pub struct ResultStatement<'conn> {
+    stmt: Statement<'conn>,
+    text_columns: Vec<Option<&'static str>>,
+}
+
+impl<'conn> ResultStatement<'conn> {
+    pub fn prepare(conn: &'conn Connection, sql: &str) -> Result<Self, duckdb::Error> {
+        let stmt = conn.prepare(sql)?;
+        let lossy: Vec<_> = (0..stmt.column_count())
+            .map(|column| lossy_type_name(&stmt, column))
+            .collect();
+        if lossy.iter().any(Option::is_some)
+            && let Some(as_text) = Self::prepare_as_text(conn, sql, &lossy)
+        {
+            return Ok(Self {
+                stmt: as_text,
+                text_columns: lossy,
+            });
+        }
+        Ok(Self {
+            stmt,
+            text_columns: Vec::new(),
+        })
+    }
+
+    /// None when the statement cannot be a subquery, such as INSERT ... RETURNING.
+    fn prepare_as_text(
+        conn: &'conn Connection,
+        sql: &str,
+        lossy: &[Option<&'static str>],
+    ) -> Option<Statement<'conn>> {
+        // The cast gives each column a readable type; the names stay the query's own.
+        let schema = conn
+            .prepare(&format!(
+                "SELECT COLUMNS(*)::VARCHAR FROM (\n{sql}\n) LIMIT 0"
+            ))
+            .ok()?
+            .stream_arrow([])
+            .ok()?
+            .get_schema();
+        if schema.fields().len() != lossy.len() {
+            return None;
+        }
+        let names: Vec<String> = (0..lossy.len()).map(|i| format!("c{i}")).collect();
+        let cells: Vec<String> = schema
+            .fields()
+            .iter()
+            .zip(lossy)
+            .zip(&names)
+            .map(|((field, lossy), name)| {
+                let title = field.name().replace('"', "\"\"");
+                match lossy {
+                    Some(_) => format!("CAST({name} AS VARCHAR) AS \"{title}\""),
+                    None => format!("{name} AS \"{title}\""),
+                }
+            })
+            .collect();
+        conn.prepare(&format!(
+            "SELECT {} FROM (\n{sql}\n) AS t({})",
+            cells.join(", "),
+            names.join(", ")
+        ))
+        .ok()
+    }
+
+    pub fn open(&mut self) -> Result<(Vec<Value>, ArrowStream<'_>), duckdb::Error> {
+        let stream = self.stmt.stream_arrow([])?;
+        let mut columns = columns_from_schema(&stream.get_schema());
+        for (column, text) in columns.iter_mut().zip(&self.text_columns) {
+            if let Some(name) = text {
+                column["type"] = json!(name);
+            }
+        }
+        Ok((columns, stream))
+    }
+}
+
+/// True when DuckDB answers `sql` with a row count or a success flag instead of rows.
+pub fn returns_no_rows(sql: &str, columns: &[Value]) -> bool {
+    const READS: &[&str] = &[
+        "SELECT",
+        "FROM",
+        "VALUES",
+        "TABLE",
+        "PIVOT",
+        "UNPIVOT",
+        "SUMMARIZE",
+        "DESCRIBE",
+        "DESC",
+        "SHOW",
+        "EXPLAIN",
+    ];
+    let status = matches!(columns, [only]
+        if (only["name"] == "Count" && only["type"] == "Int64")
+            || (only["name"] == "Success" && only["type"] == "Bool"));
+    if !status {
+        return false;
+    }
+    let mut depth = 0usize;
+    let mut words = Vec::new();
+    for tok in tokenize_sql(sql) {
+        match (&tok.kind, tok.value.as_str()) {
+            (TokKind::Symbol, "(") => depth += 1,
+            (TokKind::Symbol, ")") => depth = depth.saturating_sub(1),
+            (TokKind::Word, _) if depth == 0 => words.push(tok.value),
+            _ => {}
+        }
+    }
+    let has = |names: &[&str]| words.iter().any(|word| names.contains(&word.as_str()));
+    match words.first().map(String::as_str) {
+        None => false,
+        Some("WITH") => has(&["INSERT", "UPDATE", "DELETE", "MERGE"]) && !has(&["RETURNING"]),
+        Some(first) => !READS.contains(&first) && !has(&["RETURNING"]),
+    }
+}
+
 /// Runs `sql` and serves its rows to `pull_rx` one batch at a time, holding `conn` until the
 /// result ends or the reader closes it.
 pub fn serve_stream(
@@ -1041,8 +1147,12 @@ pub fn serve_stream(
     pull_rx: mpsc::Receiver<StreamPull>,
     scrub: &dyn Fn(duckdb::Error) -> String,
 ) {
-    let last = match run_prefix_statements(conn, sql) {
-        Ok(Some(s)) => s,
+    let opening = run_prefix_statements(conn, sql).and_then(|last| {
+        last.map(|last| ResultStatement::prepare(conn, last))
+            .transpose()
+    });
+    let mut stmt = match opening {
+        Ok(Some(stmt)) => stmt,
         Ok(None) => {
             let _ = open_reply.send(Ok(Vec::new()));
             if let Ok(StreamPull::Next(tx)) = pull_rx.recv() {
@@ -1055,32 +1165,34 @@ pub fn serve_stream(
             return;
         }
     };
-
-    let mut stmt = match conn.prepare(last) {
-        Ok(s) => s,
+    match stmt.open() {
+        Ok((columns, stream)) => {
+            if open_reply.send(Ok(columns)).is_ok() {
+                serve_rows(conn, stream, &pull_rx, scrub);
+            }
+        }
         Err(err) => {
             let _ = open_reply.send(Err(scrub(err)));
-            return;
         }
-    };
-    let mut stream = match stmt.stream_arrow([]) {
-        Ok(s) => s,
-        Err(err) => {
-            let _ = open_reply.send(Err(scrub(err)));
-            return;
-        }
-    };
-    let columns = columns_from_schema(&stream.get_schema());
-    if open_reply.send(Ok(columns)).is_err() {
-        return;
     }
+}
 
+pub fn serve_rows(
+    conn: &Connection,
+    mut stream: ArrowStream<'_>,
+    pull_rx: &mpsc::Receiver<StreamPull>,
+    scrub: &dyn Fn(duckdb::Error) -> String,
+) {
     let mut pending_batch: Option<RecordBatch> = None;
     let mut pending_row = 0usize;
 
-    while let Ok(pull) = pull_rx.recv() {
-        match pull {
-            StreamPull::Close => break,
+    loop {
+        match pull_rx.recv().unwrap_or(StreamPull::Close) {
+            StreamPull::Close => {
+                // Dropping a result waits for the tasks still computing it.
+                conn.interrupt_handle().interrupt();
+                break;
+            }
             StreamPull::Next(reply) => {
                 if pending_batch
                     .as_ref()

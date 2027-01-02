@@ -1072,7 +1072,7 @@ fn tsql_code(sql: &str) -> Option<String> {
     Some(out)
 }
 
-fn strip_generic_sql_code(sql: &str) -> (String, usize, bool) {
+pub(crate) fn strip_generic_sql_code(sql: &str) -> (String, usize, bool) {
     let bytes = sql.as_bytes();
     let len = bytes.len();
     let mut code = String::with_capacity(len);
