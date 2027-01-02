@@ -26,11 +26,31 @@ import { getSandboxDocument } from '../../src/renderer/runtime/sandboxDocument';
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+
+const esbuildTransformMock = vi.fn(
+  async (code: string, _options?: Record<string, unknown>) => ({
+    code,
+    warnings: [] as Array<{ text: string }>,
+  })
+);
+const loadEsbuildMock = vi.fn(async () => ({
+  transform: esbuildTransformMock,
+}));
+
+vi.mock('@/runners/esbuildLoader', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/runners/esbuildLoader')>();
+  return {
+    ...actual,
+    loadEsbuild: () => loadEsbuildMock(),
+  };
+});
+
 import {
   BRIDGE_DISCRIMINATOR,
   IFRAME_CONTENT_SECURITY_POLICY,
   buildBridgeScript,
   buildDoneScript,
+  buildJsxRuntimeScript,
   buildPreviewDocument,
   isBridgeMessage,
 } from '@/components/BrowserPreview/iframeBridge';
@@ -52,7 +72,7 @@ describe('BrowserPreviewRunner — metadata', () => {
     expect(runner.id).toBe('browser-preview');
     expect(runner.name).toBe('Browser preview');
     expect(runner.language).toBe('javascript');
-    expect(runner.extensions).toEqual(['.js', '.mjs', '.ts']);
+    expect(runner.extensions).toEqual(['.js', '.mjs', '.jsx', '.ts', '.tsx']);
   });
 
   it('init() flips isReady', async () => {
@@ -114,6 +134,23 @@ describe('iframe bridge — buildDoneScript', () => {
   });
 });
 
+function extractUserScriptSource(doc: string): string {
+  const bodySection = doc.slice(doc.indexOf('<body>'));
+  const bootstrapMatch = bodySection.match(/<script>\n([\s\S]*?)\n<\/script>/u);
+  if (!bootstrapMatch) return '';
+  let injectedSource = '';
+  const fakeDoc = {
+    createElement: () => ({ textContent: '' }),
+    body: {
+      appendChild: (node: { textContent: string }) => {
+        injectedSource = node.textContent;
+      },
+    },
+  };
+  new Function('document', bootstrapMatch[1]!)(fakeDoc);
+  return injectedSource;
+}
+
 describe('iframe bridge — buildPreviewDocument', () => {
   it('carries the strict CSP meta tag', () => {
     const doc = buildPreviewDocument({
@@ -131,8 +168,9 @@ describe('iframe bridge — buildPreviewDocument', () => {
     const closeScript = ['<', '/', 'script', '>'].join('');
     const userCode = `const html = '${closeScript}';`;
     const doc = buildPreviewDocument({ runId: 'run-1', userCode });
-    // The escaped variant proves the substitution ran.
-    expect(doc).toContain('<\\/script>');
+    // `<` is escaped in the JSON bootstrap payload so HTML5 never sees `</script>`.
+    expect(doc).toContain('\\u003c/script>');
+    expect(extractUserScriptSource(doc)).toBe(userCode);
     // The user-script wrapper opening + closing tags still
     // balance (so the script payload is wrapped), and the
     // literal close from user code did not leak.
@@ -380,6 +418,15 @@ describe('BrowserPreviewRunner — execute()', () => {
   beforeEach(() => {
     _resetBrowserPreviewBridgeForTesting();
     resetBody();
+    esbuildTransformMock.mockReset();
+    esbuildTransformMock.mockImplementation(async (code: string) => ({
+      code,
+      warnings: [],
+    }));
+    loadEsbuildMock.mockReset();
+    loadEsbuildMock.mockImplementation(async () => ({
+      transform: esbuildTransformMock,
+    }));
   });
 
   afterEach(() => {
@@ -518,7 +565,7 @@ describe('BrowserPreviewRunner — execute()', () => {
     // the message listener.
     await Promise.resolve();
     const srcdoc = getSandboxDocument(iframe);
-    expect(srcdoc).toContain('console.log("hello");');
+    expect(extractUserScriptSource(srcdoc)).toContain('console.log("hello");');
 
     // Extract the runId the runner is listening for. The bridge
     // script in srcdoc carries it as a JSON literal; we grep.
@@ -713,7 +760,7 @@ describe('BrowserPreviewRunner — execute()', () => {
     await vi.advanceTimersByTimeAsync(100);
     expect((await first).kind).toBe('stopped');
     expect((await second).kind).toBe('success');
-    expect(getSandboxDocument(iframe)).toContain('textContent = "new"');
+    expect(extractUserScriptSource(getSandboxDocument(iframe))).toContain('textContent = "new"');
   });
 
   it('keeps the last successful DOM when a silent refresh throws', async () => {
@@ -1008,10 +1055,14 @@ describe('BrowserPreviewRunner — execute()', () => {
     });
     const runner = new BrowserPreviewRunner();
     await runner.init();
-    setActiveBrowserPreviewIframe(createFakeIframe());
+    const iframe = createFakeIframe();
+    setActiveBrowserPreviewIframe(iframe);
 
     const promise = runner.execute('while(true){}', { language });
-    await Promise.resolve();
+    for (let i = 0; i < 8 && !getSandboxDocument(iframe); i++) {
+      await Promise.resolve();
+    }
+    expect(getSandboxDocument(iframe).length).toBeGreaterThan(0);
     vi.advanceTimersByTime(120_000);
     await expect(promise).resolves.toMatchObject({ kind: 'timeout', timeoutPreset, timeoutMs });
   });
@@ -1061,5 +1112,670 @@ describe('BrowserPreviewRunner — execute()', () => {
     const result = await promise;
     expect(result.cancelled).toBe(true);
     expect(getSandboxDocument(iframe)).toBe('');
+  });
+});
+
+describe('iframe bridge — buildJsxRuntimeScript & includeJsxRuntime', () => {
+  afterEach(() => {
+    resetBody();
+    const win = window as unknown as Record<string, unknown>;
+    delete win.__linguaJsx;
+    delete win.__linguaFragment;
+    delete win.render;
+  });
+
+  it('keeps plain JS preview documents identical when includeJsxRuntime is omitted or false', () => {
+    const omitted = buildPreviewDocument({ runId: 'run-1', userCode: 'console.log(1);' });
+    const explicitFalse = buildPreviewDocument({
+      runId: 'run-1',
+      userCode: 'console.log(1);',
+      includeJsxRuntime: false,
+    });
+    expect(omitted).toBe(explicitFalse);
+    expect(omitted).not.toContain('__linguaJsx');
+  });
+
+  it('injects the JSX runtime script after the bridge script and preserves CSP + </script> escaping', () => {
+    const closeScript = ['<', '/', 'script', '>'].join('');
+    const doc = buildPreviewDocument({
+      runId: 'run-1',
+      userCode: `render(__linguaJsx("div", null, "${closeScript}"));`,
+      includeJsxRuntime: true,
+    });
+    expect(doc).toContain(IFRAME_CONTENT_SECURITY_POLICY);
+    expect(doc).toContain('__linguaJsx');
+    expect(doc).toContain('\\u003c/script>');
+    expect(extractUserScriptSource(doc)).toBe(
+      `render(__linguaJsx("div", null, "${closeScript}"));`
+    );
+    const bridgeIdx = doc.indexOf("post({ type: 'ready' })");
+    const jsxIdx = doc.indexOf('window.__linguaJsx');
+    const userIdx = doc.indexOf('render(__linguaJsx');
+    expect(bridgeIdx).toBeGreaterThan(-1);
+    expect(jsxIdx).toBeGreaterThan(bridgeIdx);
+    expect(userIdx).toBeGreaterThan(jsxIdx);
+    const openTags = (doc.match(/<script>/gu) ?? []).length;
+    const closeTags = (doc.match(/<\/script>/gu) ?? []).length;
+    expect(openTags).toBe(closeTags);
+  });
+
+  it('escapes whitespace/slash close-script, HTML comments, and close-style without altering JS string values', () => {
+    const closeScriptSpace = ['<', '/', 'script', ' >'].join('');
+    const closeScriptSlash = ['<', '/', 'script', '/>'].join('');
+    const htmlCommentScript = ['<!', '-- <scr', 'ipt>'].join('');
+    const closeStyleSpace = ['<', '/', 'style', ' >'].join('');
+    const userCode = `const a = "${closeScriptSpace}"; const b = "${closeScriptSlash}"; const c = "${htmlCommentScript}";`;
+    const doc = buildPreviewDocument({
+      runId: 'run-escape',
+      userCode,
+      siblingCss: `body::after { content: "${closeStyleSpace}"; }`,
+    });
+
+    // No raw HTML5 script/style breakouts or script-data double-escape sequences
+    const bodySection = doc.slice(doc.indexOf('<body>'));
+    const userScriptMatch = bodySection.match(/<script>\n([\s\S]*?)\n<\/script>/u);
+    expect(userScriptMatch).not.toBeNull();
+    const bootstrapBody = userScriptMatch![1]!;
+    expect(bootstrapBody).not.toMatch(/<\/script(?=[\s/>])/iu);
+    expect(bootstrapBody).not.toContain('<!--');
+
+    const styleMatch = doc.match(/<style>[\s\S]*?<\/style>/u);
+    expect(styleMatch).not.toBeNull();
+    const styleBody = styleMatch![0].slice('<style>'.length, -'</style>'.length);
+    expect(styleBody).not.toMatch(/<\/style(?=[\s/>])/iu);
+
+    // Delivered JS source and string literals must evaluate back to the exact original strings
+    const deliveredSource = extractUserScriptSource(doc);
+    expect(deliveredSource).toBe(userCode);
+    const evaluated = new Function(
+      `'use strict'; ${deliveredSource}; return [a, b, c];`
+    )() as string[];
+    expect(evaluated).toEqual([closeScriptSpace, closeScriptSlash, htmlCommentScript]);
+  });
+
+  it('delivers byte-exact JS for non-string <!-- and </script sequences without breaking valid syntax', () => {
+    const closeScriptRegex = ['1<', '/', 'script', '/i'].join('');
+    const htmlComment = ['<!', '--'].join('');
+    const cases = [
+      {
+        code: `let a = 1, b = 1; return a${htmlComment}b;`,
+        expected: 1,
+      },
+      {
+        code: `return /${htmlComment}/u.test("${htmlComment}");`,
+        expected: true,
+      },
+      {
+        code: `return /${htmlComment}/v.test("${htmlComment}");`,
+        expected: true,
+      },
+      {
+        code: `return String.raw\`${htmlComment}\`;`,
+        expected: htmlComment,
+      },
+      {
+        code: `return ${closeScriptRegex} ? 1 : 0;`,
+        expected: 0,
+      },
+    ];
+
+    for (const { code, expected } of cases) {
+      const doc = buildPreviewDocument({ runId: 'run-exact', userCode: code });
+      const bodySection = doc.slice(doc.indexOf('<body>'));
+      expect(bodySection).not.toContain(htmlComment);
+      const openTags = (doc.match(/<script>/gu) ?? []).length;
+      const closeTags = (doc.match(/<\/script>/gu) ?? []).length;
+      expect(openTags).toBe(closeTags);
+
+      // Extract the bootstrap script right after <body> and execute it against a minimal DOM stub
+      const bootstrapMatch = bodySection.match(/<script>\n([\s\S]*?)\n<\/script>/u);
+      expect(bootstrapMatch).not.toBeNull();
+      const bootstrapBody = bootstrapMatch![1]!;
+      let injectedSource = '';
+      if (bootstrapBody.includes('createElement')) {
+        const fakeDoc = {
+          createElement: () => ({ textContent: '' }),
+          body: {
+            appendChild: (node: { textContent: string }) => {
+              injectedSource = node.textContent;
+            },
+          },
+        };
+        new Function('document', bootstrapBody)(fakeDoc);
+      } else {
+        injectedSource = bootstrapBody;
+      }
+      expect(injectedSource).toBe(code);
+      expect(new Function(injectedSource)()).toBe(expected);
+    }
+  });
+
+  it('executes HTML, styles, events, refs, fragments, components, render(), and SVG safely', () => {
+    const runtimeScript = buildJsxRuntimeScript();
+    // Execute the IIFE so globals attach to `window` as in an inline <script>.
+    new Function(runtimeScript)();
+
+    const win = window as unknown as {
+      __linguaJsx: (type: unknown, props: Record<string, unknown> | null, ...children: unknown[]) => Node;
+      __linguaFragment: symbol;
+      render: (node: unknown, target?: Element) => void;
+    };
+
+    const clicks: string[] = [];
+    let fnRefEl: Element | null = null;
+    const objRef: { current: Element | null } = { current: null };
+
+    const Card = (props: { title: string; children?: unknown }) =>
+      win.__linguaJsx(
+        'section',
+        {
+          className: 'card',
+          htmlFor: 'field-1',
+          disabled: true,
+          hidden: false,
+          ref: (el: Element) => {
+            fnRefEl = el;
+          },
+          style: {
+            width: 120,
+            opacity: 0.5,
+            zIndex: 10,
+            aspectRatio: 1.5,
+            gridRow: 2,
+            gridColumn: 1,
+            animationIterationCount: 3,
+            '--accent': '#2563eb',
+            color: undefined,
+          },
+          onClick: () => clicks.push('click'),
+          onDoubleClick: () => clicks.push('dblclick'),
+          dangerouslySetInnerHTML: { __html: '<img src=x onerror=alert(1)>' },
+          innerHTML: '<b>bad</b>',
+          outerHTML: '<b>bad</b>',
+        },
+        win.__linguaJsx('h1', { ref: objRef }, props.title),
+        props.children
+      );
+
+    const svgTree = win.__linguaJsx(
+      'svg',
+      { viewBox: '0 0 100 50', preserveAspectRatio: 'xMidYMid meet' },
+      win.__linguaJsx(
+        'defs',
+        null,
+        win.__linguaJsx('linearGradient', { id: 'g1' }),
+        win.__linguaJsx(
+          'filter',
+          { id: 'f1' },
+          win.__linguaJsx('feGaussianBlur', { stdDeviation: '2' })
+        ),
+        win.__linguaJsx('mask', { maskUnits: 'userSpaceOnUse' }),
+        win.__linguaJsx('pattern', { patternContentUnits: 'objectBoundingBox' })
+      ),
+      win.__linguaJsx('rect', {
+        x: 0,
+        y: 0,
+        width: 50,
+        height: 20,
+        strokeWidth: 2,
+        strokeLinecap: 'round',
+      })
+    );
+
+    const tree = win.__linguaJsx(
+      win.__linguaFragment,
+      null,
+      win.__linguaJsx(
+        Card as unknown,
+        { title: 'Hello' },
+        [null, false, undefined, 'world', 42]
+      ),
+      svgTree
+    );
+
+    win.render(tree);
+
+    const section = document.body.querySelector('section');
+    expect(section).not.toBeNull();
+    expect(fnRefEl).toBe(section);
+    expect(section!.getAttribute('ref')).toBeNull();
+    expect(section!.getAttribute('class')).toBe('card');
+    expect(section!.getAttribute('for')).toBe('field-1');
+    expect(section!.getAttribute('disabled')).toBe('');
+    expect(section!.hasAttribute('hidden')).toBe(false);
+    expect(section!.style.width).toBe('120px');
+    expect(section!.style.opacity).toBe('0.5');
+    expect(section!.style.zIndex).toBe('10');
+    expect(section!.style.aspectRatio).toMatch(/^1\.5(?:\s*\/\s*1)?$/u);
+    expect(section!.style.gridRow).toBe('2');
+    expect(section!.style.gridColumn).toBe('1');
+    expect(section!.style.animationIterationCount).toBe('3');
+    expect(section!.style.getPropertyValue('--accent')).toBe('#2563eb');
+    expect(section!.querySelector('img')).toBeNull();
+    expect(section!.querySelector('b')).toBeNull();
+    expect(section!.textContent).toBe('Helloworld42');
+    expect(objRef.current).toBe(section!.querySelector('h1'));
+
+    section!.dispatchEvent(new MouseEvent('click'));
+    section!.dispatchEvent(new MouseEvent('dblclick'));
+    expect(clicks).toEqual(['click', 'dblclick']);
+
+    const svg = document.body.querySelector('svg');
+    expect(svg?.namespaceURI).toBe('http://www.w3.org/2000/svg');
+    expect(svg?.getAttribute('viewBox')).toBe('0 0 100 50');
+    expect(svg?.getAttribute('preserveAspectRatio')).toBe('xMidYMid meet');
+    expect(svg?.querySelector('linearGradient')?.namespaceURI).toBe('http://www.w3.org/2000/svg');
+    expect(svg?.querySelector('filter')?.namespaceURI).toBe('http://www.w3.org/2000/svg');
+    expect(svg?.querySelector('feGaussianBlur')?.namespaceURI).toBe('http://www.w3.org/2000/svg');
+    expect(svg?.querySelector('mask')?.getAttribute('maskUnits')).toBe('userSpaceOnUse');
+    expect(svg?.querySelector('pattern')?.getAttribute('patternContentUnits')).toBe(
+      'objectBoundingBox'
+    );
+    const rect = svg?.querySelector('rect');
+    expect(rect?.namespaceURI).toBe('http://www.w3.org/2000/svg');
+    expect(rect?.getAttribute('stroke-width')).toBe('2');
+    expect(rect?.getAttribute('stroke-linecap')).toBe('round');
+
+    // render(node, target) mounts into custom target; render(null/false) is a no-op
+    const target = document.createElement('div');
+    document.body.appendChild(target);
+    win.render(win.__linguaJsx('span', null, 'mounted'), target);
+    expect(target.textContent).toBe('mounted');
+    win.render(null, target);
+    expect(target.textContent).toBe('mounted');
+
+    // User code declaring `const render = ...` or `function render() {}` must not clash
+    expect(() => new Function('const render = () => 1; return render();')()).not.toThrow();
+    expect(
+      new Function('function render() { return "shadowed"; } return render();')()
+    ).toBe('shadowed');
+    expect(runtimeScript).not.toMatch(/^(?:const|let|function)\s+render\b/mu);
+  });
+
+  it('invokes ref after props and children, honors props.children, renders arrays, blocks unsafe props, guards prototypes, and rejects invalid types', () => {
+    new Function(buildJsxRuntimeScript())();
+
+    const win = window as unknown as {
+      __linguaJsx: (type: unknown, props: Record<string, unknown> | null, ...children: unknown[]) => Node;
+      __linguaFragment: symbol;
+      render: (node: unknown, target?: Element) => void;
+    };
+
+    // 1a. ref runs after all remaining props and children are attached
+    let seenWidth: string | null = null;
+    let seenHeight: string | null = null;
+    let seenChildCount = -1;
+    const canvas = win.__linguaJsx(
+      'canvas',
+      {
+        ref: (el: Element) => {
+          seenWidth = el.getAttribute('width');
+          seenHeight = el.getAttribute('height');
+          seenChildCount = el.childNodes.length;
+        },
+        width: 200,
+        height: 100,
+      },
+      win.__linguaJsx('span', null, 'fallback')
+    );
+    expect(canvas).toBeInstanceOf(Element);
+    expect(seenWidth).toBe('200');
+    expect(seenHeight).toBe('100');
+    expect(seenChildCount).toBe(1);
+
+    // 1b. props.children works on intrinsic elements and fragments when no extra args are passed
+    const divWithPropChild = win.__linguaJsx('div', { className: 'prop-box', children: 'from-prop' }) as Element;
+    expect(divWithPropChild.textContent).toBe('from-prop');
+    const fragWithPropChildren = win.__linguaJsx(win.__linguaFragment, {
+      children: ['first-', win.__linguaJsx('strong', null, 'second')],
+    }) as DocumentFragment;
+    const fragHost = document.createElement('div');
+    fragHost.appendChild(fragWithPropChildren);
+    expect(fragHost.textContent).toBe('first-second');
+    expect(fragHost.querySelector('strong')?.textContent).toBe('second');
+
+    // 1c. window.render() mounts arrays of nodes instead of stringifying them
+    const listHost = document.createElement('ul');
+    win.render(
+      [win.__linguaJsx('li', null, 'A'), [win.__linguaJsx('li', null, 'B'), null, false]],
+      listHost
+    );
+    expect(listHost.querySelectorAll('li')).toHaveLength(2);
+    expect(listHost.textContent).toBe('AB');
+
+    // 1d. Block srcdoc/srcDoc and non-function on* props from setAttribute fallback
+    const unsafeEl = win.__linguaJsx('iframe', {
+      srcdoc: '<script>alert(1)</script>',
+      srcDoc: '<script>alert(2)</script>',
+      onClick: 'alert(1)',
+      onclick: 'alert(2)',
+      ONERROR: 'alert(3)',
+      title: 'safe',
+    }) as Element;
+    expect(unsafeEl.hasAttribute('srcdoc')).toBe(false);
+    expect(unsafeEl.hasAttribute('onclick')).toBe(false);
+    expect(unsafeEl.hasAttribute('onClick')).toBe(false);
+    expect(unsafeEl.hasAttribute('onerror')).toBe(false);
+    expect(unsafeEl.getAttribute('title')).toBe('safe');
+
+    // 1e. Prototype-safe lookup maps and style method guard
+    const styled = win.__linguaJsx('div', {
+      style: { setProperty: 'oops', constructor: 'bad', '--x': 'red', width: 40 },
+    }) as HTMLElement;
+    expect(typeof styled.style.setProperty).toBe('function');
+    expect(styled.style.getPropertyValue('--x')).toBe('red');
+    expect(styled.style.width).toBe('40px');
+    const nonSvgConstructor = win.__linguaJsx('constructor', null) as Element;
+    expect(nonSvgConstructor.namespaceURI).not.toBe('http://www.w3.org/2000/svg');
+
+    // 1f. Reject invalid element types with TypeError
+    expect(() => win.__linguaJsx(undefined, null)).toThrow(TypeError);
+    expect(() => win.__linguaJsx(null, null)).toThrow(TypeError);
+    expect(() => win.__linguaJsx('', null)).toThrow(TypeError);
+    expect(() => win.__linguaJsx(123, null)).toThrow(TypeError);
+  });
+});
+
+describe('BrowserPreviewRunner — TypeScript & JSX transpilation', () => {
+  const initialEditor = useEditorStore.getState();
+  const initialSettings = useSettingsStore.getState();
+
+  beforeEach(() => {
+    _resetBrowserPreviewBridgeForTesting();
+    resetBody();
+    esbuildTransformMock.mockReset();
+    esbuildTransformMock.mockImplementation(async (code: string) => ({
+      code,
+      warnings: [],
+    }));
+    loadEsbuildMock.mockReset();
+    loadEsbuildMock.mockImplementation(async () => ({
+      transform: esbuildTransformMock,
+    }));
+  });
+
+  afterEach(() => {
+    _resetBrowserPreviewBridgeForTesting();
+    resetBody();
+    useEditorStore.setState(initialEditor, true);
+    useSettingsStore.setState(initialSettings, true);
+    vi.useRealTimers();
+  });
+
+  async function flushUntilDocument(iframe: HTMLIFrameElement): Promise<string> {
+    for (let i = 0; i < 12 && !getSandboxDocument(iframe); i++) {
+      await Promise.resolve();
+    }
+    return getSandboxDocument(iframe);
+  }
+
+  it('transpiles TypeScript and JSX and injects the JSX runtime only when used', async () => {
+    esbuildTransformMock.mockResolvedValueOnce({
+      code: 'render(__linguaJsx("h1", null, "Hi"));',
+      warnings: [],
+    });
+    const runner = new BrowserPreviewRunner();
+    await runner.init();
+    const iframe = createFakeIframe();
+    setActiveBrowserPreviewIframe(iframe);
+    useEditorStore.setState({
+      tabs: [tab({ id: 'tsx-tab', name: 'App.tsx', language: 'typescript' })],
+      activeTabId: 'tsx-tab',
+    });
+
+    const promise = runner.execute('render(<h1>Hi</h1>);', {
+      tabId: 'tsx-tab',
+      language: 'typescript',
+    });
+    const doc = await flushUntilDocument(iframe);
+    expect(doc).toContain('window.__linguaJsx');
+    expect(extractUserScriptSource(doc)).toContain('render(__linguaJsx("h1", null, "Hi"));');
+    const runId = doc.match(/var RUN_ID = "([^"]+)";/u)![1]!;
+    postBridgeMessage({ __lingua: BRIDGE_DISCRIMINATOR, runId, type: 'done' });
+    await expect(promise).resolves.toMatchObject({ kind: 'success' });
+  });
+
+  it('preserves same-tab preview without reloading on live refresh transpile error, but clears cross-tab, manual, and anonymous errors', async () => {
+    const runner = new BrowserPreviewRunner();
+    await runner.init();
+    const iframe = createFakeIframe();
+    setActiveBrowserPreviewIframe(iframe);
+    useEditorStore.setState({
+      tabs: [
+        tab({ id: 'tab-a', name: 'a.ts', language: 'typescript' }),
+        tab({ id: 'tab-b', name: 'b.ts', language: 'typescript' }),
+      ],
+      activeTabId: 'tab-a',
+    });
+
+    // 1. Tab A succeeds
+    esbuildTransformMock.mockResolvedValueOnce({
+      code: 'document.body.textContent = "tab-a-ok";',
+      warnings: [],
+    });
+    const runA = runner.execute('const x: string = "tab-a-ok";', {
+      tabId: 'tab-a',
+      language: 'typescript',
+    });
+    const docA = await flushUntilDocument(iframe);
+    const runIdA = docA.match(/var RUN_ID = "([^"]+)";/u)![1]!;
+    postBridgeMessage({ __lingua: BRIDGE_DISCRIMINATOR, runId: runIdA, type: 'done' });
+    await expect(runA).resolves.toMatchObject({ kind: 'success' });
+    const srcBeforeError = iframe.src;
+
+    // 2. Same-tab live refresh transpile error: keeps preview WITHOUT reloading iframe.src
+    const syntaxErr = Object.assign(new Error('Expected ";"'), {
+      errors: [{ location: { line: 2, column: 4 } }],
+    });
+    esbuildTransformMock.mockRejectedValueOnce(syntaxErr);
+    const streamed: ConsoleOutput[] = [];
+    const sameTabErr = await runner.execute('const broken: = ;', {
+      tabId: 'tab-a',
+      language: 'typescript',
+      preserveBrowserPreviewOnFailure: true,
+      onConsole: (entry) => streamed.push(entry),
+    });
+    expect(sameTabErr.kind).toBe('error');
+    expect(sameTabErr.error?.line).toBe(2);
+    expect(sameTabErr.error?.column).toBe(5);
+    expect(streamed.some((e) => e.isExecutionError && e.type === 'error')).toBe(true);
+    expect(getSandboxDocument(iframe)).toBe(docA);
+    expect(iframe.src).toBe(srcBeforeError);
+
+    // 3. Cross-tab live refresh transpile error: clears iframe so Tab A never leaks into Tab B
+    esbuildTransformMock.mockRejectedValueOnce(syntaxErr);
+    const crossTabErr = await runner.execute('const broken: = ;', {
+      tabId: 'tab-b',
+      language: 'typescript',
+      preserveBrowserPreviewOnFailure: true,
+    });
+    expect(crossTabErr.kind).toBe('error');
+    expect(getSandboxDocument(iframe)).toBe('');
+
+    // Re-establish Tab A success before testing manual + anonymous clears
+    esbuildTransformMock.mockResolvedValueOnce({
+      code: 'document.body.textContent = "tab-a-again";',
+      warnings: [],
+    });
+    const runA2 = runner.execute('const x: string = "tab-a-again";', {
+      tabId: 'tab-a',
+      language: 'typescript',
+    });
+    const docA2 = await flushUntilDocument(iframe);
+    const runIdA2 = docA2.match(/var RUN_ID = "([^"]+)";/u)![1]!;
+    postBridgeMessage({ __lingua: BRIDGE_DISCRIMINATOR, runId: runIdA2, type: 'done' });
+    await expect(runA2).resolves.toMatchObject({ kind: 'success' });
+
+    // 4. Manual run transpile error clears iframe
+    esbuildTransformMock.mockRejectedValueOnce(syntaxErr);
+    const manualErr = await runner.execute('const broken: = ;', {
+      tabId: 'tab-a',
+      language: 'typescript',
+      preserveBrowserPreviewOnFailure: false,
+    });
+    expect(manualErr.kind).toBe('error');
+    expect(getSandboxDocument(iframe)).toBe('');
+
+    // 5. Anonymous transpile error clears iframe
+    esbuildTransformMock.mockRejectedValueOnce(syntaxErr);
+    const anonErr = await runner.execute('const broken: = ;', {
+      language: 'typescript',
+      preserveBrowserPreviewOnFailure: true,
+    });
+    expect(anonErr.kind).toBe('error');
+    expect(getSandboxDocument(iframe)).toBe('');
+  });
+
+  it('handles offline loadEsbuild failure cleanly for TS/.jsx and retries on the next run', async () => {
+    const runner = new BrowserPreviewRunner();
+    await runner.init();
+    const iframe = createFakeIframe();
+    setActiveBrowserPreviewIframe(iframe);
+
+    loadEsbuildMock.mockRejectedValueOnce(new Error('offline wasm fetch'));
+    const failed = await runner.execute('const x: number = 1;', {
+      language: 'typescript',
+      tabId: 'ts-offline',
+    });
+    expect(failed.kind).toBe('error');
+    expect(failed.error?.message).toMatch(/offline wasm fetch/);
+
+    // Subsequent run succeeds once loadEsbuild resolves
+    esbuildTransformMock.mockResolvedValueOnce({ code: 'const x = 1;', warnings: [] });
+    const recovered = runner.execute('const x: number = 1;', {
+      language: 'typescript',
+      tabId: 'ts-offline',
+    });
+    const doc = await flushUntilDocument(iframe);
+    expect(doc).toContain('const x = 1;');
+    const runId = doc.match(/var RUN_ID = "([^"]+)";/u)![1]!;
+    postBridgeMessage({ __lingua: BRIDGE_DISCRIMINATOR, runId, type: 'done' });
+    await expect(recovered).resolves.toMatchObject({ kind: 'success' });
+  });
+
+  it('falls back to verbatim JS if loadEsbuild fails on a plain .js tab with JSX-like syntax', async () => {
+    const runner = new BrowserPreviewRunner();
+    await runner.init();
+    const iframe = createFakeIframe();
+    setActiveBrowserPreviewIframe(iframe);
+
+    loadEsbuildMock.mockRejectedValueOnce(new Error('offline wasm fetch'));
+    const run = runner.execute('render(<div />);', { language: 'javascript' });
+    const doc = await flushUntilDocument(iframe);
+    expect(extractUserScriptSource(doc)).toContain('render(<div />);');
+    expect(doc).not.toContain('window.__linguaJsx');
+    const runId = doc.match(/var RUN_ID = "([^"]+)";/u)![1]!;
+    postBridgeMessage({ __lingua: BRIDGE_DISCRIMINATOR, runId, type: 'done' });
+    await expect(run).resolves.toMatchObject({ kind: 'success' });
+  });
+
+  it('cancels immediately on stop() or superseding execute() even if transpilation never settles', async () => {
+    esbuildTransformMock.mockImplementationOnce(() => new Promise(() => {}));
+    const runner = new BrowserPreviewRunner();
+    await runner.init();
+    const iframe = createFakeIframe();
+    setActiveBrowserPreviewIframe(iframe);
+
+    const first = runner.execute('const a: number = 1;', { language: 'typescript' });
+    await Promise.resolve();
+    runner.stop();
+    const firstResult = await first;
+    expect(firstResult.kind).toBe('stopped');
+    expect(getSandboxDocument(iframe)).toBe('');
+
+    // Superseding execute() settles the first run immediately without waiting on stuck transpile
+    esbuildTransformMock
+      .mockImplementationOnce(() => new Promise(() => {}))
+      .mockResolvedValueOnce({ code: 'const second = 2;', warnings: [] });
+
+    const slow = runner.execute('const first: number = 1;', { language: 'typescript' });
+    await Promise.resolve();
+    const fast = runner.execute('const second: number = 2;', { language: 'typescript' });
+
+    expect((await slow).kind).toBe('stopped');
+    const doc = await flushUntilDocument(iframe);
+    expect(doc).toContain('const second = 2;');
+    expect(doc).not.toContain('const first = 1;');
+    const runId = doc.match(/var RUN_ID = "([^"]+)";/u)![1]!;
+    postBridgeMessage({ __lingua: BRIDGE_DISCRIMINATOR, runId, type: 'done' });
+    await expect(fast).resolves.toMatchObject({ kind: 'success' });
+  });
+
+  it('handles iframe detach and remount during pending transpilation', async () => {
+    let resolveDetach!: (value: { code: string; warnings: Array<{ text: string }> }) => void;
+    esbuildTransformMock.mockImplementationOnce(
+      () => new Promise((resolve) => {
+        resolveDetach = resolve;
+      })
+    );
+    const runner = new BrowserPreviewRunner();
+    await runner.init();
+    const iframe1 = createFakeIframe();
+    setActiveBrowserPreviewIframe(iframe1);
+
+    const detachedRun = runner.execute('const a: number = 1;', { language: 'typescript' });
+    await Promise.resolve();
+    setActiveBrowserPreviewIframe(null);
+    resolveDetach({ code: 'const a = 1;', warnings: [] });
+    expect((await detachedRun).kind).toBe('stopped');
+    expect(getSandboxDocument(iframe1)).toBe('');
+
+    // Remount to a new iframe during pending transpile writes to the new iframe
+    let resolveRemount!: (value: { code: string; warnings: Array<{ text: string }> }) => void;
+    esbuildTransformMock.mockImplementationOnce(
+      () => new Promise((resolve) => {
+        resolveRemount = resolve;
+      })
+    );
+    setActiveBrowserPreviewIframe(iframe1);
+    const remountedRun = runner.execute('const b: number = 2;', { language: 'typescript' });
+    await Promise.resolve();
+    const iframe2 = createFakeIframe();
+    setActiveBrowserPreviewIframe(iframe2);
+    resolveRemount({ code: 'const b = 2;', warnings: [] });
+
+    const doc2 = await flushUntilDocument(iframe2);
+    expect(doc2).toContain('const b = 2;');
+    expect(getSandboxDocument(iframe1)).toBe('');
+    const runId = doc2.match(/var RUN_ID = "([^"]+)";/u)![1]!;
+    window.dispatchEvent(
+      new MessageEvent('message', {
+        data: { __lingua: BRIDGE_DISCRIMINATOR, runId, type: 'done' },
+        origin: 'null',
+        source: iframe2.contentWindow,
+      })
+    );
+    await expect(remountedRun).resolves.toMatchObject({ kind: 'success' });
+  });
+
+  it('omits line and column on runtime errors from transpiled TS/JSX runs', async () => {
+    esbuildTransformMock.mockResolvedValueOnce({
+      code: 'throw new Error("boom");',
+      warnings: [],
+    });
+    const runner = new BrowserPreviewRunner();
+    await runner.init();
+    const iframe = createFakeIframe();
+    setActiveBrowserPreviewIframe(iframe);
+
+    const run = runner.execute('type T = string;\nthrow new Error("boom");', {
+      language: 'typescript',
+    });
+    const doc = await flushUntilDocument(iframe);
+    const runId = doc.match(/var RUN_ID = "([^"]+)";/u)![1]!;
+    postBridgeMessage({
+      __lingua: BRIDGE_DISCRIMINATOR,
+      runId,
+      type: 'error',
+      message: 'boom',
+      lineno: 14,
+      colno: 7,
+    });
+    postBridgeMessage({ __lingua: BRIDGE_DISCRIMINATOR, runId, type: 'done' });
+    const result = await run;
+    expect(result.kind).toBe('error');
+    expect(result.error?.message).toBe('boom');
+    expect(result.error?.line).toBeUndefined();
+    expect(result.error?.column).toBeUndefined();
   });
 });

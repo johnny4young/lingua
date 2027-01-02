@@ -412,6 +412,29 @@ threads them into the isolated document it builds:
 
 Both are optional; a JS-only tab still works.
 
+### TypeScript and JSX/TSX transpilation
+
+`BrowserPreviewRunner.init()` stays a no-op because the runner is shared by
+plain JavaScript and TypeScript tabs. Inside `execute()`,
+`src/renderer/runners/browserPreviewTranspile.ts` keeps plain JS buffers
+zero-overhead (a fast `<` guard plus `acorn` script parse runs valid JS
+verbatim without loading `esbuild-wasm`). TypeScript tabs (or `.ts`/`.tsx`/
+`.mts`/`.cts`), `.jsx` tabs, and plain JS buffers that fail `acorn` with a
+tag-like `<` transpile lazily: desktop non-JSX TypeScript tries
+`window.lingua.typescript.strip` first (checking cancellation before any WASM
+load), and everything else falls back to `loadEsbuild()` (`loader: 'tsx'` or
+`'jsx'`, `jsxFactory: '__linguaJsx'`, `jsxFragment: '__linguaFragment'`).
+
+When transpiled output calls `__linguaJsx` or `__linguaFragment`,
+`buildPreviewDocument` injects a tiny, zero-dependency DOM/SVG JSX runtime
+(`window.__linguaJsx`, `window.__linguaFragment`, `window.render`) inside an
+IIFE right after the bridge script under the unchanged strict CSP
+(`default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:`)
+and `sandbox="allow-scripts"`. The preview stays a standalone classic script
+without bundling `import`/`export` or npm packages; stateful React/npm
+prototypes use the `React component sandbox` project template with Desktop
+Node/Vite.
+
 ### Inspect button
 
 The panel's "Open in window" button (`browserPreview.inspect.*`)

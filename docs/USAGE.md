@@ -547,6 +547,9 @@ The plugin model is intentionally manifest-only. There is no facility to load ar
 - Override one tab without changing Settings by placing exactly one of these directives on its first line: `// @preview-refresh off`, `// @preview-refresh 300`, or `// @preview-refresh 1000`.
 - A live refresh fully re-evaluates the iframe document. If the new code errors or times out, Lingua keeps the last successful preview visible and reports the failure through the existing result/console surfaces.
 - Live refreshes are intentionally silent workflow updates: they do not create execution-history, capsule, or Run Ledger entries.
+- TypeScript, JSX, and TSX transpilation runs automatically inside Browser preview (plain JavaScript skips the transpiler). When your code uses JSX, Lingua injects a lightweight zero-dependency DOM and SVG JSX runtime providing `render(<App />)` (which replaces `document.body`, or a custom target via `render(node, target)`) alongside direct DOM mounting such as `document.body.append(<Card />)`.
+- Browser preview runs as a standalone classic script under the strict offline sandbox CSP: `import`/`export` bundling, React hooks (`useState`, `useEffect`), and npm packages are not supported here. Use the **React component sandbox** project template with Desktop Node/Vite for stateful React and npm prototypes.
+- Known limitations: HTML/SVG-ambiguous tag names (`<a>`, `<title>`, `<style>`) inside an `<svg>` tree are created in the HTML namespace, and JSX inside `.ts` tabs can show Monaco syntax markers until TSX model script-kind support is added.
 
 ## Browser file access
 

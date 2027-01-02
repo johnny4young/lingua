@@ -125,7 +125,10 @@ export async function executeAutoRun({
     return;
   }
 
-  const gate = isLikelyComplete(language, code);
+  const gate = isLikelyComplete(language, code, {
+    allowJsx: runtimeMode === 'browser-preview',
+    isJsxFile: /\.(?:jsx|tsx)$/iu.test(activeTab.filePath ?? activeTab.name),
+  });
   if (!gate.ready && gate.reason === 'incomplete') {
     const restored = restoreLastSuccessfulSnapshot();
     if (!restored) {

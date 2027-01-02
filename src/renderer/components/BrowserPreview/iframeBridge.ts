@@ -220,6 +220,184 @@ export function buildDoneScript(runId: string): string {
 `.trim();
 }
 
+/**
+ * Minimal zero-dependency DOM/SVG JSX runtime injected only when transpiled
+ * user code references `__linguaJsx` or `__linguaFragment`. Wrapped in an IIFE
+ * assigning globals on `window` so user code declaring `const render` or
+ * `function render()` never collides with top-level bindings.
+ */
+export function buildJsxRuntimeScript(): string {
+  return `
+(function () {
+  var SVG_NS = 'http://www.w3.org/2000/svg';
+  function nullMap(obj) {
+    return Object.assign(Object.create(null), obj);
+  }
+  var SVG_TAGS = nullMap({
+    svg: 1, g: 1, path: 1, circle: 1, rect: 1, line: 1, polygon: 1, polyline: 1,
+    ellipse: 1, text: 1, tspan: 1, textPath: 1, defs: 1, linearGradient: 1,
+    radialGradient: 1, stop: 1, use: 1, symbol: 1, clipPath: 1, mask: 1,
+    pattern: 1, marker: 1, filter: 1, image: 1, animate: 1, animateTransform: 1,
+    animateMotion: 1, set: 1, foreignObject: 1
+  });
+  var UNITLESS_CSS_PROPS = nullMap({
+    opacity: 1, zIndex: 1, fontWeight: 1, lineHeight: 1, flex: 1, flexGrow: 1,
+    flexShrink: 1, order: 1, scale: 1, zoom: 1, aspectRatio: 1, gridRow: 1,
+    gridColumn: 1, animationIterationCount: 1, fillOpacity: 1, strokeOpacity: 1,
+    strokeWidth: 1, columnCount: 1, orphans: 1, widows: 1
+  });
+  var SVG_KEBAB_ATTRS = nullMap({
+    strokeWidth: 1, strokeLinecap: 1, strokeLinejoin: 1, strokeDasharray: 1,
+    strokeDashoffset: 1, strokeMiterlimit: 1, strokeOpacity: 1, fillOpacity: 1,
+    fillRule: 1, clipRule: 1, clipPath: 1, fontFamily: 1, fontSize: 1,
+    fontWeight: 1, fontStyle: 1, textAnchor: 1, dominantBaseline: 1,
+    alignmentBaseline: 1, letterSpacing: 1, wordSpacing: 1, stopColor: 1,
+    stopOpacity: 1, floodColor: 1, floodOpacity: 1, lightingColor: 1,
+    colorInterpolation: 1, colorInterpolationFilters: 1, shapeRendering: 1,
+    imageRendering: 1, textRendering: 1, vectorEffect: 1, pointerEvents: 1,
+    paintOrder: 1, markerStart: 1, markerMid: 1, markerEnd: 1, baselineShift: 1,
+    writingMode: 1
+  });
+  var SKIPPED_PROPS = nullMap({
+    key: 1, children: 1, innerhtml: 1, outerhtml: 1, dangerouslysetinnerhtml: 1, srcdoc: 1
+  });
+  var FRAGMENT = Symbol.for('lingua.jsx.fragment');
+
+  function isSvgTag(tag) {
+    return Boolean(SVG_TAGS[tag]) || /^fe[A-Z]/.test(tag);
+  }
+
+  function appendChildValue(parent, child) {
+    if (child == null || typeof child === 'boolean') return;
+    if (Array.isArray(child)) {
+      for (var i = 0; i < child.length; i++) {
+        appendChildValue(parent, child[i]);
+      }
+      return;
+    }
+    if (child instanceof Node) {
+      parent.appendChild(child);
+    } else {
+      parent.appendChild(document.createTextNode(String(child)));
+    }
+  }
+
+  function toKebabCase(name) {
+    return name.replace(/[A-Z]/g, function (match) {
+      return '-' + match.toLowerCase();
+    });
+  }
+
+  window.__linguaFragment = FRAGMENT;
+  window.__linguaJsx = function (type, props) {
+    var children = [];
+    for (var i = 2; i < arguments.length; i++) {
+      children.push(arguments[i]);
+    }
+    var resolvedChildren =
+      children.length > 0
+        ? children
+        : props && typeof props === 'object' && 'children' in props
+          ? props.children
+          : children;
+    if (type === FRAGMENT) {
+      var frag = document.createDocumentFragment();
+      appendChildValue(frag, resolvedChildren);
+      return frag;
+    }
+    if (typeof type === 'function') {
+      var componentProps = Object.assign({}, props);
+      if (children.length === 1) componentProps.children = children[0];
+      else if (children.length > 1) componentProps.children = children;
+      return type(componentProps);
+    }
+    if (typeof type !== 'string' || type.length === 0) {
+      throw new TypeError('Invalid JSX element type: ' + String(type));
+    }
+    var svg = isSvgTag(type);
+    var el = svg
+      ? document.createElementNS(SVG_NS, type)
+      : document.createElement(type);
+    var ref = null;
+    if (props && typeof props === 'object') {
+      var keys = Object.keys(props);
+      for (var k = 0; k < keys.length; k++) {
+        var key = keys[k];
+        if (SKIPPED_PROPS[key.toLowerCase()]) continue;
+        var val = props[key];
+        if (key === 'ref') {
+          ref = val;
+          continue;
+        }
+        if (val == null || val === false) continue;
+        if (key === 'className') {
+          el.setAttribute('class', String(val));
+          continue;
+        }
+        if (key === 'htmlFor') {
+          el.setAttribute('for', String(val));
+          continue;
+        }
+        if (key === 'style') {
+          if (typeof val === 'string') {
+            el.setAttribute('style', val);
+          } else if (typeof val === 'object') {
+            var styleKeys = Object.keys(val);
+            for (var s = 0; s < styleKeys.length; s++) {
+              var sk = styleKeys[s];
+              var sv = val[sk];
+              if (sv == null) continue;
+              if (sk.slice(0, 2) === '--') {
+                el.style.setProperty(sk, String(sv));
+              } else if (
+                sk !== '__proto__' &&
+                sk !== 'constructor' &&
+                sk !== 'prototype' &&
+                typeof el.style[sk] !== 'function'
+              ) {
+                el.style[sk] =
+                  typeof sv === 'number' && !UNITLESS_CSS_PROPS[sk] ? sv + 'px' : String(sv);
+              }
+            }
+          }
+          continue;
+        }
+        if (/^on/i.test(key)) {
+          if (/^on[A-Z]/.test(key) && typeof val === 'function') {
+            var eventName = key === 'onDoubleClick' ? 'dblclick' : key.slice(2).toLowerCase();
+            el.addEventListener(eventName, val);
+          }
+          continue;
+        }
+        var attrName = svg && SVG_KEBAB_ATTRS[key] ? toKebabCase(key) : key;
+        if (val === true) {
+          el.setAttribute(attrName, '');
+        } else {
+          el.setAttribute(attrName, String(val));
+        }
+      }
+    }
+    appendChildValue(el, resolvedChildren);
+    if (typeof ref === 'function') ref(el);
+    else if (ref && typeof ref === 'object' && 'current' in ref) ref.current = el;
+    return el;
+  };
+  window.render = function (node, target) {
+    if (node == null || typeof node === 'boolean') return;
+    var host = target || document.body;
+    if (!host) return;
+    if (node instanceof Node) {
+      host.replaceChildren(node);
+      return;
+    }
+    var frag = document.createDocumentFragment();
+    appendChildValue(frag, node);
+    host.replaceChildren(frag);
+  };
+})();
+`.trim();
+}
+
 export interface PreviewDocumentInput {
   runId: string;
   /** Active tab content; the JS / TS body to execute. */
@@ -232,6 +410,8 @@ export interface PreviewDocumentInput {
    */
   siblingCss?: string;
   siblingHtml?: string;
+  /** Inject the zero-dependency DOM/SVG JSX runtime when transpiled code uses JSX. */
+  includeJsxRuntime?: boolean;
 }
 
 /**
@@ -245,29 +425,34 @@ export interface PreviewDocumentInput {
  *   4. `<body>` seed from sibling HTML tab — falls back
  *      to an empty body so DOM-mutating user code has somewhere
  *      to write.
- *   5. User code as a separate `<script>` so a top-level
- *      `return` in user code is a SyntaxError caught by the
- *      bridge's `error` listener.
+ *   5. User code delivered via a `<`-escaped JSON bootstrap `<script>`
+ *      that creates a separate `<script>` element via `textContent` and
+ *      appends it synchronously under `script-src 'unsafe-inline'`. This
+ *      keeps HTML5 script parsing immune to `</script` and `<!--` while
+ *      executing arbitrary JS (including regexes, `String.raw`, and
+ *      `a<!--b`) byte-for-byte unmodified, and still ensures a top-level
+ *      `return` is a SyntaxError caught by the bridge's `error` listener.
  *   6. Done IIFE — fires after user code completes.
  */
 export function buildPreviewDocument(input: PreviewDocumentInput): string {
   const bridgeScript = buildBridgeScript(input.runId);
   const doneScript = buildDoneScript(input.runId);
-  // User code goes into a `<script>` tag verbatim. Escape only
-  // the close-script sequence so a `</script>` literal in user
-  // code does not break out of the tag.
-  const escapedUserCode = input.userCode.replace(/<\/script>/giu, '<\\/script>');
-  // Sibling CSS is embedded inside a `<style>` block. Symmetric to
-  // the `</script>` escape above — a stray `</style>` in user CSS
-  // would otherwise close the tag and let any trailing characters
-  // re-enter HTML parsing mode.
+  // Deliver user code as a `<`-escaped JSON literal mounted via `script.textContent`
+  // so HTML5 never sees `</script` or `<!--` while JS executes unmodified.
+  const serializedUserCode = JSON.stringify(input.userCode)
+    .replace(/</gu, '\\u003c')
+    .replace(/\u2028/gu, '\\u2028')
+    .replace(/\u2029/gu, '\\u2029');
+  const userScriptBootstrap = `(function () { var s = document.createElement('script'); s.textContent = ${serializedUserCode}; document.body.appendChild(s); })();`;
+  // Escape HTML5 close-style sequences so sibling CSS stays inside `<style>`.
   const escapedSiblingCss = input.siblingCss
-    ? input.siblingCss.replace(/<\/style>/giu, '<\\/style>')
+    ? input.siblingCss.replace(/<\/(style)(?=[\s/>])/giu, '<\\/$1')
     : undefined;
-  const cssBlock = escapedSiblingCss
-    ? `<style>\n${escapedSiblingCss}\n</style>`
-    : '';
+  const cssBlock = escapedSiblingCss ? `<style>\n${escapedSiblingCss}\n</style>` : '';
   const bodySeed = input.siblingHtml ?? '';
+  const jsxRuntimeBlock = input.includeJsxRuntime
+    ? `\n  <script>${buildJsxRuntimeScript()}</script>`
+    : '';
   return `<!DOCTYPE html>
 <html>
 <head>
@@ -275,12 +460,12 @@ export function buildPreviewDocument(input: PreviewDocumentInput): string {
   <meta http-equiv="Content-Security-Policy" content="${IFRAME_CONTENT_SECURITY_POLICY}" />
   <title>Lingua browser preview</title>
   ${cssBlock}
-  <script>${bridgeScript}</script>
+  <script>${bridgeScript}</script>${jsxRuntimeBlock}
 </head>
 <body>
 ${bodySeed}
 <script>
-${escapedUserCode}
+${userScriptBootstrap}
 </script>
 <script>${doneScript}</script>
 </body>

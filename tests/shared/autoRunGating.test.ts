@@ -21,7 +21,7 @@
  */
 
 import { describe, it, expect } from 'vitest';
-import { isLikelyComplete } from '#src/shared/autoRunGating';
+import { isLikelyComplete, stripJsCommentsAndStrings } from '#src/shared/autoRunGating';
 
 describe('isLikelyComplete — language gating', () => {
   it('returns ok for non-JS/TS languages even on incomplete-looking buffers', () => {
@@ -356,5 +356,263 @@ describe('isLikelyComplete — false-positive defenses', () => {
       ready: true,
       reason: 'ok',
     });
+  });
+});
+
+describe('isLikelyComplete — browser-preview JSX opt-in', () => {
+  it('allows multi-line JSX and apostrophes in JSX text when allowJsx is true', () => {
+    const multilineJsx = '<div>\n  <span>Hi</span>\n</div>';
+    expect(isLikelyComplete('typescript', multilineJsx, { allowJsx: true })).toEqual({
+      ready: true,
+      reason: 'ok',
+    });
+
+    const apostropheJsx = "render(<p>Don't panic</p>)";
+    expect(isLikelyComplete('javascript', apostropheJsx, { allowJsx: true })).toEqual({
+      ready: true,
+      reason: 'ok',
+    });
+
+    const fragmentJsx = 'render(<><span>Hi</span></>)';
+    expect(isLikelyComplete('typescript', fragmentJsx, { allowJsx: true })).toEqual({
+      ready: true,
+      reason: 'ok',
+    });
+
+    const jsxFileOpen = 'const App = () => <div';
+    expect(
+      isLikelyComplete('javascript', jsxFileOpen, { allowJsx: true, isJsxFile: true })
+    ).toEqual({
+      ready: true,
+      reason: 'ok',
+    });
+  });
+
+  it('keeps plain JS with HTML inside strings, templates, or comments gated even when allowJsx is true', () => {
+    expect(
+      isLikelyComplete('javascript', "const s = '<h1>x</h1>'; foo(", { allowJsx: true })
+    ).toEqual({
+      ready: false,
+      reason: 'incomplete',
+    });
+
+    expect(
+      isLikelyComplete('javascript', 'el.innerHTML = `<h1>x</h1>`; foo(', { allowJsx: true })
+    ).toEqual({
+      ready: false,
+      reason: 'incomplete',
+    });
+
+    expect(
+      isLikelyComplete('javascript', '// <div>\nconst x =', { allowJsx: true })
+    ).toEqual({
+      ready: false,
+      reason: 'incomplete',
+    });
+
+    expect(isLikelyComplete('javascript', '   \n\t ', { allowJsx: true })).toEqual({
+      ready: false,
+      reason: 'empty',
+    });
+  });
+
+  it('keeps default behavior unchanged when allowJsx is omitted or false', () => {
+    expect(isLikelyComplete('javascript', "render(<p>Don't</p>)")).toEqual({
+      ready: false,
+      reason: 'incomplete',
+    });
+    expect(
+      isLikelyComplete('javascript', "render(<p>Don't</p>)", { allowJsx: false })
+    ).toEqual({
+      ready: false,
+      reason: 'incomplete',
+    });
+  });
+
+  it('keeps comparisons, TS generics/casts, and unclosed quotes/comments/templates gated when allowJsx is true', () => {
+    const gatedCases = [
+      ['javascript', 'if (a <b) { const x ='],
+      ['typescript', 'const fn = <T>(x: T) =>'],
+      ['typescript', 'const s = (<string>x).'],
+      ['javascript', 'render(<p>Hi</p>); const s = "open'],
+      ['javascript', 'render(<div title="open'],
+      ['javascript', 'render(<p>Hi</p>); /* open comment'],
+      ['javascript', 'render(<p>Hi</p>); const s = `${x'],
+    ] as const;
+
+    for (const [language, code] of gatedCases) {
+      expect(isLikelyComplete(language, code, { allowJsx: true })).toEqual({
+        ready: false,
+        reason: 'incomplete',
+      });
+    }
+
+    // Even explicit .jsx/.tsx files stay gated on open quotes, block comments, and templates
+    expect(
+      isLikelyComplete('typescript', 'const s = "open', { allowJsx: true, isJsxFile: true })
+    ).toEqual({ ready: false, reason: 'incomplete' });
+    expect(
+      isLikelyComplete('typescript', '/* open', { allowJsx: true, isJsxFile: true })
+    ).toEqual({ ready: false, reason: 'incomplete' });
+    expect(
+      isLikelyComplete('typescript', 'const s = `${x', { allowJsx: true, isJsxFile: true })
+    ).toEqual({ ready: false, reason: 'incomplete' });
+  });
+
+  it('allows quotes, slashes, and URLs in JSX text while keeping unclosed JS strings after } gated', () => {
+    const validJsxCases = [
+      "render(\n  <div>\n    Don't worry,\n    it's fine\n  </div>\n)",
+      'render(<div>5" wide</div>)',
+      'render(<div>/home\n</div>)',
+      'render(<div>/home</div>)',
+      'render(<div>https://example.com</div>)',
+      "render(<Card header={<h1>It's ok</h1>}>Don't panic</Card>)",
+    ];
+
+    for (const code of validJsxCases) {
+      expect(isLikelyComplete('javascript', code, { allowJsx: true })).toEqual({
+        ready: true,
+        reason: 'ok',
+      });
+      expect(isLikelyComplete('typescript', code, { allowJsx: true, isJsxFile: true })).toEqual({
+        ready: true,
+        reason: 'ok',
+      });
+    }
+
+    const incompleteCases = [
+      "if (a < b) { foo() }\nrender('hello\n<div>ok</div>",
+      'const s = <string>x;\nconst t = "open',
+      "render(<div>{ 'unclosed\n</div>)",
+    ];
+
+    for (const code of incompleteCases) {
+      expect(isLikelyComplete('typescript', code, { allowJsx: true })).toEqual({
+        ready: false,
+        reason: 'incomplete',
+      });
+    }
+  });
+
+  it('recognizes regex literals after !, ;, ~, else, do, in, of, and instanceof', () => {
+    expect(stripJsCommentsAndStrings('if (!/<div>/.test(s)) {}')).not.toContain('<div>');
+    expect(stripJsCommentsAndStrings('const a = 1; /<div>/.test(s)')).not.toContain('<div>');
+    expect(stripJsCommentsAndStrings('if (a) foo(); else /<div>/.test(s)')).not.toContain('<div>');
+    expect(stripJsCommentsAndStrings('const x = ~/<div>/.test(s)')).not.toContain('<div>');
+
+    const validRegexCases = [
+      'if (!/<div>/.test(s)) {}',
+      "if (!/'/.test(s)) {}",
+      "const a = 1; /'/.test(s)",
+      "const a = ~/'/.test(s)",
+      "if (a) foo(); else /'/.test(s)",
+      "do /'/.test(s); while (false)",
+      "const ok = 'test' in /'/",
+      "for (const x of [/'/]) {}",
+      "const ok = a instanceof /'/",
+    ];
+
+    for (const code of validRegexCases) {
+      expect(isLikelyComplete('javascript', code, { allowJsx: true })).toEqual({
+        ready: true,
+        reason: 'ok',
+      });
+    }
+  });
+
+  it('keeps TS postfix ! and member-property division ready without triggering regex or JSX modes', () => {
+    const divisionCases = [
+      'const x = a / 2;',
+      'const x = a! / 2;',
+      'const x = a!! / 2;',
+      'arr.pop()! / 2;\nconsole.log(x);',
+      'arr[0]! / 2;',
+      'stats.in / 2;',
+      'stats?.in / 2;',
+      'stats.of / 2;',
+      'stats.default / 2;',
+      'stats.return / 2;',
+      'stats.in! / 2;',
+      'const x = (a + b) / 2;',
+      'const x = fn() / 2;',
+      'const x = obj.if(ok) / 2;',
+      'const x = { a: 1 } / 2;',
+      'const x = ({ a: 1 }) / 2;',
+      'const f = function() {} / 2;',
+      'const C = class {} / 2;',
+      'const f = () => {} / 2;',
+    ];
+
+    for (const code of divisionCases) {
+      expect(isLikelyComplete('typescript', code), `default: ${code}`).toEqual({
+        ready: true,
+        reason: 'ok',
+      });
+      expect(isLikelyComplete('typescript', code, { allowJsx: true }), `jsx: ${code}`).toEqual({
+        ready: true,
+        reason: 'ok',
+      });
+    }
+
+    expect(
+      isLikelyComplete('typescript', "const ok = a!<b && /'/.test(s);", { allowJsx: true })
+    ).toEqual({
+      ready: true,
+      reason: 'ok',
+    });
+  });
+
+  it('does not match closing tags inside strings, templates, or comments when disambiguating TS casts and generics', () => {
+    const tsCases = [
+      'const a = <string>x;\nconst html = "</string>";',
+      "const a = <string>x;\nconst html = '</string>';",
+      'const a = <string>x;\nconst html = `</string>`;',
+      'const a = <string>x;\n/* </string> */',
+      'const f = <T>(x: T) => x;\n// </T>',
+      'const f = <T>(x: T) => {\n  const s = "</T>";\n  return x;\n};',
+    ];
+
+    for (const code of tsCases) {
+      expect(isLikelyComplete('typescript', code, { allowJsx: true }), code).toEqual({
+        ready: true,
+        reason: 'ok',
+      });
+      const stripped = stripJsCommentsAndStrings(code);
+      expect(stripped, code).not.toContain('</string>');
+      expect(stripped, code).not.toContain('</T>');
+    }
+  });
+
+  it('masks regex literals after comparison <, control-flow ), statement }, and default', () => {
+    const regexCases = [
+      "const ok = a</foo'/.source.length;",
+      "if (ok) /'/.test(s)",
+      "while (ok) /'/.test(s)",
+      "for (let i = 0; i < 1; i++) /'/.test(s)",
+      "if (ok) {} /'/.test(s)",
+      "try {} catch (e) {} /'/.test(s)",
+      "function f() {} /'/.test(s)",
+      "foo()\nfunction f() {}\n/'/.test(s)",
+      "const f = () => {}\n/'/.test(s)",
+      "export default /'/",
+      "if (ok) !/'/.test(s)",
+    ];
+
+    for (const code of regexCases) {
+      expect(isLikelyComplete('javascript', code), `default: ${code}`).toEqual({
+        ready: true,
+        reason: 'ok',
+      });
+      expect(isLikelyComplete('typescript', code, { allowJsx: true }), `jsx: ${code}`).toEqual({
+        ready: true,
+        reason: 'ok',
+      });
+    }
+
+    expect(stripJsCommentsAndStrings('const ok = a</foo/.source.length;')).not.toContain('</foo');
+    expect(stripJsCommentsAndStrings('const ok = a</foo>/.source.length;')).not.toContain('</foo>');
+    expect(stripJsCommentsAndStrings('if (ok) /<>/.test(s);')).not.toContain('<>');
+    expect(stripJsCommentsAndStrings('if (ok) {} /<>/.test(s);')).not.toContain('<>');
+    expect(stripJsCommentsAndStrings('export default /<>/;')).not.toContain('<>');
   });
 });
