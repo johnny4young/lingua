@@ -445,6 +445,8 @@ pub enum Asked {
     Refused,
     /// No server answered.
     Silent,
+    /// Another server answered, so the cancel was not sent.
+    Elsewhere,
     /// It was sent without an answer, so it could still reach the next statement of the session.
     Unconfirmed,
 }
@@ -583,14 +585,14 @@ impl StopGate {
                 state.asking = false;
                 silent = match asked {
                     Asked::Silent | Asked::Unconfirmed => silent + 1,
-                    Asked::Accepted | Asked::Refused => 0,
+                    Asked::Accepted | Asked::Refused | Asked::Elsewhere => 0,
                 };
                 // A statement that ended meanwhile leaves a session in step.
                 let gone = state.reading && (silent == SILENT_LIMIT || started.elapsed() > limit);
                 match asked {
                     Asked::Accepted => state.accepted = true,
-                    Asked::Silent if started.elapsed() < SILENCE => {}
-                    Asked::Refused | Asked::Silent => {
+                    Asked::Silent | Asked::Elsewhere if started.elapsed() < SILENCE => {}
+                    Asked::Refused | Asked::Silent | Asked::Elsewhere => {
                         state.broken |= state.reading && !state.accepted;
                     }
                     Asked::Unconfirmed => state.broken = true,
@@ -1369,6 +1371,34 @@ mod tests {
     }
 
     #[test]
+    fn a_cancel_that_met_another_server_is_tried_again_before_the_session_ends() {
+        for (finds_it, connects) in [(true, 1), (false, 2)] {
+            let (pool, config, script) = setup(true);
+            script.lock().unwrap().obeys = false;
+            script.lock().unwrap().asked = Some(Asked::Elsewhere);
+            let control = Arc::new(RunControl::new("c"));
+            let stop = stop_when_it_hangs(&control, &script);
+            thread::scope(|scope| {
+                let run = scope
+                    .spawn(|| pool.run("c", &config, &control, |c| -> Outcome { Err(c.hang()) }));
+                stop.join().unwrap();
+                while script.lock().unwrap().cancels == 0 {
+                    thread::sleep(Duration::from_millis(2));
+                }
+                if finds_it {
+                    let mut script = script.lock().unwrap();
+                    script.obeys = true;
+                    script.asked = Some(Asked::Accepted);
+                }
+                assert!(run.join().unwrap().is_err());
+            });
+            pool.run("c", &config, &RunControl::new("c"), |_| whole())
+                .unwrap();
+            assert_eq!(script.lock().unwrap().connects, connects);
+        }
+    }
+
+    #[test]
     fn a_long_undo_keeps_its_session_and_gives_later_runs_a_reason() {
         for ends in [true, false] {
             let (pool, config, script) = setup(false);
@@ -1479,6 +1509,7 @@ mod tests {
             (Asked::Silent, true),
             (Asked::Unconfirmed, true),
             (Asked::Refused, false),
+            (Asked::Elsewhere, false),
         ] {
             let (pool, config, script) = setup(false);
             script.lock().unwrap().asked = Some(Asked::Accepted);
