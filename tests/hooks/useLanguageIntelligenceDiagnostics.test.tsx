@@ -1,7 +1,7 @@
 import { act, renderHook } from '@testing-library/react';
 import i18next from 'i18next';
 import { initReactI18next } from 'react-i18next';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import en from '../../src/renderer/i18n/locales/en/common.json';
 import es from '../../src/renderer/i18n/locales/es/common.json';
 import { useLanguageIntelligenceDiagnostics } from '../../src/renderer/hooks/useLanguageIntelligenceDiagnostics';
@@ -23,6 +23,10 @@ describe('useLanguageIntelligenceDiagnostics', () => {
       interpolation: { escapeValue: false },
       react: { useSuspense: false },
     });
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
   });
 
   it('writes Python diagnostics to a dedicated Monaco marker owner', async () => {

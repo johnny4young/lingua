@@ -1,6 +1,6 @@
 import { render, screen, within, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 // Capture downloads instead of exercising the DOM Blob/anchor path.
 const { downloadSpy } = vi.hoisted(() => ({ downloadSpy: vi.fn() }));
@@ -28,6 +28,10 @@ function response(overrides: Partial<SqlResponseV1> = {}): SqlResponseV1 {
     ...overrides,
   };
 }
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
 
 /** The filter bar is session-wide state, so open it only when an earlier test left it closed. */
 async function openFilter(user: ReturnType<typeof userEvent.setup>): Promise<void> {

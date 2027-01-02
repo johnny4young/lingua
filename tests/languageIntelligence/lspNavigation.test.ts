@@ -8,7 +8,7 @@ for (const Adapter of [GoLanguageIntelligenceAdapter, RustLanguageIntelligenceAd
     function setup() {
       let resolve!: (value: Result<unknown>) => void;
       const request = vi.fn(
-        () =>
+        (_method: string, _params?: unknown) =>
           new Promise<Result<unknown>>(r => {
             resolve = r;
           })
