@@ -539,6 +539,7 @@ export function SqlResultPreview({
         <ErrorBand
           status={response.status}
           message={response.errorMessage}
+          databaseBusy={response.errorCode === 'database-busy'}
           {...(response.engine ? { engine: response.engine } : {})}
           // Only the newest run can be matched to the editor text.
           querySource={selectedResponseIndex === 0 ? querySource : undefined}

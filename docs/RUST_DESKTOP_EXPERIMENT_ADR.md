@@ -176,18 +176,52 @@ migration.
   asked secrets move to the Keychain on success, and each saved connection
   reuses one tunnel until `save`, `delete`, or `stop_all`.
 
+- Native embedded DuckDB (`duckdb` v2.0.1 with bundled JSON, Parquet, and ICU
+  extensions) powers both Local SQL (`sql_local.rs`, all `sql-local:*`
+  channels) and file DuckDB connections (`sql_duckdb.rs`, `engine: "duckdb"`),
+  plus cross-source `remote(...)` staging (`sql-db:stage-remote` /
+  `sql-db:cancel-stage-remote`):
+  - Local SQL (`sql-local:status` reports `available: true` with DuckDB
+    version): supports persistent (`lingua-sql.duckdb`) and in-memory engines,
+    multi-connection MVCC workers with lazy Arrow chunk streaming (`stream`/
+    `next`), immediate `InterruptHandle` cancel, binary file registration/read
+    over `__linguaBytes` (`O_NOFOLLOW`, 256 MiB per-file / 1 GiB quota),
+    read-only folder mounting with relative path/glob rewriting and symlink/
+    protected-folder guards, and `enable_external_access=false` +
+    `lock_configuration=true` before any user SQL runs. Registered files and
+    spill live in a folder per process (`sql-local/runs/`), because several
+    instances can share the data folder; a forced restart leaves a statement
+    that ignores cancel to end in the background. Opening the saved database
+    again waits a few seconds for it, then fails with `database-busy`: the
+    renderer shows the error and the next query tries again, instead of falling
+    back to the WASM engine, which would hide the saved tables.
+  - File `.duckdb` connections: `sql-db:test`, streaming `sql-db:execute`/
+    `fetch`/`cancel`, temporary read-write lifts for confirmed writes on
+    read-only connections, `EXPLAIN (FORMAT JSON)` write estimates
+    (none while the editor's session holds a transaction, variables, temporary
+    objects or another schema, which the estimate could not see),
+    `duckdb_*()` catalog introspection, and transactional row edits with
+    optimistic conflict detection under `allowed_paths` +
+    `enable_external_access=false` + `lock_configuration=true`. Every statement
+    runs on its session's own connection; catalog reads, estimates and edits
+    use one of their own, so they leave the editor's transaction and open
+    result alone. A file is open once, in one access mode. A lift, or a
+    connection that needs the other mode, closes the results still open on it
+    and is refused while a session holds a transaction, a changed schema, an
+    attached database or temporary objects, variables or prepared statements.
+    Electron opens the file twice for the other mode, and its lift drops them.
+  - Cross-source `remote(...)` staging (`sql-db:stage-remote`): executes
+    forced read-only subqueries against any saved/ad-hoc connection (including
+    SSH-tunneled servers) and streams NDJSON directly into the Local DuckDB
+    staging folder without crossing renderer IPC.
+
 Known gaps against the Electron app:
 
+- DuckDB values of type `TIMETZ`, `BIT`, `BIGNUM` and large `UHUGEINT` keep
+  their text only as top-level columns of a query, not inside a list or struct
+  or in `RETURNING`, a CTE that writes, or a `PIVOT` without an `IN` list.
 - The preview iframe is blocked on Linux, where the WebView does not report
   which frame sent an IPC message.
-- Local SQL has no native DuckDB engine. `sql-local:status` reports it as
-  unavailable, so the renderer uses DuckDB-WASM, and folder mounts are metadata
-  only.
-- File DuckDB connections can be saved, imported, exported, and tested via
-  file-existence checks only, with OS Keychain credential persistence; the
-  file DuckDB query/introspection/row-edit engine is not wired yet.
-  Cross-source `remote(...)` staging (`sql-db:stage-remote`) is not yet wired
-  for any connection.
 - The SSH alias lookup reads only the `Host` block that names the alias: no
   `Host *` defaults, `ProxyJump`, or `Keyword=value` lines.
 

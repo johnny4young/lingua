@@ -423,6 +423,7 @@ export function SqlWorkspacePanel(_props: SqlWorkspacePanelProps = {}) {
       catalog={explorerCatalog}
       isLoading={activeConnection ? remote.loading : isLoadingTables}
       hasLoaded={catalogLoaded}
+      databaseBusy={localCatalog.databaseBusy}
       onRefresh={() => (activeConnection ? remote.refreshCatalog() : void handleRefreshTables())}
       onOpenTable={(table) => void tables.open(table)}
       openedTableName={tablePreview?.table.name ?? null}

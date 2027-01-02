@@ -2,11 +2,13 @@ import { AlertTriangle } from 'lucide-react';
 import { useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { SqlResponseV1 } from '../../../shared/sqlWorkspace';
+import { sqlDatabaseBusyHint } from '../../runtime/sqlDatabaseBusy';
 import { ExplainErrorButton } from '../AI/ExplainErrorButton';
 
 export function ErrorBand({
   status,
-  message,
+  message: rawMessage,
+  databaseBusy = false,
   querySource,
   onApplyFix,
   engine,
@@ -14,6 +16,7 @@ export function ErrorBand({
   engine?: SqlResponseV1['engine'];
   status: SqlResponseV1['status'];
   message: string | undefined;
+  databaseBusy?: boolean;
   querySource?: string;
   onApplyFix?: (sql: string) => void;
 }) {
@@ -28,9 +31,11 @@ export function ErrorBand({
           : status === 'blocked-target'
             ? 'sqlWorkspace.response.blockedTargetBand'
             : 'sqlWorkspace.response.errorBand';
-  const hintKey =
-    status === 'engine-load-failed'
-      ? 'sqlWorkspace.response.engineLoadFailedHint'
+  const message = databaseBusy ? t('sqlWorkspace.databaseBusy.message') : rawMessage;
+  const hint = databaseBusy
+    ? sqlDatabaseBusyHint(t)
+    : status === 'engine-load-failed'
+      ? t('sqlWorkspace.response.engineLoadFailedHint')
       : null;
   return (
     <div
@@ -52,8 +57,8 @@ export function ErrorBand({
               {message}
             </pre>
           ) : null}
-          {hintKey ? (
-            <p className="mt-1 text-eyebrow text-error-fg">{t(hintKey)}</p>
+          {hint ? (
+            <p className="mt-1 text-eyebrow text-error-fg">{hint}</p>
           ) : null}
           {status === 'sql-error' && message && querySource ? (
             <div className="mt-2">

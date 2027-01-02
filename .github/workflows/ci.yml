@@ -192,7 +192,7 @@ jobs:
   rust-desktop:
     name: Rust Desktop (bridge + fmt + clippy + tests)
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
@@ -205,10 +205,10 @@ jobs:
             pnpm-lock.yaml
             license-server/pnpm-lock.yaml
             update-server/pnpm-lock.yaml
-      - name: Install WebKitGTK and GTK3 system headers
+      - name: Install WebKitGTK, GTK3 system headers, and ccache
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev libjavascriptcoregtk-4.1-dev
+          sudo apt-get install -y --no-install-recommends ccache libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev libjavascriptcoregtk-4.1-dev
       - run: pnpm install --frozen-lockfile
       - name: Ensure Rust stable toolchain (rustfmt + clippy)
         run: |
@@ -217,6 +217,12 @@ jobs:
           rustc --version
           cargo --version
       - name: Rust desktop bridge sync, fmt, clippy, and unit tests
+        env:
+          CC: ccache gcc
+          CXX: ccache g++
+          CCACHE_NOHASHDIR: "true"
+          CCACHE_SLOPPINESS: include_file_mtime,include_file_ctime
+          CCACHE_MAXSIZE: 4G
         run: pnpm run check:rust-desktop
 
   unit:
@@ -501,7 +507,7 @@ jobs:
     name: Desktop bundles (macos-latest)
     if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' }}
     runs-on: ${{ vars.USE_LOCAL_MACOS_RUNNER == 'true' && 'tart-macos-26' || 'macos-latest' }}
-    timeout-minutes: 25
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
@@ -786,7 +792,7 @@ jobs:
     name: Windows platform hardening
     needs: changes
     runs-on: windows-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     # Windows runners count 2x against the Actions budget; skip on push and
     # on PRs that never touch desktop/CLI/shared/Windows-guarded paths.
     if: ${{ !cancelled() && github.event_name == 'pull_request' && (needs.changes.result != 'success' || needs.changes.outputs.windows == 'true') }}

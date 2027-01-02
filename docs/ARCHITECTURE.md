@@ -2195,7 +2195,11 @@ packaged architecture before signing. `duckdbClient`'s production factory asks
 `window.lingua.sqlLocal.status()` and opens `duckdbNativeEngine.ts`, a
 `DuckDbEngineHandle` over the `sql-local:*` channels; a missing binding or a
 failed start falls back to DuckDB-WASM, and the web build never has the
-bridge. Main (`src/main/ipc/sqlLocal.ts`, `src/main/sqlLocal/service.ts`)
+bridge. The Rust shell can also answer `database-busy`, when a stopped
+statement still holds the saved database: that one never falls back, because
+WASM would show an empty database. The run fails with the reason, the Explorer
+shows the database as busy, and the next open that works reloads the catalog.
+Main (`src/main/ipc/sqlLocal.ts`, `src/main/sqlLocal/service.ts`)
 parses every argument, stamps the sending window as owner, decides every path
 under `userData/sql-local` and forks `src/main/sqlLocal/localEntry.ts`
 (bundled to `.vite/build/sqlLocal.js` by `vite.sqllocal.config.mts`) as one

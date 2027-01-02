@@ -439,6 +439,38 @@ pub fn is_write_sql_statement_on(engine: &str, sql: &str) -> bool {
     writes_as_read(engine, sql) || (read != sql && writes_as_read(engine, &read))
 }
 
+/// The code of `sql`, without strings, quoted names and comments, in each way its server may read
+/// it. None when one of those never closes.
+pub(crate) fn sql_code_readings(engine: &str, sql: &str) -> Option<Vec<String>> {
+    let scan = |text: &str, escapes, dash_needs_space, clickhouse| {
+        let dialect = Dialect {
+            escapes,
+            dash_needs_space,
+            clickhouse,
+        };
+        let (code, _, unclosed) = dialect_scan(text, &dialect);
+        (!unclosed).then_some(code)
+    };
+    let mut readings = Vec::new();
+    for text in [sql.to_string(), as_server_reads(sql, engine)] {
+        match engine {
+            "sqlserver" => readings.push(tsql_code(&text)?),
+            "sqlite" | "libsql" | "d1" => readings.push(strip_sqlite_code(&text).0),
+            "mysql" => {
+                for escapes in ["'\"", "'", ""] {
+                    readings.push(scan(&text, escapes, true, false)?);
+                }
+            }
+            "clickhouse" => readings.push(scan(&text, "'\"`", false, true)?),
+            _ => {
+                let (code, _, unclosed) = strip_generic_sql_code(&text);
+                readings.push((!unclosed).then_some(code)?);
+            }
+        }
+    }
+    Some(readings)
+}
+
 /// True for a MySQL statement that may create a session temporary table (or call/execute one).
 pub fn may_create_mysql_temporary_table(sql: &str) -> bool {
     if sql.contains("/*!") || sql.contains("/*M!") {
@@ -2239,6 +2271,7 @@ pub struct RunControl {
     sent: AtomicBool,
     writes: AtomicBool,
     in_parts: AtomicBool,
+    saved_some: AtomicBool,
     settled: Mutex<bool>,
     settled_cv: Condvar,
 }
@@ -2254,6 +2287,7 @@ impl RunControl {
             sent: AtomicBool::new(false),
             writes: AtomicBool::new(false),
             in_parts: AtomicBool::new(false),
+            saved_some: AtomicBool::new(false),
             settled: Mutex::new(false),
             settled_cv: Condvar::new(),
         }
@@ -2350,6 +2384,11 @@ impl RunControl {
         self.writes() && self.in_parts.load(Ordering::SeqCst)
     }
 
+    /// Statements of this script are committed, whatever becomes of the rest.
+    pub(crate) fn note_saved(&self) {
+        self.saved_some.store(true, Ordering::SeqCst);
+    }
+
     pub(crate) fn was_sent(&self) -> bool {
         self.sent.load(Ordering::SeqCst)
     }
@@ -2373,6 +2412,18 @@ impl RunControl {
                     err.message
                 ),
             );
+        }
+        if let Some(stopped) = &stopped
+            && self.saved_some.load(Ordering::SeqCst)
+        {
+            return SqlDriverError {
+                message: format!(
+                    "{}. Statements before it in this script may already be saved.",
+                    stopped.message
+                ),
+                explained: true,
+                ..stopped.clone()
+            };
         }
         stopped.unwrap_or(SqlDriverError {
             cancelled: false,

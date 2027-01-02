@@ -86,6 +86,7 @@ release ships yet.
 
 | Crate | License |
 | --- | --- |
+| `duckdb` | MIT |
 | `ed25519-dalek` | BSD-3-Clause |
 | `encoding_rs` | (Apache-2.0 OR MIT) AND BSD-3-Clause |
 | `fancy-regex` | MIT |

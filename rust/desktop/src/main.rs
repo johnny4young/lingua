@@ -17,10 +17,13 @@ mod project_tests;
 mod protocol;
 mod runners;
 mod secrets_ops;
+mod sql_duckdb;
+mod sql_duckdb_common;
 mod sql_engine;
 mod sql_http;
 mod sql_http_tls;
 mod sql_import;
+mod sql_local;
 mod sql_mssql;
 mod sql_mysql;
 mod sql_ops;
@@ -198,7 +201,9 @@ const SMOKE_PROBE_SCRIPT: &str = r#"
         invalidPopout.ok === false &&
         invalidPopout.reason === 'invalid-utility' &&
         sqlLocalStatus &&
-        sqlLocalStatus.available === false &&
+        sqlLocalStatus.available === true &&
+        typeof sqlLocalStatus.version === 'string' &&
+        sqlLocalStatus.version.length > 0 &&
         sqlCatalog &&
         Array.isArray(sqlCatalog.connections) &&
         sqlCatalog.vault === 'session' &&
@@ -240,6 +245,7 @@ const SMOKE_PROBE_SCRIPT: &str = r#"
             scratchpadCount: scratchpadList ? scratchpadList.packages.length : null,
             invalidPopout,
             sqlLocalAvailable: sqlLocalStatus ? sqlLocalStatus.available : null,
+            sqlLocalVersion: sqlLocalStatus ? sqlLocalStatus.version : null,
             sqlCatalogVault: sqlCatalog ? sqlCatalog.vault : null,
             pyDbgUnapproved,
             consoleErrors: errors,

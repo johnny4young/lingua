@@ -482,6 +482,8 @@ export interface SqlResponseV1 {
    * Absent on `success` (where rows + rowCount carry the signal).
    */
   errorMessage?: string;
+  /** The saved Local database was still held by a stopped statement. */
+  errorCode?: 'database-busy';
   /** Engine that produced the response; absent means Local DuckDB. */
   engine?: SqlEngineKind;
   /** True when the response came from a saved or session connection (including a `.duckdb` file connection). */
@@ -668,6 +670,7 @@ export function parseSqlResponse(value: unknown): SqlResponseV1 | null {
     statementCount: value.statementCount,
     recordedAt: value.recordedAt,
     ...(errorMessage !== undefined ? { errorMessage } : {}),
+    ...(value.errorCode === 'database-busy' ? { errorCode: value.errorCode } : {}),
     ...(isSqlRemoteEngine(value.engine) ? { engine: value.engine } : {}),
     ...(value.fromConnection === true ? { fromConnection: true } : {}),
     ...(phases ? { phases } : {}),

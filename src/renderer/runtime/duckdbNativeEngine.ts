@@ -8,7 +8,7 @@ import type { SqlLocalBridge, SqlLocalErrorCode, SqlLocalReply } from '../../sha
 import type { SqlStorageMode } from '../../shared/sqlWorkspace';
 import type { ArrowTableLike, DuckDbConnection, DuckDbEngineHandle, DuckDbResultStream } from './duckdbClient';
 
-class SqlLocalCallError extends Error {
+export class SqlLocalCallError extends Error {
   constructor(
     message: string,
     readonly code?: SqlLocalErrorCode

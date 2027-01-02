@@ -9,6 +9,8 @@
 import type { PropsWithChildren } from 'react';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import i18next from 'i18next';
+import esLocalEngine from '../../../src/renderer/i18n/locales/es/sqlLocalEngine.json';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import enInstant from '../../../src/renderer/i18n/locales/en/sqlInstant.json';
 import esInstant from '../../../src/renderer/i18n/locales/es/sqlInstant.json';
@@ -25,6 +27,7 @@ import { useSessionStore } from '../../../src/renderer/stores/sessionStore';
 import { useSettingsStore } from '../../../src/renderer/stores/settingsStore';
 import { useUIStore } from '../../../src/renderer/stores/uiStore';
 import { useAnnouncerStore } from '../../../src/renderer/stores/announcerStore';
+import { SqlLocalCallError } from '../../../src/renderer/runtime/duckdbNativeEngine';
 import { createBlankSqlQuery } from '../../../src/shared/sqlWorkspace';
 import {
   __setDuckDbEngineFactoryForTests,
@@ -287,6 +290,49 @@ describe('SqlWorkspacePanel', () => {
     // Mount-time schema probing can also instantiate the engine; the
     // observable contract is that the second user Run succeeds in-place.
     expect(factory.mock.calls.length).toBeGreaterThanOrEqual(2);
+  });
+
+  it.each([
+    {
+      language: 'en',
+      texts: ['A stopped statement', 'turn off "Persist tables across sessions" in Settings', 'choose "Reconnect now"'],
+      storage: 'Saved database busy',
+      connectionHint: 'Check your connection',
+    },
+    {
+      language: 'es',
+      texts: ['Una sentencia detenida', 'desactiva "Conserva las tablas entre sesiones" en Ajustes', 'elige "Reconecta ahora"'],
+      storage: 'Base de datos guardada ocupada',
+      connectionHint: 'Revisa la conexión',
+    },
+  ])('shows a busy saved database as unavailable and loads its tables once it opens ($language)', async ({ language, texts, storage, connectionHint }) => {
+    i18next.addResourceBundle('es', 'common', esLocalEngine, true, false);
+    await i18next.changeLanguage(language);
+    let busy = true;
+    __setDuckDbEngineFactoryForTests(async () => {
+      if (busy) throw new SqlLocalCallError('engine text', 'database-busy');
+      return importEngine([], ['kept']);
+    });
+    const user = userEvent.setup();
+    try {
+      useWorkspaceSqlStore.getState().createQuery(createBlankSqlQuery({ id: 'q', name: 'q', query: 'SELECT 1' }));
+      render(<SqlWorkspacePanel />);
+      await user.click(screen.getByTestId('sql-query-editor-run'));
+      const error = await screen.findByTestId('sql-result-preview-error-engine-load-failed');
+      for (const text of texts) expect(error.textContent).toContain(text);
+      expect(error.textContent).not.toContain(connectionHint);
+      expect(screen.getByTestId('sql-explorer-storage').textContent).toBe(storage);
+      expect(screen.getByTestId('sql-explorer-busy')).toBeTruthy();
+      expect(screen.queryByTestId('sql-explorer-empty')).toBeNull();
+      expect(screen.queryByTestId('sql-explorer-schema')).toBeNull();
+
+      busy = false;
+      await user.click(screen.getByTestId('sql-query-editor-run'));
+      expect((await screen.findByTestId('sql-explorer-table')).getAttribute('data-table-name')).toBe('kept');
+      expect(screen.queryByTestId('sql-explorer-busy')).toBeNull();
+    } finally {
+      await i18next.changeLanguage('en');
+    }
   });
 
   it('renames a saved query via double-click input', async () => {

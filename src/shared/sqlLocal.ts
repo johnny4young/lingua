@@ -47,8 +47,11 @@ export interface SqlLocalStreamOpened {
   columns: SqlColumnMetadata[];
 }
 
-/** `engine-gone` means the engine or its process ended; the next run starts a new one. */
-export type SqlLocalErrorCode = 'engine-gone' | 'unavailable';
+/**
+ * `engine-gone` means the engine or its process ended; the next run starts a new one.
+ * `database-busy` means a stopped statement still holds the saved database; a later open can succeed.
+ */
+export type SqlLocalErrorCode = 'engine-gone' | 'unavailable' | 'database-busy';
 
 export interface SqlLocalError {
   message: string;
