@@ -1,7 +1,7 @@
 import type { PropsWithChildren } from 'react';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { SqlWorkspacePanel } from '../../../src/renderer/components/SqlWorkspace';
+import { SqlWorkspacePanel } from '../../../src/renderer/components/SqlWorkspace/SqlWorkspacePanel';
 import { resetSqlRunStateForTests } from '../../../src/renderer/hooks/useSqlRunner';
 import { __setDuckDbEngineFactoryForTests, type DuckDbEngineHandle } from '../../../src/renderer/runtime/duckdbClient';
 import { useLicenseStore } from '../../../src/renderer/stores/licenseStore';

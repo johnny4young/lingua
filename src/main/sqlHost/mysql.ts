@@ -1,7 +1,7 @@
 /** MySQL and MariaDB through `mysql2`: one streamed query, paused between pages. */
 
 import type { Duplex } from 'node:stream';
-import { readFileSync } from 'node:fs';
+import { readTlsKeyMaterial } from './tls';
 import net from 'node:net';
 import mysql from 'mysql2';
 import type { Connection, ConnectionOptions, FieldPacket, Query } from 'mysql2';
@@ -49,11 +49,7 @@ function columnType(field: FieldPacket): string {
 function sslOptions(config: HostSessionConfig): ConnectionOptions['ssl'] {
   const ssl = config.ssl ?? { mode: 'verify-full' as const };
   if (ssl.mode === 'disable') return undefined;
-  const files = {
-    ...(ssl.caPath ? { ca: readFileSync(ssl.caPath) } : {}),
-    ...(ssl.certPath ? { cert: readFileSync(ssl.certPath) } : {}),
-    ...(ssl.keyPath ? { key: readFileSync(ssl.keyPath) } : {}),
-  };
+  const files = readTlsKeyMaterial(ssl);
   if (ssl.mode === 'prefer' || ssl.mode === 'require') return { ...files, rejectUnauthorized: false };
   return { ...files, rejectUnauthorized: true, verifyIdentity: ssl.mode === 'verify-full' };
 }

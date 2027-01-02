@@ -14,7 +14,7 @@ import esLocalEngine from '../../../src/renderer/i18n/locales/es/sqlLocalEngine.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import enInstant from '../../../src/renderer/i18n/locales/en/sqlInstant.json';
 import esInstant from '../../../src/renderer/i18n/locales/es/sqlInstant.json';
-import { SqlWorkspacePanel } from '../../../src/renderer/components/SqlWorkspace';
+import { SqlWorkspacePanel } from '../../../src/renderer/components/SqlWorkspace/SqlWorkspacePanel';
 import { resetSqlRunStateForTests } from '../../../src/renderer/hooks/useSqlRunner';
 import { useExecutionHistoryStore } from '../../../src/renderer/stores/executionHistoryStore';
 import {
