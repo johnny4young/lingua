@@ -89,7 +89,10 @@ zone, while WASM derives a fixed offset from the clock.
 
 **WASM stays.** The web build always runs WASM. On desktop, the option
 `sqlWorkspaceLocalEngine` chooses; `native` falls back to WASM when the
-build has no binding or the engine does not start, and Settings says so.
+build has no binding or the engine does not start, and Settings says so. The
+exception is `database-busy`, when a stopped statement still holds the saved
+database: falling back would hide the saved tables, so the run fails with the
+reason and the next one tries again.
 
 **Extensions.** The native library compiles in JSON, ICU and Parquet, the
 three extensions Lingua vendors for WASM, so neither engine ever reaches

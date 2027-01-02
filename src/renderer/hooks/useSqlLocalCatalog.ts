@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useTranslation } from 'react-i18next';
 import { buildSampleTable } from '../../shared/sqlSampleTable';
 import type { SqlLocalMountedFolder } from '../../shared/sqlLocal';
@@ -11,7 +11,9 @@ import {
   getDuckDbEngine,
   getResolvedSqlStorageMode,
   getResolvedSqlStorageRequestMode,
+  isSavedDatabaseBusy,
   restartDuckDbEngine,
+  subscribeResolvedLocalEngine,
   type DuckDbEngineHandle,
 } from '../runtime/duckdbClient';
 import { loadSqlCatalog } from '../runtime/sqlExplorerCatalog';
@@ -58,6 +60,8 @@ export function useSqlLocalCatalog({
   const [mountedFolder, setMountedFolder] = useState<SqlLocalMountedFolder | null>(null);
   const [isMountingFolder, setIsMountingFolder] = useState(false);
   const refreshTablesRef = useRef<() => void>(() => {});
+  const databaseBusy = useSyncExternalStore(subscribeResolvedLocalEngine, isSavedDatabaseBusy, () => false);
+  const wasBusyRef = useRef(false);
 
   const schemaTables = useMemo<SqlSchemaTable[]>(
     () =>
@@ -127,6 +131,12 @@ export function useSqlLocalCatalog({
       void handleRefreshTables();
     };
   }, [handleRefreshTables, onInvalidateForeignKeys]);
+
+  // Any run can be the one that opens the saved database, and a plain SELECT reloads nothing.
+  useEffect(() => {
+    if (wasBusyRef.current && !databaseBusy) refreshTablesRef.current();
+    wasBusyRef.current = databaseBusy;
+  }, [databaseBusy]);
 
   const handleTrySample = useCallback(async () => {
     setIsCreatingSample(true);
@@ -313,6 +323,7 @@ export function useSqlLocalCatalog({
     replaceableTableNames,
     isLoadingTables,
     catalogLoaded,
+    databaseBusy,
     isCreatingSample,
     folderMount,
     refreshTablesRef,

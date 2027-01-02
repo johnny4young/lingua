@@ -25,7 +25,7 @@ use crate::ipc::generate_uuid_v4;
 use crate::sql_duckdb_common::{
     ResultStatement, StreamPull, batch_row_to_json_untruncated, creates_temporary, duckdb_literal,
     duckdb_path_str, finish_within, leading_word, returns_no_rows, scrub_duckdb_error, serve_rows,
-    split_sql_statements,
+    spawn_sql_thread, split_sql_statements,
 };
 use crate::sql_engine::{
     MAX_INTROSPECT_COLUMNS, MAX_INTROSPECT_OBJECTS, RowEditFailure, RowEditStatement, RunControl,
@@ -44,9 +44,7 @@ const PREEMPTED_MESSAGE: &str =
 
 /// How a connection finds the tables a statement names.
 const NAME_CONTEXT_SQL: &str = "SELECT current_database() AS db, current_schema() AS schema, \
-    current_setting('search_path') AS path, \
-    EXISTS (SELECT 1 FROM duckdb_tables() WHERE temporary) \
-    OR EXISTS (SELECT 1 FROM duckdb_views() WHERE temporary AND NOT internal) AS temp";
+    current_setting('search_path') AS path";
 /// Whether closing a connection loses something the person made. PIVOT leaves its own types
 /// behind, and this query is one of the prepared statements.
 const HOLDS_OBJECTS_SQL: &str = "SELECT current_schema() <> 'main' \
@@ -356,7 +354,7 @@ impl FileSession {
         let closer = pull_tx.clone();
         let waiting = Arc::new(());
         let caller = Arc::downgrade(&waiting);
-        thread::spawn(move || {
+        spawn_sql_thread(move || {
             let guard = loop {
                 if !session.close_result(|| caller.strong_count() > 0) {
                     return;
@@ -850,8 +848,10 @@ impl DuckdbFilePool {
         read_only: bool,
         sql: &str,
     ) -> Result<Option<u64>, SqlDriverError> {
-        // Only the editor's own connection knows the value, and a wrong estimate is worse than none.
-        if sql.to_ascii_lowercase().contains("getvariable") {
+        // Only the editor's own connection sees its uncommitted rows, variables and temporary
+        // objects, and a wrong estimate is worse than none.
+        let editor = self.sessions().get(conn_id).cloned();
+        if editor.as_ref().is_some_and(|session| session.holds_work()) {
             return Ok(None);
         }
         let real = canonical_file_key(path);
@@ -862,9 +862,8 @@ impl DuckdbFilePool {
             Need::Mode(false)
         };
         let open = self.beside_editor(conn_id, &real, need, &within(Instant::now() + FILE_WAIT))?;
-        let editor = self.sessions().get(conn_id).cloned();
         let editor_names = editor.and_then(|session| session.state().names.clone());
-        // The same name can be another table for the editor; no estimate beats a wrong one.
+        // After USE the same name can be another table.
         if let Some(names) = editor_names
             && query_objects(&open.conn, NAME_CONTEXT_SQL, &[])?.first() != Some(&names)
         {
@@ -2269,24 +2268,66 @@ mod tests {
     }
 
     #[test]
-    fn an_estimate_depends_only_on_how_names_resolve() {
+    fn an_estimate_is_hidden_whenever_the_editor_sees_something_else() {
         let (root, db_path) = seeded_db(
             "duckdb-estimate",
-            "CREATE TABLE t AS SELECT i AS n FROM range(50) r(i); CREATE SCHEMA sales;",
+            "CREATE TABLE t AS SELECT i AS n FROM range(50) r(i); CREATE SCHEMA sales; \
+             CREATE MACRO cutoff() AS coalesce(getvariable('cutoff'), 1000); \
+             CREATE MACRO picks() AS TABLE SELECT 1 AS n;",
         );
         let pool = DuckdbFilePool::default();
         let run = |sql: &str| run_as(&pool, "c1", &db_path, false, sql).unwrap();
         let estimate = |sql: &str| pool.estimate_rows("c1", &db_path, false, sql).unwrap();
-        run("PREPARE p AS SELECT 1; SET VARIABLE cutoff = 10; CREATE TEMP MACRO f(x) AS x");
+        run("FROM t");
         assert_eq!(estimate("DELETE FROM t"), Some(50));
-        assert_eq!(
-            estimate("DELETE FROM t WHERE n < getvariable('cutoff')"),
-            None
-        );
+        let mut shown = Vec::new();
+        for (change, sql, undo) in [
+            (
+                "SET VARIABLE cutoff = 1",
+                "DELETE FROM t WHERE n < cutoff()",
+                "RESET VARIABLE cutoff",
+            ),
+            (
+                "CREATE TEMP MACRO picks() AS TABLE SELECT n FROM t",
+                "DELETE FROM t WHERE n IN (SELECT n FROM picks())",
+                "DROP MACRO TABLE temp.picks",
+            ),
+            (
+                "BEGIN; INSERT INTO t FROM range(1000)",
+                "DELETE FROM t",
+                "ROLLBACK",
+            ),
+            (
+                "CREATE TEMP TABLE t AS SELECT 1 AS n",
+                "DELETE FROM t",
+                "DROP TABLE temp.t",
+            ),
+        ] {
+            run(change);
+            shown.extend(estimate(sql).map(|rows| (change, rows)));
+            run(undo);
+            assert_eq!(estimate("DELETE FROM t"), Some(50), "{undo}");
+        }
+        assert_eq!(shown, []);
         run("USE sales");
         assert_eq!(estimate("DELETE FROM t"), None);
-        run("USE main; CREATE TEMP TABLE t AS SELECT 1 AS n");
-        assert_eq!(estimate("DELETE FROM t"), None);
+        pool.stop_all();
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_long_query_keeps_its_text_and_never_overflows_a_stack() {
+        let (root, db_path) = seeded_db(
+            "duckdb-long",
+            "CREATE TABLE t AS SELECT '01'::BIT AS flags;",
+        );
+        let pool = DuckdbFilePool::default();
+        let chain = format!("SELECT flags, {} AS s FROM t", ["'a'"; 150].join(" || "));
+        let nested = format!("FROM {}t{}", "(FROM ".repeat(500), ")".repeat(500));
+        for sql in [chain, nested] {
+            let rows = run_as(&pool, "c1", &db_path, false, &sql).unwrap();
+            assert_eq!(rows[0]["flags"], "01", "{}", &sql[..40]);
+        }
         pool.stop_all();
         let _ = fs::remove_dir_all(&root);
     }
@@ -2306,10 +2347,16 @@ mod tests {
         run("CREATE TEMP TABLE mine AS SELECT 1 AS pivot_id, '11'::BIT AS flags");
         // Raw bytes, because neither can be a subquery.
         run("WITH d AS (INSERT INTO mine VALUES (2, '1'::BIT) RETURNING flags) FROM d");
-        run("INSERT INTO mine VALUES (3, '1'::BIT) RETURNING flags");
+        run("WITH d AS (SELECT 3 AS n) INSERT INTO mine SELECT n, '1'::BIT FROM d RETURNING flags");
+        run("WITH d AS (UPDATE mine SET pivot_id = pivot_id RETURNING flags) FROM d");
         for (sql, text) in [
             ("SELECT pivot_id, flags AS f FROM t", "01"),
             ("SELECT t.update, flags AS f FROM t", "01"),
+            ("SELECT max(update) AS m, first(flags) AS f FROM t", "01"),
+            (
+                "(SELECT flags AS f FROM t) UNION (SELECT flags FROM t)",
+                "01",
+            ),
             ("SELECT flags AS f FROM mine WHERE pivot_id = 1", "11"),
             (
                 "SELECT \"1\" AS f FROM (PIVOT t ON pivot_id IN (1) USING first(flags))",
@@ -2324,6 +2371,7 @@ mod tests {
         );
         // A PIVOT without IN looks its values up first, so it cannot be a subquery either.
         run("PIVOT t ON pivot_id USING first(flags)");
+        run("FROM (PIVOT t ON pivot_id USING first(flags)) WHERE 1 IN (1)");
         assert_eq!(run("SELECT count(*)::INTEGER AS n FROM mine")[0]["n"], 3);
         run("ROLLBACK");
         pool.stop_all();

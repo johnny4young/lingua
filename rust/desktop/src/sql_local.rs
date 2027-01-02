@@ -26,7 +26,7 @@ use crate::secrets_ops::lock_across_instances;
 use crate::sql_duckdb_common::{
     ResultStatement, StreamPull, batch_row_to_json, duckdb_literal, duckdb_path_str, finish_within,
     is_sql_local_file_name, is_sql_local_id, prepare_mounted_local_sql, run_prefix_statements,
-    scrub_duckdb_error, serve_stream,
+    scrub_duckdb_error, serve_stream, spawn_sql_thread,
 };
 use crate::sql_engine::{MAX_RESULT_PREVIEW_BYTES, MAX_RESULT_ROWS};
 use crate::sql_postgres::base64_decode;
@@ -41,7 +41,8 @@ const MAX_MOUNTED_SCAN_ENTRIES: usize = 50_000;
 const ENGINE_GONE_MESSAGE: &str = "The Local SQL engine stopped.";
 /// How long a close waits for a statement that ignores its interrupt.
 const CLOSE_WAIT: Duration = Duration::from_secs(3);
-const DATABASE_BUSY_MESSAGE: &str = "A stopped statement still has the saved SQL database open. Try again in a moment, turn off table persistence in Settings, or restart Lingua.";
+const DATABASE_BUSY_MESSAGE: &str =
+    "A stopped statement still has the saved SQL database open. Try again in a moment.";
 const RESULT_CLOSED_MESSAGE: &str = "The SQL result was closed.";
 
 static DUCKDB_VERSION: OnceLock<String> = OnceLock::new();
@@ -99,7 +100,7 @@ impl LocalConnHandle {
         let (cmd_tx, cmd_rx) = mpsc::channel::<WorkerCmd>();
         let strip_dirs = engine.strip_dirs.clone();
         let database = Arc::clone(&engine.database);
-        let worker = thread::spawn(move || {
+        let worker = spawn_sql_thread(move || {
             connection_worker_loop(conn, cmd_rx, &strip_dirs);
             drop(database);
         });

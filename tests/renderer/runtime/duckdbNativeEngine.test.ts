@@ -141,10 +141,9 @@ describe('native engine errors and clears', () => {
 
   it('reports a saved database that is still busy instead of opening an empty one, and retries', async () => {
     const original = (window as { lingua?: unknown }).lingua;
-    const message = 'A stopped statement still has the saved SQL database open.';
     const open = vi
       .fn<SqlLocalBridge['open']>()
-      .mockResolvedValueOnce({ ok: false, error: { message, code: 'database-busy' } })
+      .mockResolvedValueOnce({ ok: false, error: { message: 'engine text', code: 'database-busy' } })
       .mockImplementation(() => ok({ engineId: 'e1', storageMode: 'opfs', version: 'v1.4.3', filesDir: '/data/files/1' }));
     Object.defineProperty(window, 'lingua', { configurable: true, value: { sqlLocal: bridge({ open }) } });
     const previousEngine = useSettingsStore.getState().sqlWorkspaceLocalEngine;
@@ -152,7 +151,12 @@ describe('native engine errors and clears', () => {
     configureDuckDbPersistence(true);
     try {
       await restartDuckDbEngine();
-      expect(await executeQuery('SELECT n FROM t')).toMatchObject({ status: 'engine-load-failed', errorMessage: message });
+      expect(await executeQuery('SELECT n FROM t')).toMatchObject({
+        status: 'engine-load-failed',
+        errorCode: 'database-busy',
+        errorMessage:
+          'A stopped statement still has the saved SQL database open. Run the query again in a moment. If it stays busy, turn off "Persist tables across sessions" in Settings and choose "Reconnect now", or restart Lingua.',
+      });
       expect(getResolvedLocalEngine()?.engine).not.toBe('wasm');
       expect(await executeQuery('SELECT n FROM t')).toMatchObject({ status: 'success', rowCount: 2 });
       expect(getResolvedLocalEngine()?.engine).toBe('native');

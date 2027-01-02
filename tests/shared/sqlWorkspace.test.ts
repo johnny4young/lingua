@@ -177,6 +177,11 @@ describe('sqlPhaseTimings', () => {
 });
 
 describe('parseSqlResponse', () => {
+  it('keeps the busy database code and drops an unknown one', () => {
+    expect(parseSqlResponse({ ...validResponse(), errorCode: 'database-busy' })?.errorCode).toBe('database-busy');
+    expect(parseSqlResponse({ ...validResponse(), errorCode: 'other' })).not.toHaveProperty('errorCode');
+  });
+
   it('keeps measured phases and drops malformed ones', () => {
     expect(parseSqlResponse({ ...validResponse(), phases: { plan: 2, execute: 31, fetch: 5 } })?.phases).toEqual({ plan: 2, execute: 31, fetch: 5 });
     expect(parseSqlResponse({ ...validResponse(), phases: { execute: '31', fetch: 5 } })).not.toHaveProperty('phases');

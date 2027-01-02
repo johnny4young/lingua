@@ -89,6 +89,7 @@ import {
   type ImportResult,
 } from './duckdbImport';
 export { DuckDbEngineLoadError };
+import { isDatabaseBusyError, sqlDatabaseBusyText } from './sqlDatabaseBusy';
 import '../i18n/sqlLocalEngineCatalog';
 
 export {
@@ -134,6 +135,8 @@ export interface DuckDbExecuteOutcome {
   cursor?: SqlResultCursor;
   statementCount: number;
   errorMessage?: string;
+  /** Set when a stopped statement still holds the saved database; a later run can succeed. */
+  errorCode?: 'database-busy';
   /** True when the result includes rows from an external/file database connection (`remote(...)` or connection run). */
   fromConnection?: true;
 }
@@ -219,7 +222,19 @@ let activeFactory: DuckDbEngineFactory | null = null;
 let engineLifecycle = createEngineLifecycle();
 
 function createEngineLifecycle(): DuckDbEngineLifecycle<DuckDbEngineHandle> {
-  return new DuckDbEngineLifecycle(() => (activeFactory ?? productionEngineFactory)());
+  return new DuckDbEngineLifecycle(startEngine);
+}
+
+async function startEngine(): Promise<DuckDbEngineHandle> {
+  try {
+    const engine = await (activeFactory ?? productionEngineFactory)();
+    setSavedDatabaseBusy(false);
+    return engine;
+  } catch (error) {
+    if (!isDatabaseBusyError(error)) throw error;
+    setSavedDatabaseBusy(true);
+    throw new SqlLocalCallError(sqlDatabaseBusyText(), 'database-busy');
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -254,6 +269,20 @@ const resolvedLocalEngineListeners = new Set<() => void>();
 function setResolvedLocalEngine(next: ResolvedLocalEngine | null): void {
   resolvedLocalEngine = next;
   for (const listener of resolvedLocalEngineListeners) listener();
+}
+
+/** The last open found the saved database still held by a stopped statement. */
+let savedDatabaseBusy = false;
+
+function setSavedDatabaseBusy(busy: boolean): void {
+  if (savedDatabaseBusy === busy) return;
+  savedDatabaseBusy = busy;
+  for (const listener of resolvedLocalEngineListeners) listener();
+}
+
+/** Changes notify `subscribeResolvedLocalEngine`; it clears once an engine opens. */
+export function isSavedDatabaseBusy(): boolean {
+  return savedDatabaseBusy;
 }
 
 export function getResolvedLocalEngine(): ResolvedLocalEngine | null {
@@ -481,6 +510,7 @@ export function __setDuckDbEngineFactoryForTests(
   resolvedStorageMode = 'memory';
   resolvedStorageRequestedMode = 'memory';
   setResolvedLocalEngine(null);
+  setSavedDatabaseBusy(false);
   desiredPersistence = false;
 }
 
@@ -524,7 +554,7 @@ async function productionEngineFactory(): Promise<DuckDbEngineHandle> {
       setResolvedLocalEngine({ engine: 'wasm', fallback: 'unavailable' });
     } catch (error) {
       // The saved tables are still there; WASM would show an empty database instead.
-      if (error instanceof SqlLocalCallError && error.code === 'database-busy') throw error;
+      if (isDatabaseBusyError(error)) throw error;
       setResolvedLocalEngine({ engine: 'wasm', fallback: 'failed', reason: error instanceof Error ? error.message : String(error) });
     }
   } else {
@@ -769,7 +799,12 @@ async function openConnection(
   try {
     engine = await getDuckDbEngine();
   } catch (err) {
-    return { failure: emptyOutcome('engine-load-failed', start, 0, errorMessageForUser(err, 'unknown')) };
+    return {
+      failure: {
+        ...emptyOutcome('engine-load-failed', start, 0, errorMessageForUser(err, 'unknown')),
+        ...(isDatabaseBusyError(err) ? { errorCode: 'database-busy' } : {}),
+      },
+    };
   }
   try {
     return { connection: await engine.connect() };

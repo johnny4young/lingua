@@ -196,7 +196,9 @@ migration.
     back to the WASM engine, which would hide the saved tables.
   - File `.duckdb` connections: `sql-db:test`, streaming `sql-db:execute`/
     `fetch`/`cancel`, temporary read-write lifts for confirmed writes on
-    read-only connections, `EXPLAIN (FORMAT JSON)` write estimates,
+    read-only connections, `EXPLAIN (FORMAT JSON)` write estimates
+    (none while the editor's session holds a transaction, variables, temporary
+    objects or another schema, which the estimate could not see),
     `duckdb_*()` catalog introspection, and transactional row edits with
     optimistic conflict detection under `allowed_paths` +
     `enable_external_access=false` + `lock_configuration=true`. Every statement

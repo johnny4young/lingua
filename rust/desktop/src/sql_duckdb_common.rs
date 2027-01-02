@@ -979,6 +979,15 @@ pub fn split_sql_statements(sql: &str) -> Vec<&str> {
     out
 }
 
+/// Starts a thread that runs SQL. DuckDB parses and plans on the caller's stack, and a long query
+/// overflows the default 2 MiB, which would end the whole app.
+pub fn spawn_sql_thread(work: impl FnOnce() + Send + 'static) -> thread::JoinHandle<()> {
+    thread::Builder::new()
+        .stack_size(16 << 20)
+        .spawn(work)
+        .expect("SQL thread")
+}
+
 /// Runs `work` on its own thread and waits for it at most `limit`; it goes on in the background.
 pub fn finish_within(limit: Duration, work: impl FnOnce() + Send + 'static) {
     let (done_tx, done_rx) = mpsc::channel();
@@ -1053,7 +1062,7 @@ impl<'conn> ResultStatement<'conn> {
         sql: &str,
         lossy: &[Option<&'static str>],
     ) -> Option<Statement<'conn>> {
-        if !is_subquery(conn, sql) {
+        if !is_subquery(sql) {
             return None;
         }
         let titles: Vec<String> = conn
@@ -1107,30 +1116,42 @@ pub fn leading_word(sql: &str) -> Option<String> {
         .map(|tok| tok.value)
 }
 
-/// True when DuckDB takes `sql` as a subquery. Its own parser answers, without running anything or
-/// ending the open transaction. A PIVOT that has to look up its values first is not one.
-fn is_subquery(conn: &Connection, sql: &str) -> bool {
-    conn.query_row("SELECT json_serialize_sql(?)::VARCHAR", [sql], |row| {
-        row.get::<_, String>(0)
-    })
-    .ok()
-    .and_then(|tree| serde_json::from_str::<Value>(&tree).ok())
-    .is_some_and(|tree| tree["error"] == false && !changes_data(&tree))
-}
-
-/// True when a parsed query has a CTE that writes, which DuckDB takes only at the top level.
-fn changes_data(tree: &Value) -> bool {
-    match tree {
-        Value::Object(fields) => {
-            fields
-                .get("type")
-                .and_then(Value::as_str)
-                .is_some_and(|t| t.ends_with("_QUERY_NODE"))
-                || fields.values().any(changes_data)
-        }
-        Value::Array(items) => items.iter().any(changes_data),
-        _ => false,
-    }
+/// True when DuckDB takes `sql`, which it has already prepared, as a subquery. Read from the
+/// words: a refusal would abort the open transaction, and DuckDB's own syntax tree of a long query
+/// overflows its worker threads. In doubt the answer is no, which only leaves the raw values.
+fn is_subquery(sql: &str) -> bool {
+    const LEADS: &[&str] = &[
+        "SELECT", "WITH", "FROM", "VALUES", "TABLE", "PIVOT", "UNPIVOT",
+    ];
+    let tokens = tokenize_sql(sql);
+    let is = |at: usize, kind: TokKind, values: &[&str]| {
+        tokens
+            .get(at)
+            .is_some_and(|tok| tok.kind == kind && values.contains(&tok.value.as_str()))
+    };
+    let named = |at: usize| {
+        tokens
+            .get(at)
+            .is_some_and(|tok| matches!(tok.kind, TokKind::Word | TokKind::Ident))
+    };
+    let Some(lead) = (0..tokens.len()).find(|&at| !is(at, TokKind::Symbol, &["("])) else {
+        return false;
+    };
+    is(lead, TokKind::Word, LEADS)
+        && !(1..tokens.len()).any(|at| {
+            // A CTE that writes, or a write after WITH. Both follow a parenthesis.
+            is(at - 1, TokKind::Symbol, &["(", ")"])
+                && (is(at, TokKind::Word, &["INSERT", "MERGE"])
+                    && is(at + 1, TokKind::Word, &["INTO", "OR"])
+                    || is(at, TokKind::Word, &["DELETE"]) && is(at + 1, TokKind::Word, &["FROM"])
+                    || is(at, TokKind::Word, &["UPDATE"]) && named(at + 1)
+                    || is(at, TokKind::Word, &["COPY"])
+                        && (named(at + 1) || is(at + 1, TokKind::Symbol, &["("])))
+        })
+        // Without IN, a PIVOT looks its values up first, in a statement of its own.
+        && (0..tokens.len())
+            .filter(|&at| is(at, TokKind::Word, &["PIVOT", "PIVOT_WIDER"]))
+            .all(|at| (at + 1..tokens.len()).any(|next| is(next, TokKind::Word, &["IN"])))
 }
 
 /// True for CREATE [OR REPLACE] TEMP ...

@@ -6,5 +6,9 @@
   "settings.editor.sqlWorkspace.localEngine.option.native": "Native",
   "settings.editor.sqlWorkspace.localEngine.option.wasm": "WebAssembly",
   "settings.editor.sqlWorkspace.localEngine.fallback": "The native engine is not available, so Local SQL runs on WebAssembly.",
-  "sqlWorkspace.nativeEngine.settingFixed": "The native engine keeps DuckDB's {{name}} setting fixed. Choose WebAssembly as the Local engine in Settings to change it."
+  "sqlWorkspace.nativeEngine.settingFixed": "The native engine keeps DuckDB's {{name}} setting fixed. Choose WebAssembly as the Local engine in Settings to change it.",
+  "sqlWorkspace.databaseBusy.message": "A stopped statement still has the saved SQL database open.",
+  "sqlWorkspace.databaseBusy.hint": "Run the query again in a moment. If it stays busy, turn off \"{{persist}}\" in Settings and choose \"{{reconnect}}\", or restart Lingua.",
+  "sqlWorkspace.databaseBusy.storage": "Saved database busy",
+  "sqlWorkspace.databaseBusy.explorer": "Your saved tables will show here once the database opens."
 }

@@ -6,5 +6,9 @@
   "settings.editor.sqlWorkspace.localEngine.option.native": "Nativo",
   "settings.editor.sqlWorkspace.localEngine.option.wasm": "WebAssembly",
   "settings.editor.sqlWorkspace.localEngine.fallback": "El motor nativo no está disponible, así que SQL local usa WebAssembly.",
-  "sqlWorkspace.nativeEngine.settingFixed": "El motor nativo mantiene fijo el ajuste {{name}} de DuckDB. Elige WebAssembly como motor local en Ajustes para cambiarlo."
+  "sqlWorkspace.nativeEngine.settingFixed": "El motor nativo mantiene fijo el ajuste {{name}} de DuckDB. Elige WebAssembly como motor local en Ajustes para cambiarlo.",
+  "sqlWorkspace.databaseBusy.message": "Una sentencia detenida todavía tiene abierta la base de datos SQL guardada.",
+  "sqlWorkspace.databaseBusy.hint": "Ejecuta la consulta otra vez en un momento. Si sigue ocupada, desactiva \"{{persist}}\" en Ajustes y elige \"{{reconnect}}\", o reinicia Lingua.",
+  "sqlWorkspace.databaseBusy.storage": "Base de datos guardada ocupada",
+  "sqlWorkspace.databaseBusy.explorer": "Tus tablas guardadas aparecerán aquí cuando se abra la base de datos."
 }

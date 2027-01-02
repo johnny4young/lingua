@@ -43,6 +43,8 @@ export interface SqlExplorerProps {
   isLoading: boolean;
   /** False until the first catalog read settles, so the empty state does not flash. */
   hasLoaded?: boolean;
+  /** The saved database could not be opened yet, so its tables are unknown, not missing. */
+  databaseBusy?: boolean;
   onRefresh: () => void;
   onOpenTable: (table: SqlSchemaTable) => void;
   /** The table whose rows the results area shows, if any. */
@@ -81,6 +83,7 @@ export function SqlExplorer({
   catalog,
   isLoading,
   hasLoaded = true,
+  databaseBusy = false,
   onRefresh,
   onOpenTable,
   openedTableName = null,
@@ -170,8 +173,9 @@ export function SqlExplorer({
       return next;
     });
 
-  const storageLabelKey =
-    storageMode === 'opfs'
+  const storageLabelKey = databaseBusy
+    ? 'sqlWorkspace.databaseBusy.storage'
+    : storageMode === 'opfs'
       ? 'sqlWorkspace.storage.persistent'
       : persistRequested
         ? 'sqlWorkspace.storage.unavailable'
@@ -552,7 +556,7 @@ export function SqlExplorer({
                       className="truncate text-fg-subtle"
                     >
                       {t(storageLabelKey)}
-                      {storageMode === 'opfs' && storageUsageLabel ? ` · ${storageUsageLabel}` : ''}
+                      {!databaseBusy && storageMode === 'opfs' && storageUsageLabel ? ` · ${storageUsageLabel}` : ''}
                     </span>
                   </>
                 }
@@ -582,7 +586,7 @@ export function SqlExplorer({
                   </p>
                 </div>
               ) : null}
-              {isOpen('local') ? (
+              {isOpen('local') && !databaseBusy ? (
                 <ul role="list">
                   {schemas.map(schema => {
                     const schemaKey = `schema:${schema.name}`;
@@ -676,7 +680,15 @@ export function SqlExplorer({
                   ) : null}
                 </ul>
               ) : null}
-              {!hasUserObjects && !filtering && !isLoading && hasLoaded ? (
+              {databaseBusy ? (
+                <p
+                  data-testid="sql-explorer-busy"
+                  className="px-2.5 py-2 text-caption leading-relaxed text-fg-subtle"
+                >
+                  {t('sqlWorkspace.databaseBusy.explorer')}
+                </p>
+              ) : null}
+              {!hasUserObjects && !filtering && !isLoading && hasLoaded && !databaseBusy ? (
                 <div
                   data-testid="sql-explorer-empty"
                   className="px-2.5 py-2 text-caption leading-relaxed text-fg-subtle"
@@ -694,7 +706,7 @@ export function SqlExplorer({
                   </button>
                 </div>
               ) : null}
-              {filtering && !hasUserObjects && systemViews.length === 0 ? (
+              {filtering && !hasUserObjects && systemViews.length === 0 && !databaseBusy ? (
                 <p
                   data-testid="sql-explorer-no-match"
                   className="px-2.5 py-2 text-caption text-fg-subtle"
