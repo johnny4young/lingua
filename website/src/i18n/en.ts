@@ -1,4 +1,5 @@
 import { proOffer, type ProOffer } from '../data/proPricing.ts';
+import { teamPlan, type TeamPlan } from '../data/teamPricing.ts';
 import type { ShowcaseThemeId } from '../lib/showcaseThemes.ts';
 
 /** Pro copy that changes when the Early Adopter offer ends. */
@@ -39,7 +40,21 @@ export function proOfferCopy(offer: ProOffer) {
   };
 }
 
+/** Team copy that scales with POLAR_TEAM_DEVICE_LIMIT. */
+export function teamPlanCopy(plan: TeamPlan) {
+  return {
+    teaserDesc: `Subscription (not perpetual) with one shared team key (${plan.devicesPerSeat} devices per seat) and invoicing.`,
+    tableFeatures: [
+      'Everything in Monthly',
+      `One shared team key (${plan.devicesPerSeat} devices per seat)`,
+      'Active while subscribed — cancel anytime (not perpetual)',
+      'Invoicing',
+    ],
+  };
+}
+
 const proCopy = proOfferCopy(proOffer());
+const teamCopy = teamPlanCopy(teamPlan());
 
 export const en = {
   common: {
@@ -421,7 +436,7 @@ export const en = {
           name: 'Team',
           price: '$7 / seat / mo',
           tag: 'Per seat',
-          desc: 'Team seats, invoicing, and organization-friendly license handling.',
+          desc: teamCopy.teaserDesc,
         },
       ],
     },
@@ -443,7 +458,7 @@ export const en = {
       `Free, Monthly at $5/mo, ${proCopy.seoPro}, and Team at $7/seat/mo. Offline-verified license keys. Free paid access for verified students and educators.`,
     eyebrow: 'Pricing',
     heading: 'Four tiers. Pay only for what you need.',
-    lede: `Monthly is a $5/month subscription. ${proCopy.ledePro} renew only if you want later releases. Team is $7/seat/month with invoicing. Free covers three-tab scratchpads forever. License keys verify offline.`,
+    lede: `Monthly is a $5/month subscription. ${proCopy.ledePro} renew only if you want later releases. Team is a $7/seat/month subscription with one shared team key and invoicing. Free covers three-tab scratchpads forever. License keys verify offline.`,
     trialCallout: {
       text: 'First time? Try Pro free for 14 days — no credit card.',
       linkText: 'How to start →',
@@ -517,8 +532,8 @@ export const en = {
           name: 'Team',
           price: '$7',
           cadence: '/ seat / month',
-          bestFor: 'Teams and agencies',
-          features: ['Everything in Pro', 'Seat management', 'Invoicing'],
+          bestFor: 'Monthly subscription for teams and agencies',
+          features: teamCopy.tableFeatures,
           cta: 'Buy Team',
         },
       ],

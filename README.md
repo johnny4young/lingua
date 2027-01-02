@@ -75,7 +75,7 @@ Public tiers:
 - **Free** — core multi-language runner and utilities for non-competing local use under `LICENSE`.
 - **Monthly** ($5/month) — paid subscription unlocking the full feature set.
 - **Pro** ($39 once through March 15, 2027, regularly $59) — a perpetual paid entitlement that never expires, with 12 months of included updates and no recurring subscription; renewal is optional if you want later releases.
-- **Team** ($7/seat/month) — paid entitlements with seat management and invoicing.
+- **Team** ($7/seat/month) — subscription (not perpetual) with full paid entitlements while active, one shared team key (3 devices per seat), and invoicing.
 - **Education** — free, renewable, in-app verification for verified students and educators.
 
 A 14-day Pro trial is available without a credit card from Settings → Account → License.

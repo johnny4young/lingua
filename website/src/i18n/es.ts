@@ -1,4 +1,5 @@
 import { proOffer, type ProOffer } from '../data/proPricing.ts';
+import { teamPlan, type TeamPlan } from '../data/teamPricing.ts';
 import type { ShowcaseThemeId } from '../lib/showcaseThemes.ts';
 
 /** Pro copy that changes when the Early Adopter offer ends. */
@@ -39,7 +40,21 @@ export function proOfferCopy(offer: ProOffer) {
   };
 }
 
+/** Copy de Team que sigue a POLAR_TEAM_DEVICE_LIMIT. */
+export function teamPlanCopy(plan: TeamPlan) {
+  return {
+    teaserDesc: `Suscripción (no perpetua) con una clave compartida de equipo (${plan.devicesPerSeat} dispositivos por asiento) y facturación.`,
+    tableFeatures: [
+      'Todo lo de Mensual',
+      `Una clave compartida de equipo (${plan.devicesPerSeat} dispositivos por asiento)`,
+      'Activa mientras estés suscrito — cancela cuando quieras (no perpetua)',
+      'Facturación',
+    ],
+  };
+}
+
 const proCopy = proOfferCopy(proOffer());
+const teamCopy = teamPlanCopy(teamPlan());
 
 export const es = {
   common: {
@@ -421,7 +436,7 @@ export const es = {
           name: 'Team',
           price: '$7 / asiento / mes',
           tag: 'Por asiento',
-          desc: 'Asientos de equipo, facturación y manejo de licencias para organizaciones.',
+          desc: teamCopy.teaserDesc,
         },
       ],
     },
@@ -443,7 +458,7 @@ export const es = {
       `Free, Mensual a $5/mes, ${proCopy.seoPro} y Team a $7/asiento/mes. Licencias verificadas offline. Acceso de pago gratis para estudiantes y docentes verificados.`,
     eyebrow: 'Precios',
     heading: 'Cuatro tiers. Paga solo por lo que necesitas.',
-    lede: `Mensual es una suscripción de $5/mes. ${proCopy.ledePro} renueva solo si quieres releases posteriores. Team cuesta $7/asiento/mes con facturación. Free cubre scratchpads de hasta tres pestañas para siempre. Las licencias se verifican offline.`,
+    lede: `Mensual es una suscripción de $5/mes. ${proCopy.ledePro} renueva solo si quieres releases posteriores. Team es una suscripción de $7/asiento/mes con una clave compartida de equipo y facturación. Free cubre scratchpads de hasta tres pestañas para siempre. Las licencias se verifican offline.`,
     trialCallout: {
       text: '¿Primera vez? Prueba Pro gratis 14 días — sin tarjeta de crédito.',
       linkText: 'Cómo empezar →',
@@ -517,8 +532,8 @@ export const es = {
           name: 'Team',
           price: '$7',
           cadence: '/ asiento / mes',
-          bestFor: 'Equipos y agencias',
-          features: ['Todo lo de Pro', 'Gestión de asientos', 'Facturación'],
+          bestFor: 'Suscripción mensual para equipos y agencias',
+          features: teamCopy.tableFeatures,
           cta: 'Comprar Team',
         },
       ],

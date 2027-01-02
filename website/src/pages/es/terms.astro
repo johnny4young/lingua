@@ -1,18 +1,20 @@
 ---
 import Legal from '~/layouts/Legal.astro';
+import { teamPlan } from '~/data/teamPricing';
+
+const team = teamPlan();
 ---
 
 <Legal
   title="Términos de uso"
   description="Lingua se entrega as-is. Los tokens Pro no son transferibles. La elegibilidad educativa se verifica al emitir la licencia."
-  lastUpdated="2026-05-04"
+  lastUpdated="2026-12-26"
   locale="es"
 >
   <p>
-    Estos términos cubren el uso de la app desktop de Lingua, la versión web en
-    <a href="https://app.linguacode.dev">app.linguacode.dev</a> y el sitio de marketing en
-    <a href="https://linguacode.dev">linguacode.dev</a>. Al instalar o usar Lingua aceptas estos
-    términos.
+    Estos términos cubren el uso de la app desktop de Lingua, la versión web en <a href="https://app.linguacode.dev">app.linguacode.dev</a> y
+    el sitio de marketing en <a href="https://linguacode.dev">linguacode.dev</a>. Al instalar o usar
+    Lingua aceptas estos términos.
   </p>
 
   <h2>El software se entrega as-is</h2>
@@ -32,9 +34,14 @@ import Legal from '~/layouts/Legal.astro';
 
   <h2>Asientos Team</h2>
   <p>
-    Las licencias Team se emiten por asiento. Un asiento puede reasignarse dentro de tu
-    organización en cualquier momento. Los asientos no pueden compartirse concurrentemente entre
-    personas.
+    Team es una suscripción recurrente facturada por asiento (no perpetua); el acceso de pago
+    termina si la suscripción no se renueva. Se emite un único token de licencia compartido al
+    correo de compra con {team.devicesPerSeat} cupos de dispositivo por asiento pagado (hasta {team.maxDevices.toLocaleString('en-US')} en
+    total). El comprador puede distribuir esa clave compartida internamente entre los miembros
+    cubiertos por los asientos pagados, pero no puede publicarla ni compartirla fuera de la
+    organización. Cualquier persona con la clave compartida puede desactivar un cupo de dispositivo
+    en Configuración → Cuenta → Licencia; como todos los miembros comparten la misma clave, retirar
+    a un miembro que la conserve requiere reemplazar la clave de equipo escribiendo a <a href="mailto:hello@linguacode.dev">hello@linguacode.dev</a>.
   </p>
 
   <h2>Programa educativo</h2>
@@ -52,9 +59,8 @@ import Legal from '~/layouts/Legal.astro';
 
   <h2>Licencia source-available</h2>
   <p>
-    El código fuente publicado en el repositorio público se rige por
-    <a href="/es/licensing">FSL-1.1-MIT</a>. Estos términos complementan esa
-    licencia, no la reemplazan.
+    El código fuente publicado en el repositorio público se rige por <a href="/es/licensing">FSL-1.1-MIT</a>.
+    Estos términos complementan esa licencia, no la reemplazan.
   </p>
 
   <h2>Cambios</h2>

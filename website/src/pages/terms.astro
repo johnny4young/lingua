@@ -1,18 +1,20 @@
 ---
 import Legal from '~/layouts/Legal.astro';
+import { teamPlan } from '~/data/teamPricing';
+
+const team = teamPlan();
 ---
 
 <Legal
   title="Terms of use"
   description="Lingua is provided as-is. Pro license tokens are non-transferable. Education eligibility verified at issuance."
-  lastUpdated="2026-05-04"
+  lastUpdated="2026-12-26"
   locale="en"
 >
   <p>
-    These terms cover use of the Lingua desktop application, the web build at
-    <a href="https://app.linguacode.dev">app.linguacode.dev</a>, and the marketing site at
-    <a href="https://linguacode.dev">linguacode.dev</a>. By installing or using Lingua you agree
-    to them.
+    These terms cover use of the Lingua desktop application, the web build at <a href="https://app.linguacode.dev">app.linguacode.dev</a>,
+    and the marketing site at <a href="https://linguacode.dev">linguacode.dev</a>. By installing or
+    using Lingua you agree to them.
   </p>
 
   <h2>The software is provided as-is</h2>
@@ -32,8 +34,13 @@ import Legal from '~/layouts/Legal.astro';
 
   <h2>Team seats</h2>
   <p>
-    Team licenses are issued per seat. A seat may be reassigned within your organization at any
-    time. Seats may not be shared concurrently between people.
+    Team is a recurring subscription billed per seat (not perpetual); paid access ends if the
+    subscription is not renewed. One shared license token is issued to the purchasing email with {team.devicesPerSeat} device
+    slots per paid seat (up to {team.maxDevices.toLocaleString('en-US')} total). The buyer may
+    distribute that shared key internally to team members covered by the paid seat count, and may
+    not publish or share it outside the organization. Any holder of the shared key can deactivate a
+    device slot in Settings → Account → License; because members share one key, removing a member
+    who retains the key requires replacing the team key by contacting <a href="mailto:hello@linguacode.dev">hello@linguacode.dev</a>.
   </p>
 
   <h2>Education program</h2>
@@ -52,9 +59,8 @@ import Legal from '~/layouts/Legal.astro';
 
   <h2>Source-available license</h2>
   <p>
-    The source code published in the public repository is governed by
-    <a href="/licensing">FSL-1.1-MIT</a>. These terms supplement but do not replace
-    that license.
+    The source code published in the public repository is governed by <a href="/licensing">FSL-1.1-MIT</a>.
+    These terms supplement but do not replace that license.
   </p>
 
   <h2>Changes</h2>
