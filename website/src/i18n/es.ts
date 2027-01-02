@@ -98,6 +98,9 @@ export const es = {
       disabledPrefix: 'Las suscripciones por correo no están activas en esta compilación. Sigue las versiones por ',
       disabledSuffix: '.',
       rssLink: 'RSS',
+      privacyNoticePrefix: 'Avisos de versiones de Lingua (y nuevas apps solo si marcas la casilla). Cancela cuando quieras. ',
+      privacyLink: 'Política de privacidad',
+      privacyNoticeSuffix: '.',
     },
     links: {
       home: 'Inicio',
