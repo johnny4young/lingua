@@ -342,7 +342,6 @@ async function handleSubscriptionOrderPaid(
     const refreshed = await refreshSubscriptionLicense(c, existing.id, {
       productId: existing.product_id as LinguaProductId,
       issuedTo: existing.issued_to,
-      issuedAt: existing.issued_at,
       renewsAt: expiresAt,
     });
     if (!refreshed.ok) return refreshed.response;
@@ -517,7 +516,6 @@ async function handleSubscriptionUpdated(
   const refreshed = await refreshSubscriptionLicense(c, license.id, {
     productId: license.product_id as LinguaProductId,
     issuedTo: license.issued_to,
-    issuedAt: license.issued_at,
     renewsAt,
   });
   if (!refreshed.ok) return refreshed.response;
@@ -599,7 +597,7 @@ async function handleSubscriptionRevoked(
 async function refreshSubscriptionLicense(
   c: WebhookContext,
   licenseId: string,
-  args: { productId: LinguaProductId; issuedTo: string; issuedAt: number; renewsAt: number }
+  args: { productId: LinguaProductId; issuedTo: string; renewsAt: number }
 ): Promise<{ ok: true } | { ok: false; response: Response }> {
   const signingKey = resolveLicenseSigningKey(c.env);
   if (!signingKey) {
@@ -616,7 +614,9 @@ async function refreshSubscriptionLicense(
       licenseId,
       productId: args.productId,
       issuedTo: args.issuedTo,
-      issuedAt: args.issuedAt,
+      // Desktop and web adopt a refreshed token only when its issuedAt is strictly
+      // newer than the stored one, so a renewal must not reuse the purchase date.
+      issuedAt: Math.floor(Date.now() / 1000),
       expiresAt: args.renewsAt,
       supportWindowEndsAt,
     },

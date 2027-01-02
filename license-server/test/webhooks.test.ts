@@ -303,6 +303,70 @@ describe('POST /webhooks/polar', () => {
     expect(env.__db.licenses.get(row.id)!.status).toBe('refunded');
   });
 
+  it.each([
+    { source: 'order.paid', product: 'prod-monthly-111' },
+    { source: 'subscription.updated', product: 'prod-monthly-111' },
+    { source: 'order.paid', product: 'prod-team-333' },
+  ])('issues a renewal token that clients adopt ($source, $product)', async ({ source, product }) => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date('2027-01-14T18:00:00Z'));
+      const keys = await generateEd25519Keypair();
+      const env = createMockEnv({
+        polarWebhookSecret: WEBHOOK_SECRET,
+        privateKeyJwk: keys.privateKeyJwk,
+        publicKeyJwk: keys.publicKeyJwk,
+      });
+      const paidOrder = (id: string, periodEnd: string) => ({
+        type: 'order.paid',
+        data: {
+          id,
+          subscription_id: 'sub_renew',
+          customer: { email: 'sub@example.com' },
+          product: { id: product },
+          subscription: { id: 'sub_renew', current_period_end: periodEnd },
+        },
+      });
+
+      const minted = await postPolar(env, paidOrder('ord_first', '2027-02-14T18:00:00Z'));
+      const { licenseId } = (await minted.json()) as { licenseId: string };
+      const purchasedToken = env.__db.licenses.get(licenseId)!.token;
+
+      vi.setSystemTime(new Date('2027-02-14T18:05:00Z'));
+      const renewedUntil = '2027-03-14T18:00:00Z';
+      const renewal = await postPolar(
+        env,
+        source === 'order.paid'
+          ? paidOrder('ord_second', renewedUntil)
+          : {
+              type: 'subscription.updated',
+              data: { id: 'sub_renew', status: 'active', current_period_end: renewedUntil },
+            }
+      );
+      expect(await renewal.json()).toMatchObject({ ok: true, refreshedTokenIssued: true, source });
+
+      const status = await app.request(
+        'http://localhost/licenses/status?deviceId=device-uuid&surface=desktop',
+        { headers: { authorization: `Bearer ${purchasedToken}` } },
+        env
+      );
+      const { refreshedToken } = (await status.json()) as { refreshedToken?: string };
+      const before = await verifyLicenseToken(purchasedToken, keys.publicKeyJwk);
+      const after = await verifyLicenseToken(refreshedToken ?? '', keys.publicKeyJwk);
+      if (!before.ok || !after.ok) throw new Error('expected both tokens to verify');
+
+      // Desktop and web keep the stored token unless issuedAt is strictly newer.
+      expect(Date.parse(after.payload.issuedAt)).toBeGreaterThan(
+        Date.parse(before.payload.issuedAt)
+      );
+      expect(Date.parse(after.payload.supportWindowEndsAt)).toBeGreaterThan(
+        Date.parse(renewedUntil)
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('ignores out-of-order already-refunded order.paid and unknown events', async () => {
     const keys = await generateEd25519Keypair();
     const env = createMockEnv({
