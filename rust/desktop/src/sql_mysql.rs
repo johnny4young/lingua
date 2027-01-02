@@ -108,6 +108,8 @@ pub struct MysqlClient {
     reader: BufReader<SocketStream>,
     peer_addr: Option<SocketAddr>,
     connection_id: u32,
+    /// Tells this server from others of the same name. Empty without a tunnel.
+    server_identity: String,
     server_version_greeting: String,
     capabilities: u32,
     encrypted: bool,
@@ -195,6 +197,7 @@ impl MysqlClient {
             reader,
             peer_addr,
             connection_id: hs.connection_id,
+            server_identity: String::new(),
             server_version_greeting: hs.server_version,
             capabilities: client_caps,
             encrypted,
@@ -206,11 +209,31 @@ impl MysqlClient {
 
         // 3. Send HandshakeResponse41 and complete auth exchange.
         client.authenticate(config, &hs.scramble, &hs.auth_plugin, seq)?;
+        if config.tunnel.is_some() {
+            client.server_identity = client.read_server_identity()?;
+        }
         if config.read_only {
             client.exec_query_discard("SET SESSION TRANSACTION READ ONLY")?;
         }
         client.set_io_timeout(None);
         Ok(client)
+    }
+
+    /// `SHOW` leaves out the variables a server does not have: MariaDB has no `server_uuid`.
+    fn read_server_identity(&mut self) -> Result<String, SqlDriverError> {
+        match self.query_all(
+            "SHOW GLOBAL VARIABLES WHERE Variable_name IN \
+             ('server_uuid', 'server_uid', 'server_id', 'hostname', 'port')",
+        ) {
+            Ok((_, rows, _)) => {
+                let mut rows: Vec<_> = rows.iter().map(Value::to_string).collect();
+                rows.sort_unstable();
+                Ok(rows.concat())
+            }
+            // A server that refuses this can still run queries.
+            Err(_) if self.healthy => Ok(String::new()),
+            Err(err) => Err(err),
+        }
     }
 
     pub fn is_encrypted(&self) -> bool {
@@ -256,7 +279,7 @@ impl MysqlClient {
     }
 
     /// Reaches the server that runs this session, even if its name now means another one. Through a
-    /// tunnel the bastion looks the name up again, so one that rotates may lead to another server.
+    /// tunnel the bastion looks the name up again, so `send_kill_query` checks who answered.
     fn side_config(&self, config: &SocketConfig) -> SocketConfig {
         SocketConfig {
             addrs: self.peer_addr.into_iter().collect(),
@@ -946,11 +969,21 @@ enum TextQueryStart {
 
 /// Sends `KILL QUERY` over a short connection and waits until the server has carried it out.
 /// SLEEP swallows one without an error, so a procedure can need several in a row.
-fn send_kill_query(side: &SocketConfig, connection_id: u32, times: usize) -> Asked {
+fn send_kill_query(
+    side: &SocketConfig,
+    server_identity: &str,
+    connection_id: u32,
+    times: usize,
+) -> Asked {
     let mut side = match MysqlClient::connect(side) {
         Ok(side) => side,
         Err(err) => return Asked::unsent(&err),
     };
+    // The same id may belong to an unrelated session there.
+    if side.server_identity != server_identity {
+        side.quit();
+        return Asked::Elsewhere;
+    }
     side.set_io_timeout(Some(KILL_TIMEOUT));
     let kill = [
         &[COM_QUERY],
@@ -1008,9 +1041,10 @@ impl SocketClient for MysqlClient {
 
     fn canceller(&self, config: &SocketConfig) -> Box<dyn FnMut() -> Asked + Send> {
         let (side, id) = (self.side_config(config), self.connection_id);
+        let server = self.server_identity.clone();
         let mut times = 1;
         Box::new(move || {
-            let asked = send_kill_query(&side, id, times);
+            let asked = send_kill_query(&side, &server, id, times);
             times = KILL_BURST;
             asked
         })
@@ -1047,7 +1081,8 @@ impl ServerRows<MysqlClient> for MysqlTextRows {
     }
 
     fn close(&mut self, client: &mut MysqlClient) {
-        if send_kill_query(&self.side, client.connection_id, 1) == Asked::Unconfirmed {
+        let asked = send_kill_query(&self.side, &client.server_identity, client.connection_id, 1);
+        if asked == Asked::Unconfirmed {
             // It could still end the next statement of this session.
             client.healthy = false;
             return;
@@ -3307,5 +3342,38 @@ pub(crate) mod tests {
         assert_eq!(client.side_config(&moved).addrs, [addr]);
         client.quit();
         server.join().unwrap();
+    }
+
+    #[test]
+    fn a_kill_through_a_tunnel_is_sent_only_to_the_server_of_the_session() {
+        use crate::sql_ssh::{
+            SshTunnel,
+            tests::{MockSshAuth, MockSshServer, config as ssh},
+        };
+        let bastion = MockSshServer::spawn(MockSshAuth::Password("pw".into()));
+        let keys = vec![bastion.known_key()];
+        let tunnel = SshTunnel::connect(&ssh(&[(&bastion, keys)], None)).unwrap();
+        let refused = vec![mock_err_pkt(1142, "SHOW command denied")];
+        for (session, side, asked) in [
+            (one_column("a", 2), one_column("a", 2), Asked::Accepted),
+            (one_column("a", 2), one_column("b", 2), Asked::Elsewhere),
+            (one_column("a", 2), refused.clone(), Asked::Elsewhere),
+            (refused.clone(), refused.clone(), Asked::Accepted),
+        ] {
+            let (addr, server) = scripted_mysql(vec![session]);
+            let mut config = cfg(addr, "", "disable");
+            config.tunnel = Some(Arc::clone(&tunnel));
+            let client = MysqlClient::connect(&config).unwrap();
+            // The bastion now finds this one under the same name.
+            let killed = asked == Asked::Accepted;
+            let mut replies = vec![side];
+            replies.extend(killed.then(|| vec![ok_status(2)]));
+            let (addr, other) = scripted_mysql(replies);
+            config.port = addr.port();
+            assert_eq!(client.canceller(&config)(), asked);
+            assert_eq!(other.join().unwrap(), [COM_QUIT]);
+            client.quit();
+            server.join().unwrap();
+        }
     }
 }

@@ -139,7 +139,8 @@ migration.
   - MySQL / MariaDB Protocol 10: `mysql_native_password`,
     `caching_sha2_password`, `sha256_password` (TLS only), and
     `mysql_clear_password` auth, streaming text rows (`KILL QUERY`, sent to the
-    address of the session, and a drain on early close), many `KILL QUERY` in a
+    address of the session, or through an SSH tunnel only to a server with the
+    same identity, and a drain on early close), many `KILL QUERY` in a
     row for a procedure that outlives the first one, because `SLEEP` swallows
     it, `CALL` with its first result set,
     `EXPLAIN` estimates, `information_schema` introspection, and server-side
