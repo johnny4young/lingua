@@ -1,37 +1,69 @@
 name: Bug report
-description: Report a defect in Lingua (desktop or web).
+description: Report a defect in Lingua (desktop, web, CLI, or agent skill).
 labels: ["bug"]
 body:
   - type: markdown
     attributes:
       value: |
-        Thanks for taking the time to file a bug. Please search existing issues first, and never paste secrets or license tokens.
+        Thanks for taking the time to file a bug. Please search existing issues first, and never paste secrets, connection passwords, or license tokens.
   - type: input
     id: version
     attributes:
       label: Lingua version
-      description: From Settings → About (or the What's New overlay), e.g. 0.8.0.
-      placeholder: "0.8.0"
+      description: From Settings → About (or `lingua --version`), e.g. 2.8.0.
+      placeholder: "2.8.0"
     validations:
       required: true
   - type: dropdown
     id: build
     attributes:
-      label: Build
+      label: Build / surface
       options:
         - Desktop (macOS)
         - Desktop (Windows)
         - Desktop (Linux)
         - Web (app.linguacode.dev)
+        - CLI (@linguacode/cli)
+        - Agent skill (lingua-verify)
     validations:
       required: true
+  - type: input
+    id: environment
+    attributes:
+      label: OS / Architecture or Browser version
+      description: Helps reproduce platform- or engine-specific issues.
+      placeholder: "e.g. macOS 15 arm64, Windows 11 x64, Ubuntu 24.04 AppImage, Chrome 134"
+  - type: dropdown
+    id: language
+    attributes:
+      label: Area or language involved
+      multiple: true
+      options:
+        - JavaScript
+        - TypeScript
+        - Python
+        - Go
+        - Rust
+        - Ruby
+        - SQL / Database workspace
+        - Notebooks
+        - HTTP workspace
+        - Developer utilities
+        - Debugger / Timeline
+        - Project terminal / tests / Git
+        - Not language-specific
+  - type: input
+    id: runtime
+    attributes:
+      label: Runtime mode or database engine (if applicable)
+      placeholder: "e.g. Worker, Node 26, Deno, Bun, Browser Preview, Pyodide, Native DuckDB, DuckDB-WASM, Postgres"
   - type: textarea
     id: steps
     attributes:
       label: Steps to reproduce
       description: A minimal, ordered list of steps. Include a small code snippet if relevant.
       placeholder: |
-        1. Open a new JavaScript file
+        1. Open a new JavaScript tab
         2. Paste ...
         3. Press Cmd/Ctrl+Enter
     validations:
@@ -48,22 +80,9 @@ body:
       label: Actual behavior
     validations:
       required: true
-  - type: dropdown
-    id: language
-    attributes:
-      label: Language runner involved (if any)
-      multiple: true
-      options:
-        - JavaScript
-        - TypeScript
-        - Python
-        - Go
-        - Rust
-        - Ruby
-        - Not language-specific
   - type: textarea
     id: logs
     attributes:
       label: Console errors / logs
-      description: Paste any errors from the in-app console or DevTools. Redact anything sensitive.
+      description: Paste any errors from the in-app console, DevTools, or CLI stderr. Redact anything sensitive.
       render: shell

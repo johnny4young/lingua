@@ -42,8 +42,8 @@ planning metadata. It is separate from `RELEASE.md`, which gates binaries.
   contract: bump it only when the documented workflow actually needs a newer
   CLI, not merely because the distribution version changed.
 - `README.md`, `LICENSE`, press-kit copy, and roadmap docs agree on
-  `linguacode.dev` as the public domain and source-available commercial as the
-  repo posture.
+  `linguacode.dev` as the public domain and `FSL-1.1-MIT` as the repository
+  license posture.
 
 ## History Rewrite Gate
 

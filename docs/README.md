@@ -27,6 +27,8 @@ planning is intentionally excluded from the published repository.
 - [`CAPSULE_WORKSPACES.md`](./CAPSULE_WORKSPACES.md) — bounded multi-file sharing format, privacy boundary, limits, and viewer behavior.
 - [`SERVER_OBSERVABILITY.md`](./SERVER_OBSERVABILITY.md) — license and update service telemetry, alerts, and dashboards.
 - [`LOCAL_MCP_SECURITY.md`](./LOCAL_MCP_SECURITY.md) — local MCP threat model, consent boundary, read-only tools, and lifecycle.
+- [`LSP_PROJECT_NAVIGATION.md`](./LSP_PROJECT_NAVIGATION.md) — Go/Rust project navigation capability boundaries, server requirements, and degradation.
+- [`CAPSULE_REGRESSION_CASES.md`](./CAPSULE_REGRESSION_CASES.md) — saved regression targets, independent suites, strict verdicts, and inert preparation.
 
 ## Architecture decisions
 
@@ -91,8 +93,3 @@ supersedes the old one instead of rewriting historical rationale.
 - Remove completed planning artifacts; preserve shipped traceability in the changelog, README, ADRs, tests, and operator docs.
 - Never add secrets, machine-local paths, customer data, or private planning identifiers.
 - Use ISO dates (`YYYY-MM-DD`) and keep commands executable from the repository root.
-
-
-[Go/Rust project navigation](LSP_PROJECT_NAVIGATION.md) documents capability boundaries, server requirements and degradation.
-
-- [Capsule regression cases](CAPSULE_REGRESSION_CASES.md) — current saved targets, independent suites, strict verdicts and inert preparation.

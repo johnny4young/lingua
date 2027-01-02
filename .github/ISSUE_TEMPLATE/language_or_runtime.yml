@@ -1,0 +1,38 @@
+name: Language, runtime, or database driver request
+description: Request a new language runner, execution mode, or database dialect/driver.
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Use this form to propose a new language, runtime mode, or database engine. See [`docs/CAPABILITY_MATRIX.md`](https://github.com/johnny4young/lingua/blob/main/docs/CAPABILITY_MATRIX.md) for how Lingua assigns capabilities across browser WASM and desktop-native toolchains.
+  - type: input
+    id: target
+    attributes:
+      label: Language, runtime, or database engine
+      placeholder: "e.g. Zig, Elixir, Bun test runner, CockroachDB, Oracle"
+    validations:
+      required: true
+  - type: dropdown
+    id: surfaces
+    attributes:
+      label: Target surface(s)
+      multiple: true
+      options:
+        - Desktop app (local toolchain / native driver)
+        - Web app (WASM / browser-compatible)
+        - CLI (@linguacode/cli)
+    validations:
+      required: true
+  - type: textarea
+    id: workflow
+    attributes:
+      label: Primary workflow
+      description: What do you want to run, inspect, or debug with it in Lingua?
+    validations:
+      required: true
+  - type: textarea
+    id: notes
+    attributes:
+      label: Toolchain, WASM, or licensing notes (optional)
+      description: Link an official permissive-licensed runtime, WASM build, or Node driver if you know of one.
