@@ -23,8 +23,8 @@ use serde_json::{Value, json};
 use crate::fs_permissions::user_home_dir;
 use crate::ipc::generate_uuid_v4;
 use crate::sql_duckdb_common::{
-    ResultStatement, StreamPull, batch_row_to_json_untruncated, duckdb_literal, duckdb_path_str,
-    finish_within, leading_word, returns_no_rows, scrub_duckdb_error, serve_rows,
+    ResultStatement, StreamPull, batch_row_to_json_untruncated, creates_temporary, duckdb_literal,
+    duckdb_path_str, finish_within, leading_word, returns_no_rows, scrub_duckdb_error, serve_rows,
     split_sql_statements,
 };
 use crate::sql_engine::{
@@ -38,20 +38,30 @@ const EXCLUDED_SCHEMAS: &str = "schema_name NOT IN ('information_schema', 'pg_ca
 const CLOSED_MESSAGE: &str = "The DuckDB connection is closed.";
 const BUSY_MESSAGE: &str =
     "This database file is busy with another statement. Try again when it ends.";
-const OTHER_MODE_MESSAGE: &str = "Another connection has this database file open in the other access mode, with an open transaction, a changed schema, or temporary tables, variables or other session objects. Finish that work, then run this again.";
+const OTHER_MODE_MESSAGE: &str = "This has to open the database file again in another access mode, and a session still has an open transaction, a changed schema, an attached database, or temporary tables, variables or other session objects that closing it would lose. End that work, then run this again.";
 const PREEMPTED_MESSAGE: &str =
     "This result was closed by another operation on the same DuckDB connection.";
 
-/// What the next statement on a connection depends on. This query is one of the prepared statements.
+/// How a connection finds the tables a statement names.
 const NAME_CONTEXT_SQL: &str = "SELECT current_database() AS db, current_schema() AS schema, \
     current_setting('search_path') AS path, \
     EXISTS (SELECT 1 FROM duckdb_tables() WHERE temporary) \
+    OR EXISTS (SELECT 1 FROM duckdb_views() WHERE temporary AND NOT internal) AS temp";
+/// Whether closing a connection loses something the person made. PIVOT leaves its own types
+/// behind, and this query is one of the prepared statements.
+const HOLDS_OBJECTS_SQL: &str = "SELECT current_schema() <> 'main' \
+    OR contains(current_setting('search_path'), ',') \
+    OR EXISTS (SELECT 1 FROM duckdb_tables() WHERE temporary) \
     OR EXISTS (SELECT 1 FROM duckdb_views() WHERE temporary AND NOT internal) \
     OR EXISTS (SELECT 1 FROM duckdb_sequences() WHERE temporary) \
     OR EXISTS (SELECT 1 FROM duckdb_functions() WHERE database_name = 'temp' AND NOT internal) \
-    OR EXISTS (SELECT 1 FROM duckdb_types() WHERE database_name = 'temp' AND NOT internal) \
+    OR EXISTS (SELECT 1 FROM duckdb_types() WHERE database_name = 'temp' AND NOT internal \
+        AND NOT starts_with(type_name, '__pivot_enum_')) \
     OR EXISTS (SELECT 1 FROM duckdb_variables()) \
-    OR (SELECT count(*) FROM duckdb_prepared_statements()) > 1 AS temp";
+    OR (SELECT count(*) FROM duckdb_prepared_statements()) > 1 AS holds";
+/// The databases attached beside the file. They belong to the instance, not to one connection.
+const ATTACHED_SQL: &str =
+    "SELECT count(*) > 1 AS holds FROM duckdb_databases() WHERE NOT internal";
 const POLL: Duration = Duration::from_millis(20);
 /// How long work that no run can cancel waits for the file to be free.
 const FILE_WAIT: Duration = Duration::from_secs(if cfg!(test) { 3 } else { 30 });
@@ -220,12 +230,12 @@ impl OpenSession {
     }
 }
 
-/// What closing a session would lose, as of its last statement that could change it.
+/// What is known of a session since its last statement that could change it.
 #[derive(Default)]
 struct SessionState {
     in_transaction: bool,
-    has_objects_or_schema: bool,
-    name_context: Option<Value>,
+    holds_objects: bool,
+    names: Option<Value>,
 }
 
 /// One saved connection's session. Every statement runs on its own connection, so reads see its
@@ -275,7 +285,7 @@ impl FileSession {
 
     fn holds_work(&self) -> bool {
         let state = self.state();
-        state.in_transaction || state.has_objects_or_schema
+        state.in_transaction || state.holds_objects
     }
 
     /// Closes the open result once the page being read is delivered. None while a statement runs.
@@ -320,16 +330,15 @@ impl FileSession {
         // Each autocommitted statement gets a new id; an aborted transaction gets an error.
         let transaction = || query_objects(conn, "SELECT txid_current() AS id", &[]).ok();
         let in_transaction = transaction().is_none_or(|id| transaction() == Some(id));
-        let context = query_objects(conn, NAME_CONTEXT_SQL, &[])
+        // An aborted transaction answers nothing; what was known before it still holds.
+        let holds_objects = holds(conn, HOLDS_OBJECTS_SQL);
+        let names = query_objects(conn, NAME_CONTEXT_SQL, &[])
             .ok()
             .and_then(|rows| rows.into_iter().next());
         let mut state = self.state();
         state.in_transaction = in_transaction;
-        // An aborted transaction answers nothing; what was known before it still holds.
-        if let Some(context) = context {
-            state.has_objects_or_schema = context["temp"] == true || context["schema"] != "main";
-            state.name_context = Some(context);
-        }
+        state.holds_objects = holds_objects.unwrap_or(state.holds_objects);
+        state.names = names.or(state.names.take());
     }
 
     /// Runs the script on the session's connection. None when the session was closed first.
@@ -479,22 +488,51 @@ impl FileSession {
     }
 }
 
+/// The answer of a query for one `holds` flag. None when the connection cannot answer.
+fn holds(conn: &Connection, sql: &str) -> Option<bool> {
+    query_objects(conn, sql, &[]).ok()?.first()?["holds"].as_bool()
+}
+
 /// True when running `statements` leaves work committed, whatever the session does next.
 fn commits_work(statements: &[&str], mut in_transaction: bool) -> bool {
-    statements
-        .iter()
-        .any(|statement| match leading_word(statement).as_deref() {
-            Some("BEGIN" | "START") => {
-                in_transaction = true;
-                false
-            }
-            Some("ROLLBACK" | "ABORT") => {
-                in_transaction = false;
-                false
-            }
-            Some("COMMIT" | "END") => true,
-            _ => !in_transaction && is_write_sql_statement_on("duckdb", statement),
-        })
+    // An open transaction can hold the work of earlier runs.
+    let mut pending = in_transaction;
+    for statement in statements {
+        match leading_word(statement).as_deref() {
+            Some("BEGIN" | "START") => (in_transaction, pending) = (true, false),
+            Some("ROLLBACK" | "ABORT") => (in_transaction, pending) = (false, false),
+            Some("COMMIT" | "END") if pending => return true,
+            Some("COMMIT" | "END") => in_transaction = false,
+            _ if !can_save_work(statement) => {}
+            _ if in_transaction => pending = true,
+            _ => return true,
+        }
+    }
+    false
+}
+
+/// False for a statement that only reads, or only changes its own session.
+fn can_save_work(statement: &str) -> bool {
+    const SESSION_ONLY: &[&str] = &[
+        "SELECT",
+        "FROM",
+        "VALUES",
+        "TABLE",
+        "PIVOT",
+        "UNPIVOT",
+        "SUMMARIZE",
+        "SET",
+        "RESET",
+        "USE",
+        "PRAGMA",
+        "PREPARE",
+        "DEALLOCATE",
+        "ATTACH",
+        "DETACH",
+    ];
+    is_write_sql_statement_on("duckdb", statement)
+        && !creates_temporary(statement)
+        && !leading_word(statement).is_some_and(|lead| SESSION_ONLY.contains(&lead.as_str()))
 }
 
 fn first_count(batch: &RecordBatch) -> Option<u64> {
@@ -588,16 +626,12 @@ enum Need {
     /// Either mode serves; the flag is the mode to open when the file is closed.
     Any(bool),
     Mode(bool),
-    /// A confirmed write on a read-only connection, which closes the read-only sessions.
-    Lift,
 }
 
 impl Need {
     fn read_only(self) -> bool {
-        match self {
-            Self::Any(read_only) | Self::Mode(read_only) => read_only,
-            Self::Lift => false,
-        }
+        let (Self::Any(read_only) | Self::Mode(read_only)) = self;
+        read_only
     }
 
     fn fits(self, read_only: bool) -> bool {
@@ -642,8 +676,10 @@ impl DuckdbFilePool {
                     if need.fits(current.read_only) {
                         return take(db);
                     }
+                    // Asked before any result is closed for a change of mode that is refused.
+                    let attached = holds(&db.clone_conn()?, ATTACHED_SQL) != Some(false);
                     drop(db);
-                    self.close_idle_sessions(real, matches!(need, Need::Lift))?;
+                    self.close_idle_sessions(real, attached)?;
                 }
                 if current.alive.strong_count() > 0 {
                     drop(instance);
@@ -663,8 +699,8 @@ impl DuckdbFilePool {
     }
 
     /// Closes the file's sessions that run nothing. Refuses when one holds work that closing it
-    /// would lose, unless the caller is a lift: a read-only session has nothing to save.
-    fn close_idle_sessions(&self, real: &Path, lift: bool) -> Result<(), SqlDriverError> {
+    /// would lose, or that a confirmed write on a new session would not see.
+    fn close_idle_sessions(&self, real: &Path, attached: bool) -> Result<(), SqlDriverError> {
         let open: Vec<(String, Arc<FileSession>)> = self
             .sessions()
             .iter()
@@ -672,14 +708,18 @@ impl DuckdbFilePool {
             .map(|(id, session)| (id.clone(), Arc::clone(session)))
             .collect();
         let refused = || Err(SqlDriverError::sql(OTHER_MODE_MESSAGE));
-        if !lift && open.iter().any(|(_, session)| session.holds_work()) {
+        if attached || open.iter().any(|(_, session)| session.holds_work()) {
             return refused();
         }
         for (id, session) in open {
             let Some(mut guard) = session.try_lock() else {
                 continue;
             };
-            if !lift && session.holds_work() {
+            // A statement that just ended may have left some.
+            let attached = guard
+                .as_ref()
+                .is_some_and(|open| holds(&open.conn, ATTACHED_SQL) != Some(false));
+            if attached || session.holds_work() {
                 return refused();
             }
             guard.take();
@@ -786,7 +826,7 @@ impl DuckdbFilePool {
         loop {
             control.check()?;
             let session = if lift {
-                self.with_db(&real, Need::Lift, &still_wanted, |db| {
+                self.with_db(&real, Need::Mode(false), &still_wanted, |db| {
                     Ok(Arc::new(FileSession::new(&real, db)?))
                 })?
             } else {
@@ -810,6 +850,10 @@ impl DuckdbFilePool {
         read_only: bool,
         sql: &str,
     ) -> Result<Option<u64>, SqlDriverError> {
+        // Only the editor's own connection knows the value, and a wrong estimate is worse than none.
+        if sql.to_ascii_lowercase().contains("getvariable") {
+            return Ok(None);
+        }
         let real = canonical_file_key(path);
         // DuckDB plans no write on a read-only instance.
         let need = if read_only {
@@ -819,10 +863,10 @@ impl DuckdbFilePool {
         };
         let open = self.beside_editor(conn_id, &real, need, &within(Instant::now() + FILE_WAIT))?;
         let editor = self.sessions().get(conn_id).cloned();
-        let editor_context = editor.and_then(|session| session.state().name_context.clone());
+        let editor_names = editor.and_then(|session| session.state().names.clone());
         // The same name can be another table for the editor; no estimate beats a wrong one.
-        if let Some(context) = editor_context
-            && query_objects(&open.conn, NAME_CONTEXT_SQL, &[])?.first() != Some(&context)
+        if let Some(names) = editor_names
+            && query_objects(&open.conn, NAME_CONTEXT_SQL, &[])?.first() != Some(&names)
         {
             return Ok(None);
         }
@@ -2121,6 +2165,167 @@ mod tests {
             run_as(&pool, "ro", &db_path, true, "SELECT n FROM t")
                 .unwrap_or_else(|e| panic!("{remove}: {}", e.message));
         }
+        pool.stop_all();
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_pivot_leaves_no_work_behind() {
+        let (root, db_path) = seeded_db("duckdb-pivot", "CREATE TABLE t AS SELECT 1 AS n;");
+        let pool = DuckdbFilePool::default();
+        run_as(&pool, "rw", &db_path, false, "PIVOT t ON n USING count(*)").unwrap();
+        let other = run_as(&pool, "ro", &db_path, true, "SELECT n FROM t");
+        assert_eq!(other.map_err(|e| e.message).unwrap(), [json!({ "n": 1 })]);
+        pool.stop_all();
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_confirmed_write_never_drops_or_misses_what_its_session_holds() {
+        let (root, db_path) = seeded_db(
+            "duckdb-lift-work",
+            "CREATE TABLE t AS SELECT 1 AS n; CREATE SCHEMA sales; CREATE TABLE sales.t AS SELECT 1 AS n;",
+        );
+        let pool = DuckdbFilePool::default();
+        let lift = |sql: &str| {
+            pool.run_query("ro", &db_path, true, sql, true, &RunControl::new("ro"))?
+                .rows
+                .collect::<Result<Vec<_>, _>>()
+        };
+        let read = |sql: &str| run_as(&pool, "ro", &db_path, true, sql).unwrap();
+        for (hold, write, release) in [
+            (
+                "SET VARIABLE cutoff = 10",
+                "DELETE FROM t WHERE n < getvariable('cutoff')",
+                "RESET VARIABLE cutoff",
+            ),
+            ("USE sales", "DELETE FROM t", "USE main"),
+        ] {
+            read(hold);
+            let refused = lift(write).expect_err(hold);
+            assert!(
+                refused.message.contains("session objects"),
+                "{}",
+                refused.message
+            );
+            read(release);
+        }
+        assert_eq!(read("SELECT count(*)::INTEGER AS n FROM main.t")[0]["n"], 1);
+        // Reads that leave nothing behind never stand in the way.
+        read("FROM t");
+        lift("DELETE FROM t").unwrap();
+        assert_eq!(read("SELECT count(*)::INTEGER AS n FROM t")[0]["n"], 0);
+        pool.stop_all();
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_connection_in_the_other_mode_never_drops_an_attached_database() {
+        let (root, db_path) = seeded_db("duckdb-attached", "CREATE TABLE t AS SELECT 1 AS n;");
+        let pool = DuckdbFilePool::default();
+        let attach = "ATTACH ':memory:' AS scratch; CREATE TABLE scratch.picks AS SELECT 7 AS n";
+        run_as(&pool, "rw", &db_path, false, attach).unwrap();
+        // The database belongs to the open file, so it outlives the connection that attached it.
+        run_as(&pool, "rw2", &db_path, false, "SELECT n FROM t").unwrap();
+        pool.drop_connection("rw");
+        let other = run_as(&pool, "ro", &db_path, true, "SELECT n FROM t");
+        assert!(other.is_err_and(|e| e.message.contains("attached database")));
+        let picks = run_as(&pool, "rw2", &db_path, false, "SELECT n FROM scratch.picks");
+        assert_eq!(picks.unwrap()[0]["n"], 7);
+        run_as(&pool, "rw2", &db_path, false, "DETACH scratch").unwrap();
+        run_as(&pool, "ro", &db_path, true, "SELECT n FROM t").unwrap();
+        pool.stop_all();
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn only_work_in_the_database_counts_as_saved() {
+        for (script, started_in_transaction, saved) in [
+            ("SET VARIABLE cutoff = 10", false, false),
+            (
+                "USE sales; PREPARE p AS SELECT 1; PRAGMA version",
+                false,
+                false,
+            ),
+            ("FROM t; SUMMARIZE t", false, false),
+            ("CREATE OR REPLACE TEMP TABLE x AS SELECT 1", false, false),
+            ("BEGIN; SET VARIABLE cutoff = 10; COMMIT", false, false),
+            ("BEGIN; INSERT INTO t VALUES (1); ROLLBACK", false, false),
+            ("BEGIN; INSERT INTO t VALUES (1)", false, false),
+            ("SELECT 1", true, false),
+            ("COMMIT", true, true),
+            ("BEGIN; INSERT INTO t VALUES (1); COMMIT", false, true),
+            ("CREATE TABLE temp_rows (n INTEGER)", false, true),
+            ("-- note\nEXECUTE p", false, true),
+            ("WITH x AS (SELECT 1) INSERT INTO t FROM x", false, true),
+        ] {
+            let statements = split_sql_statements(script);
+            assert_eq!(
+                commits_work(&statements, started_in_transaction),
+                saved,
+                "{script}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_estimate_depends_only_on_how_names_resolve() {
+        let (root, db_path) = seeded_db(
+            "duckdb-estimate",
+            "CREATE TABLE t AS SELECT i AS n FROM range(50) r(i); CREATE SCHEMA sales;",
+        );
+        let pool = DuckdbFilePool::default();
+        let run = |sql: &str| run_as(&pool, "c1", &db_path, false, sql).unwrap();
+        let estimate = |sql: &str| pool.estimate_rows("c1", &db_path, false, sql).unwrap();
+        run("PREPARE p AS SELECT 1; SET VARIABLE cutoff = 10; CREATE TEMP MACRO f(x) AS x");
+        assert_eq!(estimate("DELETE FROM t"), Some(50));
+        assert_eq!(
+            estimate("DELETE FROM t WHERE n < getvariable('cutoff')"),
+            None
+        );
+        run("USE sales");
+        assert_eq!(estimate("DELETE FROM t"), None);
+        run("USE main; CREATE TEMP TABLE t AS SELECT 1 AS n");
+        assert_eq!(estimate("DELETE FROM t"), None);
+        pool.stop_all();
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn every_query_duckdb_takes_as_a_subquery_keeps_its_text() {
+        let (root, db_path) = seeded_db(
+            "duckdb-plain",
+            "CREATE TABLE t AS SELECT 1 AS pivot_id, 2 AS \"update\", '01'::BIT AS flags;",
+        );
+        let pool = DuckdbFilePool::default();
+        let run = |sql: &str| {
+            run_as(&pool, "c1", &db_path, false, sql)
+                .unwrap_or_else(|e| panic!("{sql}: {}", e.message))
+        };
+        run("BEGIN");
+        run("CREATE TEMP TABLE mine AS SELECT 1 AS pivot_id, '11'::BIT AS flags");
+        // Raw bytes, because neither can be a subquery.
+        run("WITH d AS (INSERT INTO mine VALUES (2, '1'::BIT) RETURNING flags) FROM d");
+        run("INSERT INTO mine VALUES (3, '1'::BIT) RETURNING flags");
+        for (sql, text) in [
+            ("SELECT pivot_id, flags AS f FROM t", "01"),
+            ("SELECT t.update, flags AS f FROM t", "01"),
+            ("SELECT flags AS f FROM mine WHERE pivot_id = 1", "11"),
+            (
+                "SELECT \"1\" AS f FROM (PIVOT t ON pivot_id IN (1) USING first(flags))",
+                "01",
+            ),
+        ] {
+            assert_eq!(run(sql)[0]["f"], text, "{sql}");
+        }
+        assert_eq!(
+            run("PIVOT t ON pivot_id IN (1) USING first(flags)")[0]["1"],
+            "01"
+        );
+        // A PIVOT without IN looks its values up first, so it cannot be a subquery either.
+        run("PIVOT t ON pivot_id USING first(flags)");
+        assert_eq!(run("SELECT count(*)::INTEGER AS n FROM mine")[0]["n"], 3);
+        run("ROLLBACK");
         pool.stop_all();
         let _ = fs::remove_dir_all(&root);
     }

@@ -6,6 +6,7 @@ import {
   executeQuery,
   getDuckDbDataGeneration,
   getDuckDbEngine,
+  getResolvedLocalEngine,
   restartDuckDbEngine,
   type DuckDbEngineHandle,
 } from '../../../src/renderer/runtime/duckdbClient';
@@ -132,6 +133,31 @@ describe('native engine errors and clears', () => {
       await new Promise((resolve) => setTimeout(resolve, 0));
       expect(getDuckDbDataGeneration()).toBe(before);
     } finally {
+      configureDuckDbPersistence(false);
+      useSettingsStore.setState({ sqlWorkspaceLocalEngine: previousEngine });
+      Object.defineProperty(window, 'lingua', { configurable: true, value: original });
+    }
+  });
+
+  it('reports a saved database that is still busy instead of opening an empty one, and retries', async () => {
+    const original = (window as { lingua?: unknown }).lingua;
+    const message = 'A stopped statement still has the saved SQL database open.';
+    const open = vi
+      .fn<SqlLocalBridge['open']>()
+      .mockResolvedValueOnce({ ok: false, error: { message, code: 'database-busy' } })
+      .mockImplementation(() => ok({ engineId: 'e1', storageMode: 'opfs', version: 'v1.4.3', filesDir: '/data/files/1' }));
+    Object.defineProperty(window, 'lingua', { configurable: true, value: { sqlLocal: bridge({ open }) } });
+    const previousEngine = useSettingsStore.getState().sqlWorkspaceLocalEngine;
+    useSettingsStore.setState({ sqlWorkspaceLocalEngine: 'native' });
+    configureDuckDbPersistence(true);
+    try {
+      await restartDuckDbEngine();
+      expect(await executeQuery('SELECT n FROM t')).toMatchObject({ status: 'engine-load-failed', errorMessage: message });
+      expect(getResolvedLocalEngine()?.engine).not.toBe('wasm');
+      expect(await executeQuery('SELECT n FROM t')).toMatchObject({ status: 'success', rowCount: 2 });
+      expect(getResolvedLocalEngine()?.engine).toBe('native');
+    } finally {
+      await restartDuckDbEngine();
       configureDuckDbPersistence(false);
       useSettingsStore.setState({ sqlWorkspaceLocalEngine: previousEngine });
       Object.defineProperty(window, 'lingua', { configurable: true, value: original });

@@ -1047,14 +1047,13 @@ impl<'conn> ResultStatement<'conn> {
         })
     }
 
-    /// None for anything but a plain query: a statement that fails here would abort the open
-    /// transaction, and one that writes must run once.
+    /// None when DuckDB does not take the statement as a subquery, such as INSERT ... RETURNING.
     fn prepare_as_text(
         conn: &'conn Connection,
         sql: &str,
         lossy: &[Option<&'static str>],
     ) -> Option<Statement<'conn>> {
-        if !is_plain_query(sql) {
+        if !is_subquery(conn, sql) {
             return None;
         }
         let titles: Vec<String> = conn
@@ -1108,21 +1107,42 @@ pub fn leading_word(sql: &str) -> Option<String> {
         .map(|tok| tok.value)
 }
 
-/// True for a query that DuckDB also accepts, and runs the same, as a subquery.
-fn is_plain_query(sql: &str) -> bool {
-    const LEADS: &[&str] = &["SELECT", "WITH", "FROM", "VALUES", "TABLE"];
-    const OTHERS: &[&str] = &["INSERT", "UPDATE", "DELETE", "MERGE"];
-    let words: Vec<String> = tokenize_sql(sql)
+/// True when DuckDB takes `sql` as a subquery. Its own parser answers, without running anything or
+/// ending the open transaction. A PIVOT that has to look up its values first is not one.
+fn is_subquery(conn: &Connection, sql: &str) -> bool {
+    conn.query_row("SELECT json_serialize_sql(?)::VARCHAR", [sql], |row| {
+        row.get::<_, String>(0)
+    })
+    .ok()
+    .and_then(|tree| serde_json::from_str::<Value>(&tree).ok())
+    .is_some_and(|tree| tree["error"] == false && !changes_data(&tree))
+}
+
+/// True when a parsed query has a CTE that writes, which DuckDB takes only at the top level.
+fn changes_data(tree: &Value) -> bool {
+    match tree {
+        Value::Object(fields) => {
+            fields
+                .get("type")
+                .and_then(Value::as_str)
+                .is_some_and(|t| t.ends_with("_QUERY_NODE"))
+                || fields.values().any(changes_data)
+        }
+        Value::Array(items) => items.iter().any(changes_data),
+        _ => false,
+    }
+}
+
+/// True for CREATE [OR REPLACE] TEMP ...
+pub fn creates_temporary(sql: &str) -> bool {
+    let mut words = tokenize_sql(sql)
         .into_iter()
         .filter(|tok| matches!(tok.kind, TokKind::Word))
-        .map(|tok| tok.value)
-        .collect();
-    words
-        .first()
-        .is_some_and(|lead| LEADS.contains(&lead.as_str()))
-        && !words
-            .iter()
-            .any(|word| OTHERS.contains(&word.as_str()) || word.contains("PIVOT"))
+        .map(|tok| tok.value);
+    words.next().is_some_and(|lead| lead == "CREATE")
+        && words
+            .find(|word| !matches!(word.as_str(), "OR" | "REPLACE" | "LOCAL"))
+            .is_some_and(|word| matches!(word.as_str(), "TEMP" | "TEMPORARY"))
 }
 
 /// True when DuckDB answers `sql` with a row count or a success flag instead of rows.

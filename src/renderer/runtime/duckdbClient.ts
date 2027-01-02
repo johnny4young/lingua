@@ -35,7 +35,7 @@
 
 import { DuckDbEngineLifecycle } from './duckdbEngineLifecycle';
 import { openOwnedDuckDb } from './duckdbPersistence';
-import { openNativeEngine } from './duckdbNativeEngine';
+import { openNativeEngine, SqlLocalCallError } from './duckdbNativeEngine';
 import { useSettingsStore } from '../stores/settingsStore';
 import type { SqlLocalBridge } from '../../shared/sqlLocal';
 import {
@@ -523,6 +523,8 @@ async function productionEngineFactory(): Promise<DuckDbEngineHandle> {
       if (status.available) return await nativeEngineFactory(bridge);
       setResolvedLocalEngine({ engine: 'wasm', fallback: 'unavailable' });
     } catch (error) {
+      // The saved tables are still there; WASM would show an empty database instead.
+      if (error instanceof SqlLocalCallError && error.code === 'database-busy') throw error;
       setResolvedLocalEngine({ engine: 'wasm', fallback: 'failed', reason: error instanceof Error ? error.message : String(error) });
     }
   } else {

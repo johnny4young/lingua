@@ -41,6 +41,7 @@ const MAX_MOUNTED_SCAN_ENTRIES: usize = 50_000;
 const ENGINE_GONE_MESSAGE: &str = "The Local SQL engine stopped.";
 /// How long a close waits for a statement that ignores its interrupt.
 const CLOSE_WAIT: Duration = Duration::from_secs(3);
+const DATABASE_BUSY_MESSAGE: &str = "A stopped statement still has the saved SQL database open. Try again in a moment, turn off table persistence in Settings, or restart Lingua.";
 const RESULT_CLOSED_MESSAGE: &str = "The SQL result was closed.";
 
 static DUCKDB_VERSION: OnceLock<String> = OnceLock::new();
@@ -408,11 +409,6 @@ impl SqlLocalService {
         });
     }
 
-    /// True when the page that asked is no longer there to use the answer.
-    fn is_gone(&self, page: u64) -> bool {
-        self.disposed.load(Ordering::SeqCst) || self.page() != page
-    }
-
     /// True once no engine of this process has the database file open.
     fn database_is_free(&self, limit: Duration) -> bool {
         let deadline = Instant::now() + limit;
@@ -451,24 +447,15 @@ impl SqlLocalService {
             return err_reply(ENGINE_GONE_MESSAGE, Some("engine-gone"));
         }
         let page = self.page();
-        let _life = loop {
-            let life = self.lifecycle_lock.lock().expect("sql-local lifecycle");
-            if self.is_gone(page) {
-                return err_reply(ENGINE_GONE_MESSAGE, Some("engine-gone"));
-            }
-            self.close_active_engine(CLOSE_WAIT);
-            if !persist || self.database_is_free(CLOSE_WAIT) {
-                break life;
-            }
-            drop(life);
-            // A stopped statement still holds the file. Opening in memory instead would hide the
-            // saved tables and lose the new ones.
-            while !self.database_is_free(Duration::from_millis(200)) {
-                if self.is_gone(page) {
-                    return err_reply(ENGINE_GONE_MESSAGE, Some("engine-gone"));
-                }
-            }
-        };
+        let _life = self.lifecycle_lock.lock().expect("sql-local lifecycle");
+        if self.disposed.load(Ordering::SeqCst) || self.page() != page {
+            return err_reply(ENGINE_GONE_MESSAGE, Some("engine-gone"));
+        }
+        self.close_active_engine(CLOSE_WAIT);
+        // Opening in memory instead would hide the saved tables and lose the new ones.
+        if persist && !self.database_is_free(CLOSE_WAIT) {
+            return err_reply(DATABASE_BUSY_MESSAGE, Some("database-busy"));
+        }
 
         let engine_id = generate_uuid_v4();
         let run_dir = match self.run_dir() {
@@ -1539,7 +1526,7 @@ mod tests {
     }
 
     #[test]
-    fn reopening_the_saved_database_waits_for_a_statement_left_behind() {
+    fn a_saved_database_still_in_use_is_reported_and_opens_later() {
         let (root, svc, engine_id, conn_id) = open_service("sqllocal-reopen", true);
         assert_eq!(
             svc.query(&conn_id, "CREATE TABLE kept AS SELECT 7 AS n")["ok"],
@@ -1548,27 +1535,28 @@ mod tests {
         // Stands for a statement that ignores its interrupt.
         let held = Arc::clone(&svc.inner.lock().unwrap().engine.as_ref().unwrap().database);
         svc.terminate(&engine_id, true);
-        let reopened = thread::scope(|scope| {
-            let opening = scope.spawn(|| svc.open(true));
-            thread::sleep(CLOSE_WAIT + Duration::from_secs(1));
-            drop(held);
-            opening.join().unwrap()
+        let (reply_tx, reply_rx) = mpsc::channel();
+        thread::scope(|scope| {
+            scope.spawn(|| reply_tx.send(svc.open(true)));
+            let busy = reply_rx.recv_timeout(Duration::from_secs(20));
+            if busy.is_err() {
+                svc.release_page();
+            }
+            assert_eq!(
+                busy.expect("the open never answers")["error"]["code"],
+                "database-busy"
+            );
         });
+        // The way out while it lasts.
+        assert_eq!(svc.open(false)["value"]["storageMode"], "memory");
+
+        drop(held);
+        let reopened = svc.open(true);
         assert_eq!(reopened["value"]["storageMode"], "opfs", "{reopened}");
         let conn_id = svc.connect(reopened["value"]["engineId"].as_str().unwrap());
         let kept = svc.query(conn_id["value"].as_str().unwrap(), "SELECT n FROM kept");
         assert_eq!(kept["value"]["rows"][0]["n"], 7, "{kept}");
-
-        // Quitting does not wait for it.
-        let held = Arc::clone(&svc.inner.lock().unwrap().engine.as_ref().unwrap().database);
-        svc.terminate(reopened["value"]["engineId"].as_str().unwrap(), true);
-        thread::scope(|scope| {
-            let opening = scope.spawn(|| svc.open(true));
-            thread::sleep(Duration::from_millis(200));
-            svc.stop_all();
-            assert_eq!(opening.join().unwrap()["error"]["code"], "engine-gone");
-        });
-        drop(held);
+        svc.stop_all();
         let _ = fs::remove_dir_all(&root);
     }
 
