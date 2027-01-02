@@ -54,11 +54,13 @@ describe('renderReleaseNotes', () => {
   it('states notarization and Authenticode only when the build used them', () => {
     const signed = renderReleaseNotes({ ...base, platforms: ALL, macNotarized: true, windowsSigned: true });
     expect(signed).toContain('Developer ID signed and notarized');
-    expect(signed).toContain('Authenticode-signed NSIS installer');
+    expect(signed).toContain('Windows x64/arm64: Authenticode-signed NSIS installers');
     expect(signed).not.toContain('unsigned');
 
     const unsigned = renderReleaseNotes({ ...base, platforms: ALL, macNotarized: false, windowsSigned: false });
     expect(unsigned).toContain('ad-hoc signed preview');
+    expect(unsigned).toContain('Windows x64/arm64 preview');
+    expect(unsigned).toContain('standalone CLI (Windows x64)');
     expect(unsigned).toContain('**unsigned**');
     expect(unsigned).not.toContain('Developer ID signed and notarized');
   });

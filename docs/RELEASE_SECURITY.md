@@ -121,10 +121,19 @@ an ad-hoc build is validation-only and must not be represented as notarized.
 ### Windows (NSIS / Authenticode + latest.yml integrity)
 
 1. **Manifest** — `electron-updater` fetches `latest.yml` directly from the
-   public GitHub Release; it carries the installer URL, SHA-512, and size.
-2. **Installer** — electron-builder produces one x64 NSIS `.exe` and blockmap.
-3. **Packaged structure** — the release gate verifies `lingua.exe`, `app.asar`,
-   and the embedded GitHub updater provider before upload.
+   public GitHub Release. Each native `x64` and `arm64` build leg stages its
+   per-arch metadata, and the publish job merges both into one canonical
+   `latest.yml` (`x64` first with top-level `path`/`sha512` preserved for older
+   `x64` clients) carrying each installer's URL, SHA-512, size, and blockmap
+   size; the updater selects the host-native architecture.
+2. **Installer** — native `windows-latest` (`x64`) and `windows-11-arm`
+   (`arm64`) runners produce separate per-arch NSIS `.exe` installers and
+   differential `.blockmap` files without a universal wrapper.
+3. **Packaged structure & PE verification** — `afterPack` and the release gate
+   verify PE COFF machine headers (`x64` / `arm64`) for `lingua.exe`,
+   `duckdb.node`, `duckdb.dll`, `rg.exe`, and `node-pty` addons/ConPTY helpers,
+   alongside `app.asar`, the embedded GitHub updater provider, and a packaged
+   offline desktop smoke on each native runner before upload.
 4. **Authenticode** — when `WIN_CERT_FILE` and `WIN_CERT_PASSWORD` exist,
    `Get-AuthenticodeSignature` must report `Valid`. Without them the workflow
    emits an explicit unsigned-preview warning; SmartScreen trust is not claimed.

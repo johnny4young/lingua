@@ -25,9 +25,9 @@ describe('website download browser qualification fixture', () => {
         new Set(owned.map(asset => inferReleaseProduct(asset.name))),
         new Set(['desktop', 'cli'])
       );
-      assert.equal(owned.length, platform === 'macos' ? 4 : 2);
+      assert.equal(owned.length, platform === 'macos' ? 4 : platform === 'windows' ? 3 : 2);
     }
-    assert.equal(products.length, 8);
+    assert.equal(products.length, 9);
     assert.equal(
       products
         .filter(asset => inferReleaseProduct(asset.name) === 'cli')
@@ -37,7 +37,7 @@ describe('website download browser qualification fixture', () => {
     assert.equal(
       downloadableAssets(products.map(asset => ({ ...asset, ...inferPlatformAndArch(asset.name) })))
         .length,
-      8
+      9
     );
     assert.ok(release.assets.map(asset => asset.name).includes('SHA256SUMS.txt'));
     const foreign = structuredClone(websiteDownloadFixture);

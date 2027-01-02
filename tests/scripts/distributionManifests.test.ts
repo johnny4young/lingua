@@ -216,6 +216,22 @@ describe('renderWingetManifests', () => {
     );
   });
 
+  it('appends the arm64 installer stanza when the release includes win-arm64.exe', () => {
+    const winArm64Sha = 'e'.repeat(64);
+    const digests = digestsFor('0.14.0');
+    digests.set('Lingua-0.14.0-win-arm64.exe', winArm64Sha);
+
+    const withArm64 = renderWingetManifests({ version: '0.14.0', digests });
+    const installer = withArm64[`${WINGET_PACKAGE_IDENTIFIER}.installer.yaml`]!;
+    expect(installer).toContain('Architecture: x64');
+    expect(installer).toContain(`InstallerSha256: ${WIN_SHA.toUpperCase()}`);
+    expect(installer).toContain('Architecture: arm64');
+    expect(installer).toContain(
+      'InstallerUrl: https://github.com/johnny4young/lingua/releases/download/v0.14.0/Lingua-0.14.0-win-arm64.exe'
+    );
+    expect(installer).toContain(`InstallerSha256: ${winArm64Sha.toUpperCase()}`);
+  });
+
   it('fails loudly when the Windows installer is missing from the release', () => {
     const macOnly = new Map([
       ['Lingua-0.14.0-mac-arm64.dmg', ARM_SHA],

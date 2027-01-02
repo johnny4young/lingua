@@ -88,6 +88,7 @@ describe('desktop smoke IPC handlers', () => {
     expect(await getConfig?.()).toEqual({
       enabled: true,
       artifactDir: '/tmp/lingua-smoke',
+      arch: process.arch,
       offline: false,
       packagedSubset: false,
     });
@@ -141,6 +142,7 @@ describe('desktop smoke IPC handlers', () => {
     expect(await getConfig?.()).toEqual({
       enabled: true,
       artifactDir: '/tmp/lingua-smoke-argv',
+      arch: process.arch,
       offline: false,
       packagedSubset: false,
     });
@@ -156,6 +158,7 @@ describe('desktop smoke IPC handlers', () => {
       expect(await getConfig?.()).toEqual({
         enabled: true,
         artifactDir: '/tmp/lingua-smoke',
+        arch: process.arch,
         offline: true,
         packagedSubset: false,
       });
@@ -177,6 +180,7 @@ describe('desktop smoke IPC handlers', () => {
       expect(await getConfig?.()).toEqual({
         enabled: true,
         artifactDir: '/tmp/lingua-smoke',
+        arch: process.arch,
         offline: false,
         packagedSubset: true,
       });

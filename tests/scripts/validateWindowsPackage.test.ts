@@ -4,27 +4,39 @@ import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import { validateWindowsPackage } from '../../scripts/lib/windowsPackageValidation.mjs';
+import { createPeBinaryFixture } from './peFixture';
 
 const roots: string[] = [];
 
 async function createFixture(
-  options: { installer?: string; latestInstaller?: string; blockmap?: boolean } = {}
+  options: {
+    arch?: 'x64' | 'arm64';
+    binaryArch?: 'x64' | 'arm64' | 'unknown';
+    installer?: string;
+    latestInstaller?: string;
+    blockmap?: boolean;
+  } = {}
 ) {
   const root = await mkdtemp(path.join(os.tmpdir(), 'lingua-win-package-'));
   roots.push(root);
-  const installer = options.installer ?? 'Lingua-0.14.0-win-x64.exe';
+  const arch = options.arch ?? 'x64';
+  const unpackedDir = arch === 'x64' ? 'win-unpacked' : `win-${arch}-unpacked`;
+  const installer = options.installer ?? `Lingua-0.14.0-win-${arch}.exe`;
   const latestInstaller = options.latestInstaller ?? installer;
-  await mkdir(path.join(root, 'win-unpacked', 'resources'), { recursive: true });
+  await mkdir(path.join(root, unpackedDir, 'resources'), { recursive: true });
   await writeFile(path.join(root, installer), 'installer');
   if (options.blockmap !== false) await writeFile(path.join(root, `${installer}.blockmap`), 'map');
   await writeFile(
     path.join(root, 'latest.yml'),
     `version: 0.14.0\nfiles:\n  - url: ${latestInstaller}\npath: ${latestInstaller}\n`
   );
-  await writeFile(path.join(root, 'win-unpacked', 'lingua.exe'), 'binary');
-  await writeFile(path.join(root, 'win-unpacked', 'resources', 'app.asar'), 'asar');
   await writeFile(
-    path.join(root, 'win-unpacked', 'resources', 'app-update.yml'),
+    path.join(root, unpackedDir, 'lingua.exe'),
+    createPeBinaryFixture(options.binaryArch ?? arch)
+  );
+  await writeFile(path.join(root, unpackedDir, 'resources', 'app.asar'), 'asar');
+  await writeFile(
+    path.join(root, unpackedDir, 'resources', 'app-update.yml'),
     'provider: github\nowner: johnny4young\nrepo: lingua\n'
   );
   return root;
@@ -35,10 +47,24 @@ afterEach(async () => {
 });
 
 describe('validateWindowsPackage', () => {
-  it('accepts one NSIS installer with its update metadata and unpacked app', async () => {
+  it('accepts one x64 NSIS installer with its update metadata and unpacked app', async () => {
     const result = await validateWindowsPackage(await createFixture());
     expect(result).toMatchObject({
+      arch: 'x64',
       installer: 'Lingua-0.14.0-win-x64.exe',
+      updateManifest: 'latest.yml',
+      updateProvider: 'github:johnny4young/lingua',
+    });
+  });
+
+  it('accepts one arm64 NSIS installer under win-arm64-unpacked', async () => {
+    const result = await validateWindowsPackage(await createFixture({ arch: 'arm64' }), {
+      arch: 'arm64',
+    });
+    expect(result).toMatchObject({
+      arch: 'arm64',
+      installer: 'Lingua-0.14.0-win-arm64.exe',
+      executable: 'win-arm64-unpacked/lingua.exe',
       updateManifest: 'latest.yml',
       updateProvider: 'github:johnny4young/lingua',
     });
@@ -88,9 +114,30 @@ describe('validateWindowsPackage', () => {
     await expect(validateWindowsPackage(multipleRoot)).rejects.toThrow(/found 2/u);
   });
 
-  it('rejects an installer that does not identify the supported x64 target', async () => {
+  it('rejects an installer that does not identify the requested target arch', async () => {
     await expect(
       validateWindowsPackage(await createFixture({ installer: 'Lingua-0.14.0.exe' }))
     ).rejects.toThrow(/x64 NSIS installer/u);
+
+    await expect(
+      validateWindowsPackage(
+        await createFixture({ arch: 'arm64', installer: 'Lingua-0.14.0-win-x64.exe' }),
+        { arch: 'arm64' }
+      )
+    ).rejects.toThrow(/arm64 NSIS installer/u);
+  });
+
+  it('rejects an unpacked lingua.exe whose PE machine disagrees with the requested arch', async () => {
+    await expect(
+      validateWindowsPackage(await createFixture({ arch: 'arm64', binaryArch: 'x64' }), {
+        arch: 'arm64',
+      })
+    ).rejects.toThrow(/lingua\.exe.*targets x64, expected arm64/u);
+  });
+
+  it('rejects unsupported target architectures', async () => {
+    await expect(
+      validateWindowsPackage(await createFixture(), { arch: 'ia32' as 'x64' })
+    ).rejects.toThrow(/Unsupported Windows/u);
   });
 });

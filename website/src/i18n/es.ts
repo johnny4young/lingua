@@ -686,8 +686,14 @@ export const es = {
         error: 'No se pudo copiar',
       },
       arch: {
-        arm64: 'Apple Silicon / arm64',
-        x64: 'Intel / x64',
+        macos: {
+          arm64: 'Apple Silicon / arm64',
+          x64: 'Intel / x64',
+        },
+        generic: {
+          arm64: 'ARM64',
+          x64: 'x64',
+        },
         universal: 'Universal',
       },
       platformNotes: {

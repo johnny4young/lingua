@@ -57,8 +57,8 @@ step by step.
 6. Inspect the workflow summary and artifacts:
    - production dependency audit, license-key policy, and compliance artifacts;
    - macOS arm64 + x64 dmg/zip outputs and the architecture-correct packaged smoke;
-   - Windows NSIS structure, `latest.yml`, blockmap, GitHub updater provider,
-     and explicit Authenticode state;
+   - Windows NSIS structure (x64 + arm64), merged `latest.yml`, per-arch blockmaps,
+     GitHub updater provider, native packaged smoke, and explicit Authenticode state;
    - Linux AppImage and `latest-linux.yml`, validated before upload by
      `scripts/validate-linux-package.mjs` against the artifact name, type-2
      header, size, and SHA-512 in the updater manifest;
@@ -106,10 +106,11 @@ step by step.
   `pnpm run check:release-infra`.
 - macOS arm64 and x64 artifacts are present; the packaged smoke launched the
   host-native app, not an Intel build under Rosetta.
-- Windows contains exactly one top-level NSIS `.exe`, its `.blockmap`, and a
-  `latest.yml` that references it.
-- `win-unpacked/lingua.exe`, `resources/app.asar`, and
-  `resources/app-update.yml` passed the Windows structure validator.
+- Windows publishes per-arch `x64` and `arm64` NSIS `.exe` installers, their
+  `.blockmap` files, and a merged `latest.yml` that references both installers.
+- `win-unpacked/lingua.exe` (`x64`) and `win-arm64-unpacked/lingua.exe`
+  (`arm64`), `resources/app.asar`, and `resources/app-update.yml` passed the
+  Windows structure validator and native PE architecture checks.
 - Windows Authenticode is `Valid` when signing secrets are configured. If the
   installer is unsigned, the workflow summary says so and the release is
   treated as preview-quality for Windows.
@@ -156,8 +157,8 @@ and any rollback decision after publication, before announcing.
 
 - Stable channel, draft-first publishing.
 - macOS: arm64 + x64 dmg for installation and zip for auto-update.
-- Windows: x64 NSIS `.exe`; unsigned distribution is allowed as an explicitly
-  labeled preview until Authenticode credentials are configured.
+- Windows: x64 + arm64 NSIS `.exe` installers; unsigned distribution is allowed
+  as an explicitly labeled preview until Authenticode credentials are configured.
 - Linux: x64 AppImage.
 - GitHub Releases owns desktop binaries and updater manifests.
 - R2 owns only versioned web runtimes under `web-runtime/`.

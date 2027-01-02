@@ -3,6 +3,10 @@ import path from 'node:path';
 
 import { load as parseYaml } from 'js-yaml';
 
+import { readPeMachine } from './peArchitecture.mjs';
+
+const SUPPORTED_ARCHES = new Set(['x64', 'arm64']);
+
 async function exists(filePath) {
   try {
     await access(filePath);
@@ -35,10 +39,17 @@ function referencedUrls(manifest) {
 
 /**
  * Validate the Windows installer, updater metadata, and unpacked application
- * produced by electron-builder. The release workflow runs this on
- * windows-latest before uploading anything to GitHub Releases.
+ * produced by electron-builder for a specific target architecture (`x64` or
+ * `arm64`).
+ *
+ * @param {string} root
+ * @param {{ arch?: 'x64' | 'arm64' }} [options]
  */
-export async function validateWindowsPackage(root) {
+export async function validateWindowsPackage(root, { arch = 'x64' } = {}) {
+  if (!SUPPORTED_ARCHES.has(arch)) {
+    throw new Error(`Unsupported Windows package architecture "${arch}". Expected x64 or arm64.`);
+  }
+
   const resolvedRoot = path.resolve(root);
   const entries = await readdir(resolvedRoot, { withFileTypes: true });
   const installers = entries
@@ -51,9 +62,10 @@ export async function validateWindowsPackage(root) {
   }
 
   const installer = installers[0];
-  if (!/-(?:win|windows)-x64\.exe$/iu.test(installer)) {
+  const installerPattern = new RegExp(`-(?:win|windows)-${arch}\\.exe$`, 'iu');
+  if (!installerPattern.test(installer)) {
     throw new Error(
-      `Expected an x64 NSIS installer named Lingua-<version>-win-x64.exe; found ${installer}`
+      `Expected an ${arch} NSIS installer named Lingua-<version>-win-${arch}.exe; found ${installer}`
     );
   }
   const latestPath = path.join(resolvedRoot, 'latest.yml');
@@ -68,7 +80,8 @@ export async function validateWindowsPackage(root) {
     throw new Error(`Missing differential-update blockmap ${blockmap}`);
   }
 
-  const unpackedRoot = path.join(resolvedRoot, 'win-unpacked');
+  const unpackedDirName = arch === 'x64' ? 'win-unpacked' : `win-${arch}-unpacked`;
+  const unpackedRoot = path.join(resolvedRoot, unpackedDirName);
   const executablePath = path.join(unpackedRoot, 'lingua.exe');
   const asarPath = path.join(unpackedRoot, 'resources', 'app.asar');
   const appUpdatePath = path.join(unpackedRoot, 'resources', 'app-update.yml');
@@ -78,6 +91,13 @@ export async function validateWindowsPackage(root) {
         `Packaged Windows application is missing ${path.relative(resolvedRoot, requiredPath)}`
       );
     }
+  }
+
+  const actualMachine = await readPeMachine(executablePath);
+  if (actualMachine !== arch) {
+    throw new Error(
+      `Packaged ${path.relative(resolvedRoot, executablePath)} targets ${actualMachine}, expected ${arch}`
+    );
   }
 
   const appUpdate = parseDocument(await readFile(appUpdatePath, 'utf8'), 'app-update.yml');
@@ -91,6 +111,7 @@ export async function validateWindowsPackage(root) {
 
   return {
     root: resolvedRoot,
+    arch,
     installer,
     blockmap,
     updateManifest: 'latest.yml',

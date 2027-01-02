@@ -81,6 +81,7 @@ export function releaseAssetNames(version) {
     macArm: `Lingua-${version}-mac-arm64.dmg`,
     macIntel: `Lingua-${version}-mac-x64.dmg`,
     windows: `Lingua-${version}-win-x64.exe`,
+    windowsArm64: `Lingua-${version}-win-arm64.exe`,
     cliNpm: `linguacode-cli-${version}.tgz`,
   };
 }
@@ -189,9 +190,20 @@ export function renderWingetManifests({
   const names = releaseAssetNames(version);
   const installerSha = requireDigest(digests, names.windows).toUpperCase();
   const url = `https://github.com/${repo}/releases/download/v${version}/${names.windows}`;
+  const arm64Sha = digests.get(names.windowsArm64)?.toUpperCase() ?? null;
+  const arm64Url = `https://github.com/${repo}/releases/download/v${version}/${names.windowsArm64}`;
   const id = WINGET_PACKAGE_IDENTIFIER;
   const schema = (kind) =>
     `# yaml-language-server: $schema=https://aka.ms/winget-manifest.${kind}.${WINGET_MANIFEST_VERSION}.schema.json`;
+
+  const installerStanzas = [
+    `  - Architecture: x64\n    InstallerUrl: ${url}\n    InstallerSha256: ${installerSha}`,
+  ];
+  if (arm64Sha) {
+    installerStanzas.push(
+      `  - Architecture: arm64\n    InstallerUrl: ${arm64Url}\n    InstallerSha256: ${arm64Sha}`
+    );
+  }
 
   const versionManifest = `${schema('version')}
 
@@ -216,9 +228,7 @@ InstallModes:
   - silentWithProgress
 UpgradeBehavior: install
 ${releaseDate ? `ReleaseDate: ${releaseDate}\n` : ''}Installers:
-  - Architecture: x64
-    InstallerUrl: ${url}
-    InstallerSha256: ${installerSha}
+${installerStanzas.join('\n')}
 ManifestType: installer
 ManifestVersion: ${WINGET_MANIFEST_VERSION}
 `;

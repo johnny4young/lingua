@@ -99,6 +99,45 @@ describe('distribution readiness', () => {
       winget: '0.15.0',
       wingetInstaller: '0.15.0',
       wingetSha256: 'c'.repeat(64),
+      wingetArm64Sha256: null,
+    });
+
+    expect(
+      readLocalDistributionState({
+        cask: `  version "0.15.0"\n  sha256 arm:   "${'a'.repeat(64)}",\n         intel: "${'b'.repeat(64)}"\n`,
+        wingetVersion: 'PackageVersion: 0.15.0\n',
+        wingetInstaller: [
+          'PackageVersion: 0.15.0',
+          'Installers:',
+          '  - Architecture: x64',
+          `    InstallerSha256: ${'c'.repeat(64).toUpperCase()}`,
+          '  - Architecture: arm64',
+          `    InstallerSha256: ${'f'.repeat(64).toUpperCase()}`,
+          '  - Architecture: x86',
+          `    InstallerSha256: ${'9'.repeat(64)}`,
+        ].join('\n'),
+      })
+    ).toMatchObject({
+      wingetSha256: 'c'.repeat(64),
+      wingetArm64Sha256: 'f'.repeat(64),
+    });
+
+    expect(
+      readLocalDistributionState({
+        cask: `  version "0.15.0"\n  sha256 arm:   "${'a'.repeat(64)}",\n         intel: "${'b'.repeat(64)}"\n`,
+        wingetVersion: 'PackageVersion: 0.15.0\n',
+        wingetInstaller: [
+          'PackageVersion: 0.15.0',
+          'Installers:',
+          '  - Architecture: neutral',
+          `    InstallerSha256: ${'8'.repeat(64)}`,
+          '  - Architecture: x64',
+          `    InstallerSha256: ${'c'.repeat(64)}`,
+        ].join('\n'),
+      })
+    ).toMatchObject({
+      wingetSha256: 'c'.repeat(64),
+      wingetArm64Sha256: null,
     });
   });
 
@@ -200,6 +239,48 @@ describe('distribution readiness', () => {
     expect(report.winget.status).toBe('blocked');
     expect(report.actions).toContain('Regenerate the Homebrew cask from v0.15.0 checksums.');
     expect(report.actions).toContain('Regenerate the winget manifests from v0.15.0 checksums.');
+  });
+
+  it('requires winget arm64 checksum parity whenever the release publishes win-arm64.exe', () => {
+    const arm64Sha = 'f'.repeat(64);
+    const base = fixture();
+    const withArm64Asset = assessDistributionReadiness(
+      fixture({
+        latestRelease: {
+          ...base.latestRelease,
+          assets: [...assets, 'Lingua-0.15.0-win-arm64.exe'].map(name => ({ name })),
+        },
+        releaseChecksums: new Map([...checksums, ['Lingua-0.15.0-win-arm64.exe', arm64Sha]]),
+        localVersions: { ...base.localVersions, wingetArm64Sha256: null },
+      })
+    );
+    expect(withArm64Asset.winget.status).toBe('blocked');
+
+    const matchingArm64 = assessDistributionReadiness(
+      fixture({
+        latestRelease: {
+          ...base.latestRelease,
+          assets: [...assets, 'Lingua-0.15.0-win-arm64.exe'].map(name => ({ name })),
+        },
+        releaseChecksums: new Map([...checksums, ['Lingua-0.15.0-win-arm64.exe', arm64Sha]]),
+        localVersions: { ...base.localVersions, wingetArm64Sha256: arm64Sha },
+      })
+    );
+    expect(matchingArm64.winget.status).toBe('signing-required');
+
+    const missingArm64Checksum = assessDistributionReadiness(
+      fixture({
+        latestRelease: {
+          ...base.latestRelease,
+          assets: [...assets, 'Lingua-0.15.0-win-arm64.exe'].map(name => ({ name })),
+        },
+        localVersions: { ...base.localVersions, wingetArm64Sha256: arm64Sha },
+      })
+    );
+    expect(missingArm64Checksum.release.desktopAssets.missingChecksums).toContain(
+      'Lingua-0.15.0-win-arm64.exe'
+    );
+    expect(missingArm64Checksum.winget.status).toBe('blocked');
   });
 
   it('renders redacted bilingual Markdown and standalone HTML evidence', () => {

@@ -433,11 +433,19 @@ jobs:
           if-no-files-found: error
 
   build-windows:
-    name: Build Windows
-    runs-on: windows-latest
+    name: Build Windows (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
     needs: [prepare-release-tag, security-audit]
     if: ${{ inputs.release_windows }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-latest
+            arch: x64
+          - runner: windows-11-arm
+            arch: arm64
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -448,7 +456,17 @@ jobs:
         with:
           node-version-file: .nvmrc
           check-latest: true
+          architecture: ${{ matrix.arch }}
           cache: 'pnpm'
+      - name: Verify Node.js host architecture
+        shell: bash
+        run: |
+          set -euo pipefail
+          actual="$(node -p 'process.arch')"
+          if [[ "${actual}" != "${{ matrix.arch }}" ]]; then
+            echo "::error::Expected Node.js architecture ${{ matrix.arch }}, got ${actual}."
+            exit 1
+          fi
       - run: pnpm install --frozen-lockfile
 
       - name: Build desktop bundles
@@ -469,19 +487,19 @@ jobs:
             exit 1
           fi
           if [[ -n "${WIN_CERT_FILE:-}" && -n "${WIN_CERT_PASSWORD:-}" ]]; then
-            echo "Windows signing: enabled"
+            echo "Windows signing (${{ matrix.arch }}): enabled"
             echo "$WIN_CERT_FILE" | base64 --decode > "$RUNNER_TEMP/lingua-cert.pfx"
             export CSC_LINK="$RUNNER_TEMP/lingua-cert.pfx"
             export CSC_KEY_PASSWORD="$WIN_CERT_PASSWORD"
-            pnpm exec electron-builder --win --publish never
+            pnpm exec electron-builder --win nsis:${{ matrix.arch }} --publish never
           else
-            echo "::warning::WIN_CERT_FILE/WIN_CERT_PASSWORD not set — building an unsigned Windows installer."
-            pnpm exec electron-builder --win --publish never
+            echo "::warning::WIN_CERT_FILE/WIN_CERT_PASSWORD not set — building an unsigned Windows ${{ matrix.arch }} installer."
+            pnpm exec electron-builder --win nsis:${{ matrix.arch }} --publish never
           fi
 
       - name: Verify Windows artifacts
         shell: bash
-        run: node ./scripts/validate-windows-package.mjs --root out-builder
+        run: node ./scripts/validate-windows-package.mjs --root out-builder --arch ${{ matrix.arch }}
 
       # Start Windows distribution at the same practical level as the existing
       # macOS fallback: a missing certificate does not suppress the installer,
@@ -509,20 +527,38 @@ jobs:
             throw "Windows signing was configured but Authenticode status is $($signature.Status)."
           }
           if ($signingConfigured) {
-            "Windows installer: Authenticode signature valid" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append
+            "Windows installer (${{ matrix.arch }}): Authenticode signature valid" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append
           } else {
             Write-Warning "Windows signing secrets are absent; publishing an unsigned NSIS installer. SmartScreen may warn users."
-            "Windows installer: unsigned preview build (SmartScreen warning expected)" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append
+            "Windows installer (${{ matrix.arch }}): unsigned preview build (SmartScreen warning expected)" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append
           }
+
+      - name: Packaged desktop smoke
+        if: ${{ !inputs.release_skip_packaged_smoke }}
+        env:
+          LINGUA_SMOKE_TIMEOUT_MS: '360000'
+        run: pnpm run smoke:desktop:packaged
+
+      - name: Upload Windows packaged smoke diagnostics
+        if: always() && !inputs.release_skip_packaged_smoke
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-${{ matrix.arch }}-packaged-smoke
+          path: output/playwright/desktop-smoke/**/*
+          if-no-files-found: ignore
+
+      - name: Stage Windows update manifest
+        shell: bash
+        run: node ./scripts/stage-windows-update-manifest.mjs --root out-builder --arch ${{ matrix.arch }}
 
       - name: Upload Windows artifacts
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: windows-artifacts
+          name: windows-${{ matrix.arch }}-artifacts
           path: |
             out-builder/*.exe
             out-builder/*.blockmap
-            out-builder/latest.yml
+            out-builder/win-manifests/latest-win-${{ matrix.arch }}.json
           if-no-files-found: error
 
   build-linux:
@@ -596,6 +632,11 @@ jobs:
           pattern: '*-artifacts'
           path: out-builder
           merge-multiple: true
+
+      - name: Merge Windows update manifests
+        if: ${{ inputs.release_windows }}
+        shell: bash
+        run: node scripts/merge-windows-update-manifests.mjs --root out-builder
 
       - name: Prepare and verify release payload
         id: release-payload

@@ -9,16 +9,29 @@ import { isDirectInvocation } from './lib/isDirectInvocation.mjs';
 const here = path.dirname(fileURLToPath(import.meta.url));
 const defaultRepoRoot = path.resolve(here, '..');
 
-function defaultTargets() {
-  if (process.platform === 'darwin') {
-    // The macOS release job cross-packages both app architectures on one
-    // runner, so both optional binary packages must be copied up front.
+/**
+ * Resolve the ripgrep platform/arch targets to stage for the current host.
+ * Both macOS and Windows install both x64 and arm64 optional packages so
+ * electron-builder's `${platform}-${arch}` macro always finds its binary.
+ *
+ * @param {NodeJS.Platform} [platform]
+ * @param {string} [arch]
+ * @returns {Array<{ platform: NodeJS.Platform; arch: string }>}
+ */
+export function defaultTargets(platform = process.platform, arch = process.arch) {
+  if (platform === 'darwin') {
     return [
       { platform: 'darwin', arch: 'arm64' },
       { platform: 'darwin', arch: 'x64' },
     ];
   }
-  return [{ platform: process.platform, arch: process.arch }];
+  if (platform === 'win32') {
+    return [
+      { platform: 'win32', arch: 'x64' },
+      { platform: 'win32', arch: 'arm64' },
+    ];
+  }
+  return [{ platform, arch }];
 }
 
 function binaryName(platform) {

@@ -44,6 +44,10 @@ describe('download product choice', () => {
     for (const copy of [en.releases.downloadMatrix, es.releases.downloadMatrix]) {
       assert.notEqual(copy.products.desktop.title, copy.products.cli.title);
       assert.match(copy.products.cli.description, /Node\.js 26/);
+      assert.equal(copy.arch.macos.arm64, 'Apple Silicon / arm64');
+      assert.equal(copy.arch.macos.x64, 'Intel / x64');
+      assert.equal(copy.arch.generic.arm64, 'ARM64');
+      assert.equal(copy.arch.generic.x64, 'x64');
       assert(copy.platformNotes.windows.length > 0);
       assert(copy.verifySummary.length > 0);
     }

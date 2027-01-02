@@ -112,6 +112,7 @@ export function registerDesktopSmokeHandlers(): void {
     return {
       enabled: isDesktopSmokeEnabled(),
       artifactDir: getArtifactDir(),
+      arch: process.arch,
       offline: isOfflineSmokeRequested(),
       packagedSubset: isPackagedSubsetRequested(),
       ...(sqlLocal === 'native' || sqlLocal === 'wasm' ? { sqlLocal } : {}),

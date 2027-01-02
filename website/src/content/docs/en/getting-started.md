@@ -15,7 +15,7 @@ need their separate local toolchains before you can run them.
 Head to [linguacode.dev/releases](/releases) and grab the build for your platform. Every release ships:
 
 - macOS — Apple Silicon and Intel dmg installers; updater zips stay attached as metadata.
-- Windows — an x64 NSIS `.exe`. Preview builds may be unsigned and show SmartScreen.
+- Windows — x64 and arm64 NSIS `.exe` installers. Preview builds may be unsigned and show SmartScreen.
 - Linux — an x86_64 AppImage.
 
 Verify the download against `SHA256SUMS.txt` if you want a paranoid double-check:
