@@ -7,6 +7,7 @@ import { useUIStore } from '../../stores/uiStore';
 import { recordTrustEventBestEffort } from '../../stores/trustEventStore';
 import { clearLedger, exportLedgerJson } from '../../runtime/runLedger';
 import { trackEvent } from '../../utils/telemetry';
+import { isConsentManagedReportingAvailable } from '../../utils/telemetryPolicy';
 import { BASELINE_SENSITIVE_HEADERS } from '../../../shared/httpSensitiveHeaders';
 import { SettingsSection, SpecCard, SpecRow } from '../ui/SpecRow';
 import { Toggle } from './shared';
@@ -33,8 +34,10 @@ export function PrivacySection() {
   const setNativeExecutionAcknowledged = useSettingsStore(
     (state) => state.setNativeExecutionAcknowledged
   );
-  const statusKey =
-    telemetryConsent === 'granted'
+  const reportingAvailable = isConsentManagedReportingAvailable();
+  const statusKey = !reportingAvailable
+    ? 'privacy.telemetry.disabledStatus'
+    : telemetryConsent === 'granted'
       ? 'privacy.telemetry.granted'
       : telemetryConsent === 'declined'
         ? 'privacy.telemetry.declined'
@@ -48,7 +51,7 @@ export function PrivacySection() {
     <div className="space-y-6">
       <SettingsSection
         eyebrow={t('settings.privacy.title')}
-        description={t('privacy.description')}
+        description={t(reportingAvailable ? 'privacy.description' : 'privacy.descriptionDisabled')}
         chip={t('privacy.title')}
       >
         {/* Affine privacy controls grouped into one inset card. */}
@@ -56,14 +59,19 @@ export function PrivacySection() {
           <SpecRow
             searchTargetId="privacy-telemetry"
             label={t('privacy.telemetry.label')}
-            description={t('privacy.telemetry.hint')}
+            description={t(
+              reportingAvailable ? 'privacy.telemetry.hint' : 'privacy.telemetry.disabledHint'
+            )}
             control={
               <div className="flex flex-col items-end gap-1">
                 <Toggle
-                  value={telemetryConsent === 'granted'}
-                  onChange={() =>
-                    setTelemetryConsent(telemetryConsent === 'granted' ? 'declined' : 'granted')
-                  }
+                  value={reportingAvailable && telemetryConsent === 'granted'}
+                  disabled={!reportingAvailable}
+                  onChange={() => {
+                    if (reportingAvailable) {
+                      setTelemetryConsent(telemetryConsent === 'granted' ? 'declined' : 'granted');
+                    }
+                  }}
                   aria-label={t('privacy.telemetry.label')}
                 />
                 <span

@@ -86,15 +86,8 @@ jobs:
           # The web build therefore references Ruby/DuckDB WASM from
           # the public R2 runtime prefix uploaded in the next step.
           VITE_LINGUA_WEB_RUNTIME_BASE: ${{ secrets.R2_PUBLIC_BASE }}/web-runtime
-          # implementation — point the web bundle at the telemetry
-          # ingest endpoint on the update-server worker. Only the
-          # web build sets this; the desktop release workflow leaves
-          # it unset so packaged desktop builds stay telemetry-off
-          # by default (the renderer emitter no-ops without an
-          # endpoint, per `src/renderer/utils/telemetry.ts`). Local
-          # developers can override via `.env.local` to point at
-          # `http://localhost:8787/telemetry` with `wrangler dev`.
-          VITE_LINGUA_TELEMETRY_URL: https://updates.linguacode.dev/telemetry
+          # Production web builds ship with telemetry disabled at build time.
+          VITE_LINGUA_TELEMETRY_DISABLED: '1'
           # Lift the Node.js heap from the 4 GB default to 8 GB so
           # Vite/Rollup can finish bundling Monaco + i18n + plugins
           # without an out-of-memory GC death-spiral. The

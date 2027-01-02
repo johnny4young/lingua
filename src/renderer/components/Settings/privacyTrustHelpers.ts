@@ -140,6 +140,7 @@ export interface NetworkActivityRow {
  */
 export function buildNetworkActivityRows(args: {
   readonly telemetryConsent: 'granted' | 'declined' | 'unset';
+  readonly telemetryAvailable?: boolean;
   readonly licenseStatus: 'pro' | 'free' | 'invalid' | 'grace';
   readonly capsuleExportLastAt: number | null;
   readonly telemetryLastAt: number | null;
@@ -163,7 +164,10 @@ export function buildNetworkActivityRows(args: {
   return [
     {
       feature: 'telemetry',
-      status: args.telemetryConsent === 'granted' ? 'enabled' : 'disabled',
+      status:
+        (args.telemetryAvailable ?? true) && args.telemetryConsent === 'granted'
+          ? 'enabled'
+          : 'disabled',
       lastCallAt: args.telemetryLastAt,
     },
     {

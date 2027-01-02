@@ -1,20 +1,11 @@
 import { useTranslation } from 'react-i18next';
 import { useSettingsStore } from '../stores/settingsStore';
+import { isConsentManagedReportingAvailable } from '../utils/telemetryPolicy';
 import { OverlayBackdrop, OverlayCard } from './ui/chrome';
 
 /**
- * First-run telemetry consent prompt.
- *
- * Mounts once on boot when `telemetryConsent === 'unset'` AND the renderer
- * is running inside the desktop shell (the consent IPC bridge is present).
- * The web build intentionally never renders this — there is no telemetry
- * on web, so asking would be misleading.
- *
- * Allow → flips `telemetryConsent` to `granted` and mirrors to main via
- * the existing `consent:set` IPC (the settings store's `setTelemetryConsent`
- * already handles the mirror).
- * Decline → flips to `declined`, same mirror path.
- * Either choice removes the `unset` gate so this modal never reappears.
+ * First-run consent prompt; mounts only on desktop builds where telemetry or
+ * crash reporting is build-time enabled and `telemetryConsent === 'unset'`.
  */
 export function FirstRunConsentModal() {
   const { t } = useTranslation();
@@ -25,7 +16,7 @@ export function FirstRunConsentModal() {
     typeof window !== 'undefined' &&
     Boolean(window.lingua) &&
     window.lingua.platform !== 'web';
-  if (!isDesktop) return null;
+  if (!isDesktop || !isConsentManagedReportingAvailable()) return null;
   if (telemetryConsent !== 'unset') return null;
 
   return (

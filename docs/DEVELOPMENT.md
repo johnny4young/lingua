@@ -50,8 +50,8 @@ for the wiring.
 | `VITE_LINGUA_WEB_RUNTIME_BASE`       | web production build  | Public runtime prefix for oversized DuckDB/Ruby WASM. Defaults to `https://downloads.linguacode.dev/web-runtime`; deploys set it from `R2_PUBLIC_BASE`.           |
 | `VITE_LINGUA_TELEMETRY_URL`          | renderer build        | HTTPS endpoint that receives redacted telemetry events when the user has opted in. Unset disables telemetry.                                                      |
 | `VITE_LINGUA_TELEMETRY_DISABLED`     | renderer build        | Set to `1` to disable telemetry regardless of user choice.                                                                                                        |
-| `LINGUA_CRASH_REPORTER_URL`          | main runtime          | Minidump submission endpoint. Unset disables crash reporting.                                                                                                     |
-| `LINGUA_CRASH_REPORTER_DISABLED`     | main runtime          | Set to `1` to disable crash reporting regardless of user choice.                                                                                                  |
+| `LINGUA_CRASH_REPORTER_URL`          | renderer + main build | Minidump submission endpoint baked at build time. Unset disables crash reporting.                                                                                 |
+| `LINGUA_CRASH_REPORTER_DISABLED`     | build + main runtime  | Set to `1` to disable crash reporting regardless of user choice.                                                                                                  |
 
 Use [`.env.example`](../.env.example) as the safe template for local overrides. Never commit private keys, API tokens, signing certificates, webhook secrets, or real customer license tokens.
 

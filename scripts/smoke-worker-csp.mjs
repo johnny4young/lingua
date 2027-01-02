@@ -104,9 +104,12 @@ try {
     })
   );
   await page.getByTestId('app-chrome').waitFor({ timeout: 60_000 });
-  // A fresh profile asks about telemetry first.
-  await page.getByTestId('first-run-consent-decline').click();
-  await page.getByTestId('first-run-consent-modal').waitFor({ state: 'hidden' });
+  // Dismiss the first-run consent modal when a build enables telemetry or crash reporting.
+  const decline = page.getByTestId('first-run-consent-decline');
+  if (await decline.isVisible().catch(() => false)) {
+    await decline.click();
+    await page.getByTestId('first-run-consent-modal').waitFor({ state: 'hidden' });
+  }
   assert.ok(page.url().startsWith('app://lingua/'), page.url());
 
   // 1. The header each built file arrives with.

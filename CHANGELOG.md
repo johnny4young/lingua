@@ -6,6 +6,9 @@ The format follows Keep a Changelog and groups changes by release.
 
 ## [Unreleased]
 
+### Changed
+- Official desktop and web release builds now ship with telemetry and automatic crash reporting disabled at build time (`VITE_LINGUA_TELEMETRY_DISABLED=1`, `LINGUA_CRASH_REPORTER_DISABLED=1`, no ingest endpoints configured) and the update-server `/telemetry` route is off by default. On builds with both disabled, Lingua skips the first-run telemetry prompt without blocking the guided tour, locks the telemetry toggle off in Settings › Privacy with disabled-in-build copy, and reports Telemetry as disabled in Network activity even if consent was granted in an earlier version.
+
 ### Fixed
 - Importing a project from a zip now lists and writes only the files in the archive's own index. Before, a zip that held another uncompressed zip could show and extract the inner files too, and a crafted zip could add files that other tools do not show; archives whose headers contradict the index are now refused as malformed, as are those with a wrong checksum. Accented file names in zips made by macOS and Info-ZIP are no longer garbled, and the full names that some tools store next to a shortened one are used.
 - Importing a project from a zip no longer replaces one of its files with another when the disk treats their names as the same, such as `straße.txt` and `strasse.txt` on macOS. The import now fails and removes only what it had written, also after any other write error. Previewing a crafted zip with very long file names no longer freezes the app, nor does removing the files of a failed import. Projects and zips with more than 32 nested folders are refused as too large.

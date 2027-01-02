@@ -52,6 +52,7 @@ import { useBootCompletionMarkers } from './hooks/useBootCompletionMarkers';
 import { useLicenseSettingsNavigation } from './hooks/useLicenseSettingsNavigation';
 import { useCommandListener } from './hooks/useCommandListener';
 import { useTelemetry } from './hooks/useTelemetry';
+import { isConsentManagedReportingAvailable } from './utils/telemetryPolicy';
 import { getActiveTab, useEditorStore } from './stores/editorStore';
 import { openUtilitiesWorkspaceTab } from './runtime/openWorkspaceTab';
 import { usePluginStore } from './stores/pluginStore';
@@ -193,7 +194,10 @@ function AppChrome({
   }, [track]);
 
   useEffect(() => {
-    const firstRunConsentOpen = window.lingua?.platform !== 'web' && telemetryConsent === 'unset';
+    const firstRunConsentOpen =
+      isConsentManagedReportingAvailable() &&
+      window.lingua?.platform !== 'web' &&
+      telemetryConsent === 'unset';
 
     if (
       hasHandledAutoTourRef.current ||

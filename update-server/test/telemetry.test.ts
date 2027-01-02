@@ -148,8 +148,8 @@ function createMockCacheStorage(): { mockCache: Cache; store: Map<string, Respon
   return { mockCache, store };
 }
 
-function createEnv(): Env {
-  return { GITHUB_TOKEN: 'gh_test_token' };
+function createEnv(overrides: Partial<Env> = {}): Env {
+  return { GITHUB_TOKEN: 'gh_test_token', TELEMETRY_ENABLED: '1', ...overrides };
 }
 
 function postTelemetry(body: unknown, init: RequestInit = {}, ip = '203.0.113.1') {
@@ -163,6 +163,29 @@ function postTelemetry(body: unknown, init: RequestInit = {}, ip = '203.0.113.1'
     createEnv()
   );
 }
+
+describe('/telemetry route gate (disabled by default in production)', () => {
+  it('returns 404 for POST and OPTIONS when TELEMETRY_ENABLED is unset', async () => {
+    const prodEnv: Env = { GITHUB_TOKEN: 'gh_test_token' };
+    const postRes = await worker.fetch(
+      new Request('https://updates.linguacode.dev/telemetry', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'cf-connecting-ip': '203.0.113.9' },
+        body: JSON.stringify({ event: 'app.launched', properties: { platform: 'web' } }),
+      }),
+      prodEnv
+    );
+    expect(postRes.status).toBe(404);
+
+    const optionsRes = await worker.fetch(
+      new Request('https://updates.linguacode.dev/telemetry', {
+        method: 'OPTIONS',
+      }),
+      prodEnv
+    );
+    expect(optionsRes.status).toBe(404);
+  });
+});
 
 beforeEach(() => {
   vi.unstubAllGlobals();

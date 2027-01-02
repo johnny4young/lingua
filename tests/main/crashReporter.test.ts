@@ -24,6 +24,8 @@ describe('bootCrashReporter', () => {
   });
 
   afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
     vi.restoreAllMocks();
   });
 
@@ -80,6 +82,55 @@ describe('bootCrashReporter', () => {
     expect(options?.submitURL).toBe('https://example.test/report');
     // The `extra` map must not carry user-identifying data — only appVersion.
     expect(options?.extra).toEqual({ appVersion: '0.1.0' });
+  });
+
+  it('cannot be overridden by runtime LINGUA_CRASH_REPORTER_DISABLED=0 when baked disabled', async () => {
+    vi.stubGlobal('__LINGUA_CRASH_REPORTER_DISABLED__', '1');
+    vi.stubEnv('LINGUA_CRASH_REPORTER_DISABLED', '0');
+
+    const { bootCrashReporter } = await import('../../src/main/crashReporter');
+    const result = await bootCrashReporter({
+      appVersion: '0.1.0',
+      endpoint: 'https://example.test/report',
+      readConsentAtBoot: async () => 'granted',
+    });
+
+    expect(result).toEqual({ status: 'skipped-kill-switch' });
+    expect(crashReporterStart).not.toHaveBeenCalled();
+  });
+
+  it('ignores runtime LINGUA_CRASH_REPORTER_URL when no endpoint was baked at build time', async () => {
+    vi.stubGlobal('__LINGUA_CRASH_REPORTER_URL__', '');
+    vi.stubGlobal('__LINGUA_CRASH_REPORTER_DISABLED__', '');
+    vi.stubEnv('LINGUA_CRASH_REPORTER_URL', 'https://example.test/runtime-injected');
+    vi.stubEnv('LINGUA_CRASH_REPORTER_DISABLED', undefined);
+
+    const { bootCrashReporter } = await import('../../src/main/crashReporter');
+    const result = await bootCrashReporter({
+      appVersion: '0.1.0',
+      readConsentAtBoot: async () => 'granted',
+    });
+
+    expect(result).toEqual({ status: 'skipped-no-endpoint' });
+    expect(crashReporterStart).not.toHaveBeenCalled();
+  });
+
+  it('uses the baked build-time endpoint and ignores runtime LINGUA_CRASH_REPORTER_URL overrides', async () => {
+    vi.stubGlobal('__LINGUA_CRASH_REPORTER_URL__', 'https://example.test/baked');
+    vi.stubGlobal('__LINGUA_CRASH_REPORTER_DISABLED__', '');
+    vi.stubEnv('LINGUA_CRASH_REPORTER_URL', 'https://example.test/runtime-override');
+    vi.stubEnv('LINGUA_CRASH_REPORTER_DISABLED', undefined);
+
+    const { bootCrashReporter } = await import('../../src/main/crashReporter');
+    const result = await bootCrashReporter({
+      appVersion: '0.1.0',
+      readConsentAtBoot: async () => 'granted',
+    });
+
+    expect(result).toEqual({ status: 'started' });
+    expect(crashReporterStart).toHaveBeenCalledWith(
+      expect.objectContaining({ submitURL: 'https://example.test/baked' })
+    );
   });
 });
 

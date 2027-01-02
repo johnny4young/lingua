@@ -12,7 +12,9 @@ import {
   useTrustEventStore,
 } from '@/stores/trustEventStore';
 import { useUIStore } from '@/stores/uiStore';
+import { useSettingsStore } from '@/stores/settingsStore';
 import { _resetCommandBusForTesting, subscribeCommand } from '@/stores/commandBus';
+import { _resetEndpointCacheForTesting } from '@/utils/telemetryPolicy';
 
 const { trackEventMock } = vi.hoisted(() => ({
   trackEventMock: vi.fn(),
@@ -42,6 +44,8 @@ describe('PrivacyTrustSection', () => {
 
   afterEach(() => {
     cleanup();
+    vi.unstubAllEnvs();
+    _resetEndpointCacheForTesting();
     _resetPrivacyDashboardTelemetryForTesting();
     _resetCommandBusForTesting();
   });
@@ -204,5 +208,21 @@ describe('PrivacyTrustSection', () => {
     expect(screen.getByTestId('privacy-network-deeplink-updates')).toBeTruthy();
     expect(screen.queryByTestId('privacy-network-deeplink-capsule-export')).toBeNull();
     unsubscribe();
+  });
+
+  it('reports telemetry network row as disabled when build telemetry is unavailable despite granted consent', () => {
+    const initialSettings = useSettingsStore.getState();
+    try {
+      vi.stubEnv('VITE_LINGUA_TELEMETRY_DISABLED', undefined);
+      vi.stubEnv('VITE_LINGUA_TELEMETRY_URL', undefined);
+      _resetEndpointCacheForTesting();
+      useSettingsStore.setState({ ...initialSettings, telemetryConsent: 'granted' });
+      render(<PrivacyTrustSection />);
+      const row = screen.getByTestId('privacy-network-row-telemetry');
+      expect(row.querySelector('[data-testid="privacy-network-status-disabled"]')).toBeTruthy();
+      expect(row.querySelector('[data-testid="privacy-network-status-enabled"]')).toBeNull();
+    } finally {
+      useSettingsStore.setState(initialSettings, true);
+    }
   });
 });

@@ -11,15 +11,21 @@ describe('resolveTelemetryBase + trackEvent', () => {
   const initialSettings = useSettingsStore.getState();
   let fetchSpy: ReturnType<typeof vi.spyOn>;
 
-  beforeEach(() => {
+  beforeEach(async () => {
+    vi.stubEnv('VITE_LINGUA_TELEMETRY_DISABLED', undefined);
+    vi.stubEnv('VITE_LINGUA_TELEMETRY_URL', undefined);
+    const { _resetEndpointCacheForTesting } = await import('@/utils/telemetry');
+    _resetEndpointCacheForTesting();
     useSettingsStore.setState(initialSettings, true);
     fetchSpy = vi
       .spyOn(globalThis, 'fetch')
       .mockResolvedValue(new Response(null, { status: 204 }));
   });
 
-  afterEach(() => {
+  afterEach(async () => {
     vi.unstubAllEnvs();
+    const { _resetEndpointCacheForTesting } = await import('@/utils/telemetry');
+    _resetEndpointCacheForTesting();
     useSettingsStore.setState(initialSettings, true);
     vi.restoreAllMocks();
   });
@@ -100,6 +106,8 @@ describe('readEndpoint URL validation', () => {
 
   beforeEach(async () => {
     useSettingsStore.setState(initialSettings, true);
+    vi.stubEnv('VITE_LINGUA_TELEMETRY_DISABLED', undefined);
+    vi.stubEnv('VITE_LINGUA_TELEMETRY_URL', undefined);
     fetchSpy = vi
       .spyOn(globalThis, 'fetch')
       .mockResolvedValue(new Response(null, { status: 204 }));
@@ -248,5 +256,81 @@ describe('readEndpoint URL validation', () => {
     await trackEvent('app.launched', { platform: 'darwin' });
 
     expect(fetchSpy).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('telemetry and crash reporting build availability', () => {
+  beforeEach(async () => {
+    vi.stubEnv('VITE_LINGUA_TELEMETRY_DISABLED', undefined);
+    vi.stubEnv('VITE_LINGUA_TELEMETRY_URL', undefined);
+    const { _resetEndpointCacheForTesting } = await import('@/utils/telemetryPolicy');
+    _resetEndpointCacheForTesting();
+  });
+
+  afterEach(async () => {
+    vi.unstubAllEnvs();
+    const { _resetEndpointCacheForTesting } = await import('@/utils/telemetryPolicy');
+    _resetEndpointCacheForTesting();
+    vi.restoreAllMocks();
+  });
+
+  it('reports telemetry availability from endpoint and kill switch', async () => {
+    const {
+      _resetEndpointCacheForTesting,
+      isTelemetryAvailable,
+    } = await import('@/utils/telemetryPolicy');
+
+    _resetEndpointCacheForTesting();
+    expect(isTelemetryAvailable()).toBe(false);
+
+    vi.stubEnv('VITE_LINGUA_TELEMETRY_URL', 'https://updates.linguacode.dev/telemetry');
+    vi.stubEnv('VITE_LINGUA_TELEMETRY_DISABLED', '1');
+    _resetEndpointCacheForTesting();
+    expect(isTelemetryAvailable()).toBe(false);
+
+    vi.stubEnv('VITE_LINGUA_TELEMETRY_DISABLED', '0');
+    _resetEndpointCacheForTesting();
+    expect(isTelemetryAvailable()).toBe(true);
+  });
+
+  it('reports crash reporting availability independently on desktop vs web', async () => {
+    const policy = await import('@/utils/telemetryPolicy');
+    const originalLingua = window.lingua;
+    try {
+      Object.defineProperty(window, 'lingua', {
+        configurable: true,
+        writable: true,
+        value: { platform: 'darwin' },
+      });
+      policy._resetEndpointCacheForTesting();
+      expect(policy.isCrashReportingAvailable()).toBe(false);
+      expect(policy.isConsentManagedReportingAvailable()).toBe(false);
+
+      policy._setCrashReportingAvailableForTesting(true);
+      expect(policy.isCrashReportingAvailable()).toBe(true);
+      expect(policy.isConsentManagedReportingAvailable()).toBe(true);
+
+      Object.defineProperty(window, 'lingua', {
+        configurable: true,
+        writable: true,
+        value: { platform: 'web' },
+      });
+      expect(policy.isCrashReportingAvailable()).toBe(false);
+      expect(policy.isConsentManagedReportingAvailable()).toBe(false);
+
+      Object.defineProperty(window, 'lingua', {
+        configurable: true,
+        writable: true,
+        value: undefined,
+      });
+      expect(policy.isCrashReportingAvailable()).toBe(false);
+      expect(policy.isConsentManagedReportingAvailable()).toBe(false);
+    } finally {
+      Object.defineProperty(window, 'lingua', {
+        configurable: true,
+        writable: true,
+        value: originalLingua,
+      });
+    }
   });
 });

@@ -26,6 +26,12 @@ function resolveChangelogJson() {
   return JSON.stringify(JSON.stringify(parseChangelog(markdown)));
 }
 
+function resolveCrashReporterAvailable(fileEnv: Record<string, string> = {}): boolean {
+  const disabled = resolveBuildTimeEnvVar(fileEnv, 'LINGUA_CRASH_REPORTER_DISABLED');
+  if (disabled === '1' || disabled === 'true') return false;
+  return resolveBuildTimeEnvVar(fileEnv, 'LINGUA_CRASH_REPORTER_URL').length > 0;
+}
+
 export function getSharedBuildDefines(fileEnv: Record<string, string> = {}) {
   return {
     __LINGUA_BUILD_DATE__: JSON.stringify(new Date().toISOString()),
@@ -33,6 +39,7 @@ export function getSharedBuildDefines(fileEnv: Record<string, string> = {}) {
     __LINGUA_APP_VERSION__: JSON.stringify(resolveAppVersion()),
     __LINGUA_CHANGELOG_JSON__: resolveChangelogJson(),
     __LINGUA_E2E_HOOKS__: JSON.stringify(process.env.LINGUA_E2E_HOOKS === '1'),
+    __LINGUA_CRASH_REPORTER_AVAILABLE__: JSON.stringify(resolveCrashReporterAvailable(fileEnv)),
   };
 }
 

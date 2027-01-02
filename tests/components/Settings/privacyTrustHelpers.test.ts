@@ -109,6 +109,18 @@ describe('buildNetworkActivityRows — license lastCall', () => {
     });
     expect(rows.find((r) => r.feature === 'license')?.lastCallAt).toBeNull();
   });
+
+  it('reports telemetry as disabled when telemetryAvailable is false even if consent was granted', () => {
+    const rows = buildNetworkActivityRows({
+      telemetryConsent: 'granted',
+      telemetryAvailable: false,
+      licenseStatus: 'free',
+      capsuleExportLastAt: null,
+      telemetryLastAt: null,
+      updateCheckLastAt: null,
+    });
+    expect(rows.find((r) => r.feature === 'telemetry')?.status).toBe('disabled');
+  });
 });
 
 describe('formatRelativeTimestamp — localized privacy labels', () => {
