@@ -1,0 +1,41 @@
+name: Clean up closed PR caches
+
+# GitHub Actions caps repository caches at 10 GB and evicts oldest entries
+# once exceeded. Removing per-PR caches as soon as a PR closes keeps the
+# main-branch pnpm stores from being evicted.
+on:
+  pull_request:
+    types: [closed]
+
+permissions:
+  actions: write
+
+concurrency:
+  group: cleanup-pr-caches-${{ github.event.pull_request.number }}
+  cancel-in-progress: false
+
+jobs:
+  cleanup:
+    name: Delete caches for closed PR
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Delete caches scoped to this PR ref
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PR_REF: refs/pull/${{ github.event.pull_request.number }}/merge
+        run: |
+          set -euo pipefail
+          ids="$(gh api --paginate "repos/${GH_REPO}/actions/caches?ref=${PR_REF}&per_page=100" --jq '.actions_caches[].id')"
+          if [[ -z "${ids}" ]]; then
+            echo "No Actions caches found for ${PR_REF}."
+            exit 0
+          fi
+          deleted=0
+          while IFS= read -r id; do
+            [[ -n "${id}" ]] || continue
+            gh api --method DELETE "repos/${GH_REPO}/actions/caches/${id}" >/dev/null || true
+            deleted=$((deleted + 1))
+          done <<< "${ids}"
+          echo "Deleted ${deleted} cache entry(ies) for ${PR_REF}."

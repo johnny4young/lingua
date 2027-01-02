@@ -124,6 +124,7 @@ jobs:
         with:
           ref: ${{ env.RELEASE_REF }}
           fetch-depth: 1
+          persist-credentials: false
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
@@ -135,6 +136,8 @@ jobs:
             license-server/pnpm-lock.yaml
             update-server/pnpm-lock.yaml
       - run: pnpm install --frozen-lockfile
+        env:
+          ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
       - name: Check changelog and release version
         run: pnpm run changelog:check -- --release-tag "${RELEASE_TAG}" --from "${RELEASE_TAG}"
       - name: Check third-party license policy
@@ -183,13 +186,20 @@ jobs:
         with:
           ref: ${{ env.RELEASE_REF }}
           fetch-depth: 1
+          persist-credentials: false
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .nvmrc
           check-latest: true
           cache: 'pnpm'
+          cache-dependency-path: |
+            pnpm-lock.yaml
+            license-server/pnpm-lock.yaml
+            update-server/pnpm-lock.yaml
       - run: pnpm install --frozen-lockfile
+        env:
+          ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
       - name: Build and validate CLI npm package
         run: pnpm run package:cli -- --package-only
       - name: Smoke installed CLI package
@@ -229,13 +239,20 @@ jobs:
         with:
           ref: ${{ env.RELEASE_REF }}
           fetch-depth: 1
+          persist-credentials: false
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .nvmrc
           check-latest: true
           cache: 'pnpm'
+          cache-dependency-path: |
+            pnpm-lock.yaml
+            license-server/pnpm-lock.yaml
+            update-server/pnpm-lock.yaml
       - run: pnpm install --frozen-lockfile
+        env:
+          ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
       - name: Build native standalone CLI
         shell: bash
         env:
@@ -294,12 +311,17 @@ jobs:
         with:
           ref: ${{ env.RELEASE_REF }}
           fetch-depth: 1
+          persist-credentials: false
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .nvmrc
           check-latest: true
           cache: 'pnpm'
+          cache-dependency-path: |
+            pnpm-lock.yaml
+            license-server/pnpm-lock.yaml
+            update-server/pnpm-lock.yaml
       - run: pnpm install --frozen-lockfile
 
       - name: Build desktop bundles
@@ -443,12 +465,17 @@ jobs:
         with:
           ref: ${{ env.RELEASE_REF }}
           fetch-depth: 1
+          persist-credentials: false
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .nvmrc
           check-latest: true
           cache: 'pnpm'
+          cache-dependency-path: |
+            pnpm-lock.yaml
+            license-server/pnpm-lock.yaml
+            update-server/pnpm-lock.yaml
       - run: pnpm install --frozen-lockfile
 
       - name: Build desktop bundles
@@ -536,12 +563,17 @@ jobs:
         with:
           ref: ${{ env.RELEASE_REF }}
           fetch-depth: 1
+          persist-credentials: false
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .nvmrc
           check-latest: true
           cache: 'pnpm'
+          cache-dependency-path: |
+            pnpm-lock.yaml
+            license-server/pnpm-lock.yaml
+            update-server/pnpm-lock.yaml
       - run: pnpm install --frozen-lockfile
 
       - name: Build desktop bundles

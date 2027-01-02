@@ -20,7 +20,10 @@ on:
     paths:
       - 'website/**'
       - 'CHANGELOG.md'
-      - 'docs/**'
+      - 'docs/press-kit/**'
+      - 'docs/seo-pages/**'
+      - 'docs/examples/deterministic-run.capsule.json'
+      - 'docs/runbooks/evidence-journey-pilot.md'
       - '.github/workflows/deploy-website.yml'
   release:
     types: [published]
@@ -49,11 +52,14 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+          persist-credentials: false
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .nvmrc
           check-latest: true
+          cache: 'npm'
+          cache-dependency-path: website/package-lock.json
 
       - name: Install (standalone npm package)
         run: npm ci --no-audit --no-fund
@@ -114,6 +120,6 @@ jobs:
         # `lingua-app` project via deploy-web.yml.)
         run: |
           set -euo pipefail
-          npx --yes wrangler@4 pages deploy dist \
+          npx --yes wrangler@4.131.0 pages deploy dist \
             --project-name lingua-web \
             --branch main

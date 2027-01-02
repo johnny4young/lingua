@@ -79,4 +79,16 @@ describe('website deploy workflow', () => {
     expect(hours.split(',').length).toBeGreaterThan(1);
     expect(workflow).not.toMatch(/ref:\s/u);
   });
+
+  it('narrows docs path triggers to website-synced sources and pins wrangler', () => {
+    const workflow = readFileSync(WORKFLOW_PATH, 'utf-8');
+    expect(workflow).not.toContain("- 'docs/**'");
+    expect(workflow).toContain("- 'docs/press-kit/**'");
+    expect(workflow).toContain("- 'docs/seo-pages/**'");
+    expect(workflow).toContain("- 'docs/examples/deterministic-run.capsule.json'");
+    expect(workflow).toContain("- 'docs/runbooks/evidence-journey-pilot.md'");
+    expect(workflow).toMatch(/npx --yes wrangler@\d+\.\d+\.\d+ pages deploy dist/u);
+    expect(workflow).toContain("cache: 'npm'");
+    expect(workflow).toContain('cache-dependency-path: website/package-lock.json');
+  });
 });

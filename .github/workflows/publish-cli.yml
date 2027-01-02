@@ -29,6 +29,7 @@ jobs:
   verify-cli:
     name: Verify immutable CLI artifact
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       contents: read
     env:
@@ -164,6 +165,7 @@ jobs:
     name: Promote verified CLI artifact
     needs: verify-cli
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     environment:
       name: npm-production
       url: https://www.npmjs.com/package/@linguacode/cli

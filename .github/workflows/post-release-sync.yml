@@ -14,10 +14,7 @@ on:
         required: true
         type: string
 
-permissions:
-  contents: write
-  pull-requests: write
-  actions: write
+permissions: {}
 
 concurrency:
   group: post-release-sync
@@ -29,6 +26,10 @@ jobs:
     if: github.event_name == 'workflow_dispatch' || !github.event.release.prerelease
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    permissions:
+      contents: write
+      pull-requests: write
+      actions: write
     env:
       RELEASE_TAG: ${{ github.event.release.tag_name || inputs.release_tag }}
       GH_TOKEN: ${{ github.token }}
@@ -56,6 +57,8 @@ jobs:
         with:
           node-version-file: .nvmrc
           check-latest: true
+          cache: 'npm'
+          cache-dependency-path: website/package-lock.json
 
       - name: Regenerate published surfaces
         shell: bash

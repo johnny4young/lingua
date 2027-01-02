@@ -25,6 +25,7 @@ jobs:
     name: Promote cask and CLI formula
     if: github.event_name == 'workflow_dispatch' || !github.event.release.prerelease
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     env:
       RELEASE_TAG: ${{ github.event.release.tag_name || inputs.release_tag }}
       TAP_REPOSITORY: johnny4young/homebrew-tap

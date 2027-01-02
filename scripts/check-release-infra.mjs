@@ -11,9 +11,8 @@
  * before any build, so a misconfigured bucket fails the preflight instead of a
  * 4-minute macOS build + a published draft release.
  *
- * Run standalone (`pnpm run check:release-infra`), inside `release:preflight`,
- * and as an early fail-fast job in `release.yml`. Pure logic + tests:
- * `scripts/lib/releaseInfra.mjs`, `tests/scripts/releaseInfra.test.ts`.
+ * Run standalone (`pnpm run check:release-infra`) or inside `release:preflight`.
+ * Pure logic + tests: `scripts/lib/releaseInfra.mjs`, `tests/scripts/releaseInfra.test.ts`.
  *
  * Exit codes: 0 ready (warnings allowed), 1 not ready / misconfigured.
  */
