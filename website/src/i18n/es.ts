@@ -10,8 +10,8 @@ export function proOfferCopy(offer: ProOffer) {
       price: `${price} una vez`,
       tag: active ? 'Early Adopter' : 'Pago único',
       desc: active
-        ? `Licencia perpetua + 12 meses de actualizaciones incluidos. Precio Early Adopter hasta el ${date} (regular ${regularPrice}).`
-        : 'Licencia perpetua + 12 meses de actualizaciones incluidos.',
+        ? `Licencia perpetua + 12 meses de actualizaciones de funciones (5 años de actualizaciones de seguridad gratis). Precio Early Adopter hasta el ${date} (regular ${regularPrice}).`
+        : 'Licencia perpetua + 12 meses de actualizaciones de funciones (5 años de actualizaciones de seguridad gratis).',
       ...(active ? { originalPrice: regularPrice } : {}),
     },
     table: {
@@ -28,8 +28,8 @@ export function proOfferCopy(offer: ProOffer) {
       ? `Pro a ${price} Early Adopter (regular ${regularPrice} pago único, hasta el ${date})`
       : `Pro a ${price} una vez`,
     ledePro: active
-      ? `Pro cuesta ${price} una vez para Early Adopters hasta el ${date} (regular ${regularPrice}) por una licencia perpetua y 12 meses de actualizaciones;`
-      : `Pro cuesta ${price} una vez por una licencia perpetua y 12 meses de actualizaciones;`,
+      ? `Pro cuesta ${price} una vez para Early Adopters hasta el ${date} (regular ${regularPrice}) por una licencia perpetua, 12 meses de actualizaciones de funciones y actualizaciones de seguridad gratuitas durante el período de soporte de 5 años;`
+      : `Pro cuesta ${price} una vez por una licencia perpetua, 12 meses de actualizaciones de funciones y actualizaciones de seguridad gratuitas durante el período de soporte de 5 años;`,
     pressPro: active
       ? `Pro a ${price} Early Adopter hasta el ${date} (regular ${regularPrice} pago único)`
       : `Pro a ${price} una vez`,
@@ -443,7 +443,7 @@ export const es = {
       `Free, Mensual a $5/mes, ${proCopy.seoPro} y Team a $7/asiento/mes. Licencias verificadas offline. Acceso de pago gratis para estudiantes y docentes verificados.`,
     eyebrow: 'Precios',
     heading: 'Cuatro tiers. Paga solo por lo que necesitas.',
-    lede: `Mensual es una suscripción de $5/mes. ${proCopy.ledePro} renueva solo si quieres releases posteriores. Team cuesta $7/asiento/mes con facturación. Free cubre scratchpads de hasta tres pestañas para siempre. Las licencias se verifican offline.`,
+    lede: `Mensual es una suscripción de $5/mes. ${proCopy.ledePro} renueva solo si quieres versiones de funciones posteriores. Team cuesta $7/asiento/mes con facturación. Free cubre scratchpads de hasta tres pestañas para siempre. Las licencias se verifican offline.`,
     trialCallout: {
       text: '¿Primera vez? Prueba Pro gratis 14 días — sin tarjeta de crédito.',
       linkText: 'Cómo empezar →',
@@ -502,12 +502,13 @@ export const es = {
           name: 'Pro',
           ...proCopy.table,
           cadence: 'una vez',
-          bestFor: 'Licencia perpetua + 12 meses de actualizaciones incluidos',
+          bestFor: 'Licencia perpetua + 12 meses de actualizaciones de funciones (5 años de seguridad gratis)',
           features: [
             'Todo lo de Mensual',
             'Licencia perpetua — tu acceso de pago nunca caduca',
-            '12 meses de actualizaciones incluidos',
-            'Renovación opcional para actualizaciones posteriores',
+            '12 meses de actualizaciones de funciones incluidos',
+            'Actualizaciones de seguridad gratuitas durante el período de soporte de 5 años',
+            'Renovación opcional para actualizaciones de funciones posteriores',
             'Soporte prioritario por email durante la ventana de actualizaciones',
           ],
           cta: 'Comprar Pro',
@@ -550,7 +551,7 @@ export const es = {
       },
       {
         q: '¿Qué pasa cuando terminan las actualizaciones del pago único Pro?',
-        a: 'Las funciones de pago siguen desbloqueadas para siempre. La compra única de Pro incluye 12 meses de nuevas releases; renovar es opcional si quieres mantener vigente tu elegibilidad para actualizaciones posteriores. Tu token firmado sigue funcionando offline.',
+        a: 'Las funciones de pago siguen desbloqueadas para siempre. La compra única de Pro incluye 12 meses de nuevas versiones de funciones; las actualizaciones de seguridad en tu línea principal soportada siguen siendo gratuitas durante el período de soporte declarado de 5 años, y renovar es opcional si quieres actualizaciones de funciones posteriores. Tu token firmado sigue funcionando offline.',
       },
     ],
   },

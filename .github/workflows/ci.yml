@@ -693,6 +693,7 @@ jobs:
         run: |
           npm ci --no-audit --no-fund
           npm test
+          node scripts/check-security-txt.mjs
       # Run only after all independently locked packages are installed. The
       # configuration models each package as its own dependency boundary, and
       # the second command plants then removes one unused file per boundary to

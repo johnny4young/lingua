@@ -10,8 +10,8 @@ export function proOfferCopy(offer: ProOffer) {
       price: `${price} once`,
       tag: active ? 'Early Adopter' : 'Pay once',
       desc: active
-        ? `Perpetual license + 12 months of updates included. Early Adopter price through ${date} (regularly ${regularPrice}).`
-        : 'Perpetual license + 12 months of updates included.',
+        ? `Perpetual license + 12 months of feature updates (free 5-year security updates). Early Adopter price through ${date} (regularly ${regularPrice}).`
+        : 'Perpetual license + 12 months of feature updates (free 5-year security updates).',
       ...(active ? { originalPrice: regularPrice } : {}),
     },
     table: {
@@ -28,8 +28,8 @@ export function proOfferCopy(offer: ProOffer) {
       ? `Pro at ${price} Early Adopter (regularly ${regularPrice} one-time, through ${date})`
       : `Pro at ${price} one-time`,
     ledePro: active
-      ? `Pro is ${price} one-time for Early Adopters through ${date} (regularly ${regularPrice}) for a perpetual license and 12 months of updates;`
-      : `Pro is ${price} once for a perpetual license and 12 months of updates;`,
+      ? `Pro is ${price} one-time for Early Adopters through ${date} (regularly ${regularPrice}) for a perpetual license, 12 months of feature updates, and free security updates during the 5-year support period;`
+      : `Pro is ${price} once for a perpetual license, 12 months of feature updates, and free security updates during the 5-year support period;`,
     pressPro: active
       ? `Pro at ${price} Early Adopter through ${date} (regularly ${regularPrice} one-time)`
       : `Pro at ${price} one-time`,
@@ -443,7 +443,7 @@ export const en = {
       `Free, Monthly at $5/mo, ${proCopy.seoPro}, and Team at $7/seat/mo. Offline-verified license keys. Free paid access for verified students and educators.`,
     eyebrow: 'Pricing',
     heading: 'Four tiers. Pay only for what you need.',
-    lede: `Monthly is a $5/month subscription. ${proCopy.ledePro} renew only if you want later releases. Team is $7/seat/month with invoicing. Free covers three-tab scratchpads forever. License keys verify offline.`,
+    lede: `Monthly is a $5/month subscription. ${proCopy.ledePro} renew only if you want later feature releases. Team is $7/seat/month with invoicing. Free covers three-tab scratchpads forever. License keys verify offline.`,
     trialCallout: {
       text: 'First time? Try Pro free for 14 days — no credit card.',
       linkText: 'How to start →',
@@ -502,12 +502,13 @@ export const en = {
           name: 'Pro',
           ...proCopy.table,
           cadence: 'one-time',
-          bestFor: 'Perpetual license + 12 months of updates included',
+          bestFor: 'Perpetual license + 12 months of feature updates (free 5-year security updates)',
           features: [
             'Everything in Monthly',
             'Perpetual license — paid tier never expires',
-            '12 months of updates included',
-            'Optional renewal for later updates',
+            '12 months of feature updates included',
+            'Free security updates for the 5-year support period',
+            'Optional renewal for later feature updates',
             'Priority email support during the update window',
           ],
           cta: 'Buy Pro',
@@ -550,7 +551,7 @@ export const en = {
       },
       {
         q: 'What happens after my one-time Pro updates end?',
-        a: 'Your paid features stay unlocked forever. The one-time Pro purchase includes 12 months of new releases; renewal is optional if you want to keep your update eligibility current. Your signed token continues to work offline.',
+        a: 'Your paid features stay unlocked forever. The one-time Pro purchase includes 12 months of new feature releases; security updates on your supported major release line remain free for the declared 5-year support period, and renewal is optional if you want later feature updates. Your signed token continues to work offline.',
       },
     ],
   },

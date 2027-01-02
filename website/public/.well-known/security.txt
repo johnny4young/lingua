@@ -1,0 +1,7 @@
+Contact: mailto:security@linguacode.dev
+Contact: https://github.com/johnny4young/lingua/security/advisories/new
+Expires: 2027-12-20T00:00:00Z
+Preferred-Languages: en, es
+Canonical: https://linguacode.dev/.well-known/security.txt
+Policy: https://linguacode.dev/security
+Policy: https://github.com/johnny4young/lingua/blob/main/SECURITY.md

@@ -6,19 +6,23 @@ release automation live together in this repository.
 ## Supported Versions
 
 Security fixes are accepted against the `main` branch and the current production
-deployment at https://linguacode.dev.
+deployment at https://linguacode.dev. For the full 5-year minimum support period,
+tier upgrade conditions, and EU CRA regulatory reporting process, see the
+repository root [`SECURITY.md`](../SECURITY.md).
 
 ## Reporting a Vulnerability
 
 Please do not publish exploit details, secrets, customer data, or bypass steps in
 a public issue.
 
-Preferred reporting path:
+Preferred private reporting paths (also published at
+`https://linguacode.dev/.well-known/security.txt`):
 
-1. Use GitHub private vulnerability reporting if it is enabled for this
-   repository.
-2. If that is unavailable, open a minimal public issue that says a private
-   security report is needed, without including exploit details.
+1. **GitHub Private Vulnerability Reporting** — use the repository's
+   **Security → Advisories → Report a vulnerability** form when enabled.
+2. **Direct email (independent of GitHub)** — send details to
+   `security@linguacode.dev`. Initial acknowledgment target is within 2 business
+   days (within 24 hours if active exploitation is reported).
 
 Include:
 

@@ -179,13 +179,13 @@ const TIER_HUMAN: Record<SendLicenseEmailInput['tier'], string> = {
 
 function lifetimeUpdateTerms(supportWindowEndsAt: number | null): string {
   if (supportWindowEndsAt === null) {
-    return 'Your Pro features stay unlocked forever. Renewal is optional if you want later updates.';
+    return 'Your Pro features stay unlocked forever, and security updates on your supported major line remain free during the 5-year support period. Renewal is optional if you want later feature updates.';
   }
 
   return [
     'Your Pro features stay unlocked forever.',
-    `Included updates and priority email support run through ${formatExpiresOn(supportWindowEndsAt)}.`,
-    'Renewal is optional if you want later updates.',
+    `Included feature updates and priority email support run through ${formatExpiresOn(supportWindowEndsAt)}, and security updates on your supported major line remain free during the 5-year support period.`,
+    'Renewal is optional if you want later feature updates.',
   ].join(' ');
 }
 
@@ -196,9 +196,9 @@ function paidUpdatesSummary(
 ): string {
   if (tier === 'pro_lifetime') {
     if (supportWindowEndsAt === null) {
-      return 'Features stay unlocked forever (optional renewal for future updates)';
+      return 'Features stay unlocked forever; security updates remain free during the 5-year support period (optional renewal for future feature updates)';
     }
-    return `Through ${formatExpiresOn(supportWindowEndsAt)} (features stay unlocked forever)`;
+    return `Through ${formatExpiresOn(supportWindowEndsAt)} (features stay unlocked forever; security updates remain free during the 5-year support period)`;
   }
   if (tier === 'pro' || tier === 'team') {
     if (typeof expiresAt === 'number' && Number.isFinite(expiresAt)) {

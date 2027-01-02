@@ -21,8 +21,8 @@ describe('one-time Pro public contract', () => {
     const licensingEnglish = websiteSource('website/src/pages/licensing.astro');
     const licensingSpanish = websiteSource('website/src/pages/es/licensing.astro');
 
-    expect(english).toContain('12 months of updates');
-    expect(spanish).toContain('12 meses de actualizaciones');
+    expect(english).toContain('12 months of feature updates');
+    expect(spanish).toContain('12 meses de actualizaciones de funciones');
     // The pay-once tier is a perpetual entitlement. Wording is name-neutral
     // (paid, not Pro/Lifetime) so it survives the tier-name alignment.
     expect(licensingEnglish).toMatch(/your paid entitlement never expires/u);

@@ -6,19 +6,25 @@ Do not open public GitHub issues for security vulnerabilities.
 
 ## Supported Versions and Support Period
 
-Lingua provides security updates for each public stable major release line for a minimum support period of **5 years (60 months)** from that major line's initial public release date (aligned with EU Cyber Resilience Act Article 13(8)). Within a supported major line, security fixes ship on the latest minor/patch release; users stay covered by updating within that major line.
+Lingua provides security updates for each public stable major release line for a minimum support period of **5 years (60 months)** from that major line's initial public release date (aligned with EU Cyber Resilience Act Article 13(8)). Within a supported major line, security fixes ship on the latest minor/patch release at **no additional cost across all tiers** — including one-time Pro licenses after their 12-month included feature-updates window ends.
 
 | Release line | Supported | Security update policy |
 | --- | --- | --- |
-| Current public stable major line | Yes | Security updates delivered via the latest release on the active major line for at least 5 years from its initial release date |
-| Earlier major lines past end of support | No | End of life; upgrade to the current supported major line |
+| Current public stable major line | Yes | Free security updates across all tiers delivered via the latest release on the active major line for at least 5 years from its initial release date |
+| Earlier major lines past end of support | No | End of life; upgrade to the current supported major line (see upgrade conditions below) |
 | Unreleased / pre-release builds | Best effort | Reported issues are fixed on `main` before tagging |
 
 The exact support end date (month and year) for each major release line is disclosed at purchase and published with that major line's release notes.
 
+### Upgrading After a Major Line Reaches End of Support
+
+- **Free** — upgrades to a newer supported major line at no cost.
+- **Active Monthly, Team, and Education plans** — include upgrades to newer supported major lines at no additional cost while the plan stays active.
+- **One-time Pro licenses** — receive free security updates on their major release line throughout its 5-year support period without renewing. After that major line reaches end of support, moving to a newer major line with Pro features requires an optional update renewal (or you can upgrade on the Free tier at no cost).
+
 ## Reporting a Vulnerability
 
-You can report a security vulnerability through either of the following private channels:
+You can report a security vulnerability through either of the following private channels (also published at [`https://linguacode.dev/.well-known/security.txt`](https://linguacode.dev/.well-known/security.txt)):
 
 1. **GitHub Private Vulnerability Reporting** — use the repository's **Security → Advisories → Report a vulnerability** form (when enabled on the repository).
 2. **Direct email (independent of GitHub)** — send details to `security@linguacode.dev`. If you need an encrypted exchange before sharing proof-of-concept details, send an initial note requesting an encrypted channel and we will share a PGP key fingerprint or secure transfer link directly.

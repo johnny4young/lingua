@@ -240,6 +240,32 @@ describe('verifyLicenseToken', () => {
     }
   });
 
+  it('keeps Pro Lifetime active on security releases built years after its 12-month feature-update window', async () => {
+    const threeYearsMs = 3 * 365 * DAY_MS;
+    const supportWindowEndsAt = new Date(now - threeYearsMs).toISOString();
+    const token = await signLicenseTokenForTest(
+      buildPayload({
+        productId: 'lingua_lifetime',
+        tier: 'pro_lifetime',
+        issuedAt: new Date(now - 4 * 365 * DAY_MS).toISOString(),
+        supportWindowEndsAt,
+      }),
+      keys.privateKey
+    );
+
+    const result = await verifyLicenseToken(token, keys.publicKey, {
+      now,
+      buildDate: new Date(now).toISOString(),
+    });
+
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(result.state).toBe('active');
+      expect(result.updatesIncludedUntil).toBe(Date.parse(supportWindowEndsAt));
+      expect(result.updatesLapsed).toBe(true);
+    }
+  });
+
   it('bases the Pro Lifetime renewal notice on the build date, not the current clock', async () => {
     const supportWindowEndsAt = new Date(now - 30 * DAY_MS).toISOString();
     const token = await signLicenseTokenForTest(

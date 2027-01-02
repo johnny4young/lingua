@@ -272,7 +272,8 @@ describe('GET /licenses/recover/confirm', () => {
     expect(requestBody.text).toContain('recover.token.abc');
     expect(requestBody.html).toContain('recover.token.abc');
     expect(requestBody.text).toContain('Your Pro features stay unlocked forever.');
-    expect(requestBody.html).toContain('Renewal is optional if you want later updates.');
+    expect(requestBody.text).toContain('security updates on your supported major line remain free during the 5-year support period');
+    expect(requestBody.html).toContain('Renewal is optional if you want later feature updates.');
   });
 
   it('prefers an older paid license over a newer free trial during recovery', async () => {

@@ -22,7 +22,7 @@ Lingua se descarga y usa gratis sin cuenta ni clave de licencia. Los planes pago
 | Notebooks, IA BYOK, historial completo | — | Incluido | Incluido | Incluido |
 | Facturación y actualizaciones | Gratis siempre | Cancela cuando quieras | Perpetua + 12 meses de updates | Gestión de asientos + facturas |
 
-> **Precio vigente de Pro:** Revisa [Precios](/es/pricing) para ver el precio actual de Pro (incluidas ofertas Early Adopter) y el checkout directo por Polar. Pro es una licencia perpetua: al terminar los 12 meses de actualizaciones incluidas, tu versión y tu acceso Pro nunca vencen.
+> **Precio vigente de Pro:** Revisa [Precios](/es/pricing) para ver el precio actual de Pro (incluidas ofertas Early Adopter) y el checkout directo por Polar. Pro es una licencia perpetua: al terminar los 12 meses de actualizaciones de funciones incluidas, tu versión y tu acceso Pro nunca vencen, y las actualizaciones de seguridad en tu línea principal soportada siguen siendo gratuitas durante el período de soporte declarado de 5 años.
 
 ## Prueba gratuita de 14 días y Educación
 

@@ -6,6 +6,9 @@ The format follows Keep a Changelog and groups changes by release.
 
 ## [Unreleased]
 
+### Changed
+- Published `/.well-known/security.txt` (RFC 9116) with automated freshness validation in website checks, clarified across security, licensing, pricing, terms, email, and Settings copy that security updates stay free across all tiers throughout the declared 5-year major-line support period, documented major-version end-of-support upgrade conditions in `SECURITY.md`, aligned `website/SECURITY.md` and `/security` response targets with `SECURITY.md`, and added a readiness status table to the CRA incident runbook.
+
 ### Fixed
 - Importing a project from a zip now lists and writes only the files in the archive's own index. Before, a zip that held another uncompressed zip could show and extract the inner files too, and a crafted zip could add files that other tools do not show; archives whose headers contradict the index are now refused as malformed, as are those with a wrong checksum. Accented file names in zips made by macOS and Info-ZIP are no longer garbled, and the full names that some tools store next to a shortened one are used.
 - Importing a project from a zip no longer replaces one of its files with another when the disk treats their names as the same, such as `straße.txt` and `strasse.txt` on macOS. The import now fails and removes only what it had written, also after any other write error. Previewing a crafted zip with very long file names no longer freezes the app, nor does removing the files of a failed import. Projects and zips with more than 32 nested folders are refused as too large.

@@ -5,7 +5,7 @@ import Legal from '~/layouts/Legal.astro';
 <Legal
   title="Seguridad"
   description="Firma de código, notarización, checksums SHA256, cómo se ejecuta el código y cómo reportar una vulnerabilidad."
-  lastUpdated="2026-11-29"
+  lastUpdated="2026-12-27"
   locale="es"
 >
   <p>
@@ -72,10 +72,13 @@ import Legal from '~/layouts/Legal.astro';
     origen frente a otros recursos. Todo lo que Lingua necesita en runtime viene empaquetado.
   </p>
 
+  <h2>Versiones soportadas y actualizaciones de seguridad</h2>
+  <p>
+    Cada línea principal estable recibe actualizaciones de seguridad durante un período mínimo de soporte de{' '}<strong>5 años (60 meses)</strong>{' '}desde su fecha de publicación inicial. Dentro de una línea principal soportada, las correcciones de seguridad se entregan sin costo adicional en todos los planes, incluidas las licencias Pro de pago único después de terminar su ventana de 12 meses de actualizaciones de funciones. Consulta{' '}<a href="https://github.com/johnny4young/lingua/blob/main/SECURITY.md" rel="external noopener">SECURITY.md</a>{' '}para ver la tabla completa de soporte y las condiciones de actualización al finalizar el soporte de una línea principal.
+  </p>
+
   <h2>Reportar una vulnerabilidad</h2>
   <p>
-    Escribe a <a href="mailto:security@linguacode.dev">security@linguacode.dev</a> con los
-    detalles. Intentamos confirmar recepción en 72 horas. Por favor danos 90 días antes de hacer
-    divulgación pública.
+    Escribe a{' '}<a href="mailto:security@linguacode.dev">security@linguacode.dev</a>{' '}o usa el reporte privado de vulnerabilidades de GitHub con los detalles de reproducción. Nuestro objetivo es enviar una confirmación inicial en un plazo de 2 días hábiles (en un plazo de 24 horas si se reporta explotación activa). Los metadatos de contacto legibles por máquina se publican en{' '}<a href="/.well-known/security.txt">/.well-known/security.txt</a>.
   </p>
 </Legal>
