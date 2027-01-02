@@ -854,6 +854,24 @@ impl FsSandbox {
     }
 }
 
+/// Makes the open fail when the last path component is a symbolic link.
+pub fn no_follow(opts: &mut fs::OpenOptions) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        // O_NOFOLLOW per platform; the crate does not depend on `libc`.
+        opts.custom_flags(if cfg!(target_os = "macos") {
+            0x0100
+        } else if cfg!(target_arch = "aarch64") {
+            0o100_000
+        } else {
+            0o400_000
+        });
+    }
+    #[cfg(not(unix))]
+    let _ = opts;
+}
+
 pub fn without_macos_temp_firmlink(real_path: &Path) -> PathBuf {
     #[cfg(target_os = "macos")]
     {

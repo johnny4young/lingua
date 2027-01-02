@@ -193,7 +193,9 @@ migration.
     read-only connections, `EXPLAIN (FORMAT JSON)` write estimates,
     `duckdb_*()` catalog introspection, and transactional row edits with
     optimistic conflict detection under `allowed_paths` +
-    `enable_external_access=false` + `lock_configuration=true`.
+    `enable_external_access=false` + `lock_configuration=true`. Every statement
+    runs on its session's own connection, and a lift, edit, or catalog read
+    closes the result still open on it.
   - Cross-source `remote(...)` staging (`sql-db:stage-remote`): executes
     forced read-only subqueries against any saved/ad-hoc connection (including
     SSH-tunneled servers) and streams NDJSON directly into the Local DuckDB

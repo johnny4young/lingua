@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 
 use crate::fs_ops::{PushSender, reveal_path_in_os};
 use crate::fs_permissions::{
-    FsSandbox, normalize_lexical_path, real_parent_path, without_macos_temp_firmlink,
+    FsSandbox, no_follow, normalize_lexical_path, real_parent_path, without_macos_temp_firmlink,
 };
 
 const MAX_DIFF_BYTES: usize = 2 * 1024 * 1024;
@@ -230,21 +230,7 @@ fn read_working_tree_file_safe(path: &Path) -> Vec<u8> {
     }
     let mut opts = OpenOptions::new();
     opts.read(true);
-    #[cfg(target_os = "macos")]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.custom_flags(0x0100); // O_NOFOLLOW
-    }
-    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.custom_flags(0o400_000); // O_NOFOLLOW
-    }
-    #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.custom_flags(0o100_000); // O_NOFOLLOW
-    }
+    no_follow(&mut opts);
     let Ok(file) = opts.open(path) else {
         return Vec::new();
     };

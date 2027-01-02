@@ -18,13 +18,13 @@ use serde_json::{Value, json};
 
 use crate::fs_ops::base64_encode;
 use crate::fs_permissions::{
-    FsSandbox, normalize_lexical_path, user_home_dir, without_macos_temp_firmlink,
+    FsSandbox, no_follow, normalize_lexical_path, user_home_dir, without_macos_temp_firmlink,
 };
 use crate::ipc::generate_uuid_v4;
 use crate::sql_duckdb_common::{
-    batch_row_to_json, columns_from_schema, duckdb_literal, duckdb_memory_limit_mib,
+    StreamPull, batch_row_to_json, columns_from_schema, duckdb_literal, duckdb_memory_limit_mib,
     duckdb_path_str, is_sql_local_file_name, is_sql_local_id, prepare_mounted_local_sql,
-    scrub_duckdb_error, split_sql_statements,
+    run_prefix_statements, scrub_duckdb_error, serve_stream,
 };
 use crate::sql_engine::{MAX_RESULT_PREVIEW_BYTES, MAX_RESULT_ROWS};
 use crate::sql_postgres::base64_decode;
@@ -35,7 +35,6 @@ const SQL_LOCAL_MAX_STREAMS: usize = 64;
 const SQL_LOCAL_MAX_FILE_BYTES: usize = 256 * 1024 * 1024;
 const SQL_LOCAL_MAX_READ_BYTES: usize = 1024 * 1024 * 1024;
 const ENGINE_FILE_BYTES: usize = 1024 * 1024 * 1024;
-const STREAM_BATCH_BYTES: usize = 8 * 1024 * 1024;
 const MAX_MOUNTED_SCAN_ENTRIES: usize = 50_000;
 const ENGINE_GONE_MESSAGE: &str = "The Local SQL engine stopped.";
 const RESULT_CLOSED_MESSAGE: &str = "The SQL result was closed.";
@@ -73,11 +72,6 @@ enum WorkerCmd {
         open_reply: mpsc::Sender<Result<Vec<Value>, String>>,
         pull_rx: mpsc::Receiver<StreamPull>,
     },
-    Close,
-}
-
-enum StreamPull {
-    Next(mpsc::Sender<Result<Option<Vec<Value>>, String>>),
     Close,
 }
 
@@ -154,24 +148,10 @@ fn connection_worker_loop(
                 open_reply,
                 pull_rx,
             } => {
-                run_local_stream(&conn, &sql, open_reply, pull_rx, &scrub);
+                serve_stream(&conn, &sql, open_reply, pull_rx, &scrub);
             }
         }
     }
-}
-
-fn run_prefix_statements<'a>(
-    conn: &Connection,
-    sql: &'a str,
-) -> Result<Option<&'a str>, duckdb::Error> {
-    let stmts = split_sql_statements(sql);
-    if stmts.is_empty() {
-        return Ok(None);
-    }
-    for stmt in &stmts[..stmts.len() - 1] {
-        conn.execute_batch(stmt)?;
-    }
-    Ok(Some(stmts[stmts.len() - 1]))
 }
 
 fn run_local_query(conn: &Connection, sql: &str) -> Result<Value, duckdb::Error> {
@@ -223,123 +203,6 @@ fn run_local_query(conn: &Connection, sql: &str) -> Result<Value, duckdb::Error>
         "rowCount": row_count,
         "tooLarge": too_large,
     }))
-}
-
-fn run_local_stream(
-    conn: &Connection,
-    sql: &str,
-    open_reply: mpsc::Sender<Result<Vec<Value>, String>>,
-    pull_rx: mpsc::Receiver<StreamPull>,
-    scrub: &dyn Fn(duckdb::Error) -> String,
-) {
-    let last = match run_prefix_statements(conn, sql) {
-        Ok(Some(s)) => s,
-        Ok(None) => {
-            let _ = open_reply.send(Ok(Vec::new()));
-            if let Ok(StreamPull::Next(tx)) = pull_rx.recv() {
-                let _ = tx.send(Ok(None));
-            }
-            return;
-        }
-        Err(err) => {
-            let _ = open_reply.send(Err(scrub(err)));
-            return;
-        }
-    };
-
-    let mut stmt = match conn.prepare(last) {
-        Ok(s) => s,
-        Err(err) => {
-            let _ = open_reply.send(Err(scrub(err)));
-            return;
-        }
-    };
-    let mut stream = match stmt.stream_arrow([]) {
-        Ok(s) => s,
-        Err(err) => {
-            let _ = open_reply.send(Err(scrub(err)));
-            return;
-        }
-    };
-    let columns = columns_from_schema(&stream.get_schema());
-    if open_reply.send(Ok(columns)).is_err() {
-        return;
-    }
-
-    let mut pending_batch: Option<duckdb::arrow::record_batch::RecordBatch> = None;
-    let mut pending_row = 0usize;
-
-    while let Ok(pull) = pull_rx.recv() {
-        match pull {
-            StreamPull::Close => break,
-            StreamPull::Next(reply) => {
-                if pending_batch
-                    .as_ref()
-                    .is_none_or(|b| pending_row >= b.num_rows())
-                {
-                    match stream.next() {
-                        Some(Ok(b)) if b.num_rows() > 0 => {
-                            pending_batch = Some(b);
-                            pending_row = 0;
-                        }
-                        Some(Ok(_)) => {
-                            // Empty batch: try advancing until non-empty or end.
-                            let mut found = None;
-                            for next_res in stream.by_ref() {
-                                match next_res {
-                                    Ok(b) if b.num_rows() > 0 => {
-                                        found = Some(Ok(b));
-                                        break;
-                                    }
-                                    Ok(_) => continue,
-                                    Err(e) => {
-                                        found = Some(Err(e));
-                                        break;
-                                    }
-                                }
-                            }
-                            match found {
-                                Some(Ok(b)) => {
-                                    pending_batch = Some(b);
-                                    pending_row = 0;
-                                }
-                                Some(Err(e)) => {
-                                    let _ = reply.send(Err(scrub(e)));
-                                    break;
-                                }
-                                None => {
-                                    let _ = reply.send(Ok(None));
-                                    break;
-                                }
-                            }
-                        }
-                        Some(Err(e)) => {
-                            let _ = reply.send(Err(scrub(e)));
-                            break;
-                        }
-                        None => {
-                            let _ = reply.send(Ok(None));
-                            break;
-                        }
-                    }
-                }
-                let batch_ref = pending_batch.as_ref().expect("pending batch");
-                let mut out = Vec::new();
-                let mut bytes = 0usize;
-                while pending_row < batch_ref.num_rows()
-                    && (out.is_empty() || bytes < STREAM_BATCH_BYTES)
-                {
-                    let row_val = batch_row_to_json(batch_ref, pending_row);
-                    pending_row += 1;
-                    bytes += row_val.to_string().len();
-                    out.push(row_val);
-                }
-                if reply.send(Ok(Some(out))).is_err() {
-                    break;
-                }
-            }
-        }
-    }
 }
 
 // ------------------------------------------------ Engine & Service State
@@ -1242,11 +1105,7 @@ fn assert_real_target_within(candidate: &Path, real_root: &Path) -> Result<(), S
 fn write_no_follow(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let mut opts = fs::OpenOptions::new();
     opts.write(true).create(true).truncate(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.custom_flags(libc_o_nofollow());
-    }
+    no_follow(&mut opts);
     let mut file = opts.open(path)?;
     file.write_all(bytes)
 }
@@ -1254,11 +1113,7 @@ fn write_no_follow(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 fn read_no_follow_bounded(path: &Path, max_bytes: usize) -> Result<Vec<u8>, String> {
     let mut opts = fs::OpenOptions::new();
     opts.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.custom_flags(libc_o_nofollow());
-    }
+    no_follow(&mut opts);
     let mut file = opts.open(path).map_err(|e| e.to_string())?;
     let meta = file.metadata().map_err(|e| e.to_string())?;
     if meta.len() > max_bytes as u64 {
@@ -1273,24 +1128,6 @@ fn read_no_follow_bounded(path: &Path, max_bytes: usize) -> Result<Vec<u8>, Stri
         return Err("The file DuckDB wrote is too large to read back.".to_string());
     }
     Ok(buf)
-}
-
-#[cfg(target_os = "macos")]
-fn libc_o_nofollow() -> i32 {
-    0x0100
-}
-
-#[cfg(all(unix, not(target_os = "macos")))]
-fn libc_o_nofollow() -> i32 {
-    // O_NOFOLLOW is 0x20000 on x86_64/aarch64 Linux; on aarch64 Linux it is 0x4000.
-    #[cfg(target_arch = "aarch64")]
-    {
-        0o100000
-    }
-    #[cfg(not(target_arch = "aarch64"))]
-    {
-        0o400000
-    }
 }
 
 #[cfg(test)]

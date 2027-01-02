@@ -4,8 +4,9 @@
 
 use std::collections::HashSet;
 use std::path::Path;
-use std::sync::LazyLock;
+use std::sync::{LazyLock, mpsc};
 
+use duckdb::Connection;
 use duckdb::arrow::array::{
     Array, ArrayRef, BinaryArray, BinaryViewArray, BooleanArray, Date32Array, Date64Array,
     Decimal128Array, Decimal256Array, DictionaryArray, FixedSizeBinaryArray, FixedSizeListArray,
@@ -29,6 +30,7 @@ use crate::sql_engine::MAX_RESULT_PREVIEW_BYTES;
 
 /// Max raw bytes encoded to base64 so top-level BLOB cells stay under the preview window.
 const BLOB_PREVIEW_BYTES: usize = (MAX_RESULT_PREVIEW_BYTES / 4) * 3;
+const STREAM_BATCH_BYTES: usize = 8 * 1024 * 1024;
 const MS_PER_DAY: i64 = 86_400_000;
 
 static SQL_LOCAL_FILE_NAME_RE: LazyLock<Regex> = LazyLock::new(|| {
@@ -1007,6 +1009,118 @@ pub fn split_sql_statements(sql: &str) -> Vec<&str> {
         out.push(tail);
     }
     out
+}
+
+// ------------------------------------------------ Result streaming
+
+pub enum StreamPull {
+    Next(mpsc::Sender<Result<Option<Vec<Value>>, String>>),
+    Close,
+}
+
+pub fn run_prefix_statements<'a>(
+    conn: &Connection,
+    sql: &'a str,
+) -> Result<Option<&'a str>, duckdb::Error> {
+    let stmts = split_sql_statements(sql);
+    if stmts.is_empty() {
+        return Ok(None);
+    }
+    for stmt in &stmts[..stmts.len() - 1] {
+        conn.execute_batch(stmt)?;
+    }
+    Ok(Some(stmts[stmts.len() - 1]))
+}
+
+/// Runs `sql` and serves its rows to `pull_rx` one batch at a time, holding `conn` until the
+/// result ends or the reader closes it.
+pub fn serve_stream(
+    conn: &Connection,
+    sql: &str,
+    open_reply: mpsc::Sender<Result<Vec<Value>, String>>,
+    pull_rx: mpsc::Receiver<StreamPull>,
+    scrub: &dyn Fn(duckdb::Error) -> String,
+) {
+    let last = match run_prefix_statements(conn, sql) {
+        Ok(Some(s)) => s,
+        Ok(None) => {
+            let _ = open_reply.send(Ok(Vec::new()));
+            if let Ok(StreamPull::Next(tx)) = pull_rx.recv() {
+                let _ = tx.send(Ok(None));
+            }
+            return;
+        }
+        Err(err) => {
+            let _ = open_reply.send(Err(scrub(err)));
+            return;
+        }
+    };
+
+    let mut stmt = match conn.prepare(last) {
+        Ok(s) => s,
+        Err(err) => {
+            let _ = open_reply.send(Err(scrub(err)));
+            return;
+        }
+    };
+    let mut stream = match stmt.stream_arrow([]) {
+        Ok(s) => s,
+        Err(err) => {
+            let _ = open_reply.send(Err(scrub(err)));
+            return;
+        }
+    };
+    let columns = columns_from_schema(&stream.get_schema());
+    if open_reply.send(Ok(columns)).is_err() {
+        return;
+    }
+
+    let mut pending_batch: Option<RecordBatch> = None;
+    let mut pending_row = 0usize;
+
+    while let Ok(pull) = pull_rx.recv() {
+        match pull {
+            StreamPull::Close => break,
+            StreamPull::Next(reply) => {
+                if pending_batch
+                    .as_ref()
+                    .is_none_or(|b| pending_row >= b.num_rows())
+                {
+                    let filled = |batch: &Result<RecordBatch, duckdb::Error>| {
+                        batch.as_ref().map_or(true, |b| b.num_rows() > 0)
+                    };
+                    match stream.by_ref().find(filled) {
+                        Some(Ok(b)) => {
+                            pending_batch = Some(b);
+                            pending_row = 0;
+                        }
+                        Some(Err(e)) => {
+                            let _ = reply.send(Err(scrub(e)));
+                            break;
+                        }
+                        None => {
+                            let _ = reply.send(Ok(None));
+                            break;
+                        }
+                    }
+                }
+                let batch_ref = pending_batch.as_ref().expect("pending batch");
+                let mut out = Vec::new();
+                let mut bytes = 0usize;
+                while pending_row < batch_ref.num_rows()
+                    && (out.is_empty() || bytes < STREAM_BATCH_BYTES)
+                {
+                    let row_val = batch_row_to_json(batch_ref, pending_row);
+                    pending_row += 1;
+                    bytes += row_val.to_string().len();
+                    out.push(row_val);
+                }
+                if reply.send(Ok(Some(out))).is_err() {
+                    break;
+                }
+            }
+        }
+    }
 }
 
 pub struct PreparedMountedSql {

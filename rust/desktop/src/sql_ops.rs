@@ -4838,58 +4838,34 @@ fn resolve_connection_by_target(conns: &[Value], target: &str) -> Result<Value, 
     if let Some(found) = conns.iter().find(|c| c["id"].as_str() == Some(trimmed)) {
         return Ok(found.clone());
     }
-    let exact: Vec<&Value> = conns
-        .iter()
-        .filter(|c| c["name"].as_str().map(str::trim) == Some(trimmed))
-        .collect();
-    if exact.len() == 1 {
-        return Ok(exact[0].clone());
-    }
-    if exact.len() > 1 {
-        let matches: Vec<String> = exact
-            .iter()
-            .map(|c| {
-                format!(
-                    "{} ({})",
-                    c["name"].as_str().unwrap_or(""),
-                    c["id"].as_str().unwrap_or("")
-                )
-            })
-            .collect();
-        return Err(format!(
-            "Connection name \"{trimmed}\" is ambiguous ({}). Pass the exact connection ID.",
-            matches.join(", ")
-        ));
-    }
     let lower = trimmed.to_ascii_lowercase();
-    let ci: Vec<&Value> = conns
-        .iter()
-        .filter(|c| {
-            c["name"]
-                .as_str()
-                .map(|s| s.trim().to_ascii_lowercase())
-                .as_deref()
-                == Some(lower.as_str())
-        })
-        .collect();
-    if ci.len() == 1 {
-        return Ok(ci[0].clone());
-    }
-    if ci.len() > 1 {
-        let matches: Vec<String> = ci
+    let same_case = |name: &str| name == trimmed;
+    let any_case = |name: &str| name.to_ascii_lowercase() == lower;
+    for named in [&same_case as &dyn Fn(&str) -> bool, &any_case] {
+        let found: Vec<&Value> = conns
             .iter()
-            .map(|c| {
-                format!(
-                    "{} ({})",
-                    c["name"].as_str().unwrap_or(""),
-                    c["id"].as_str().unwrap_or("")
-                )
-            })
+            .filter(|c| c["name"].as_str().is_some_and(|name| named(name.trim())))
             .collect();
-        return Err(format!(
-            "Connection name \"{trimmed}\" is ambiguous ({}). Pass the exact connection ID.",
-            matches.join(", ")
-        ));
+        match found.as_slice() {
+            [] => {}
+            [only] => return Ok((*only).clone()),
+            several => {
+                let matches: Vec<String> = several
+                    .iter()
+                    .map(|c| {
+                        format!(
+                            "{} ({})",
+                            c["name"].as_str().unwrap_or(""),
+                            c["id"].as_str().unwrap_or("")
+                        )
+                    })
+                    .collect();
+                return Err(format!(
+                    "Connection name \"{trimmed}\" is ambiguous ({}). Pass the exact connection ID.",
+                    matches.join(", ")
+                ));
+            }
+        }
     }
     Err(format!(
         "Unknown connection \"{trimmed}\". Save or open the connection first."
@@ -8613,5 +8589,21 @@ Match host other
         assert_eq!(key_res["steps"][0]["fix"], "ssh-key", "{key_res}");
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn remote_targets_match_by_id_then_exact_name_then_any_case() {
+        let conns = [
+            json!({ "id": "a", "name": "Sales" }),
+            json!({ "id": "b", "name": "sales" }),
+            json!({ "id": "c", "name": "Ops" }),
+        ];
+        let id_of =
+            |target: &str| resolve_connection_by_target(&conns, target).map(|c| c["id"].clone());
+        assert_eq!(id_of("b").unwrap(), "b");
+        assert_eq!(id_of(" Sales ").unwrap(), "a");
+        assert_eq!(id_of("OPS").unwrap(), "c");
+        assert!(id_of("SALES").unwrap_err().contains("Sales (a), sales (b)"));
+        assert!(id_of("other").unwrap_err().contains("Unknown connection"));
     }
 }
